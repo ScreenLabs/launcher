@@ -185,7 +185,8 @@ fn sibling(path: &Path, suffix: &str) -> PathBuf {
 /// Puts `new` where `exe` is. The executable that was there stays next to
 /// it as `<exe>.old`: a running program can be renamed but not removed. If
 /// the new one can't take the place, the old one gets its name back, so
-/// there is always a whole executable under `exe`.
+/// there is always a whole executable under `exe`. `new` has to be runnable
+/// already: this only renames.
 pub fn swap(exe: &Path, new: &Path) -> io::Result<()> {
     let old = sibling(exe, ".old");
     match std::fs::remove_file(&old) {
@@ -246,6 +247,9 @@ pub async fn install(client: &reqwest::Client, url: &str, sha256: &str, exe: &Pa
         }
     });
     let swapped = checked
+        // On the disk for real before it takes the executable's name: a
+        // power cut right after the swap must not leave an empty file there.
+        .and_then(|()| std::fs::OpenOptions::new().write(true).open(&new).and_then(|file| file.sync_all()).map_err(io_error(&new)))
         .and_then(|()| make_executable(&new).map_err(io_error(&new)))
         .and_then(|()| swap(exe, &new).map_err(io_error(exe)));
     if swapped.is_err() {
@@ -504,7 +508,7 @@ mod install_tests {
     }
 
     #[test]
-    fn the_test_hash_is_the_real_one() {
+    fn the_wrong_hash_really_is_wrong() {
         assert_ne!(NEW_BUILD_SHA256, sha256_of(NEW_BUILD), "the constant is a wrong hash on purpose");
     }
 

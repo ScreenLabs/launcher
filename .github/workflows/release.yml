@@ -180,6 +180,7 @@ jobs:
   launcher-build:
     name: launcher ${{ needs.plan.outputs.launcher_version }} (${{ matrix.name }})
     needs: [plan, launcher-draft]
+    if: ${{ !cancelled() && needs.launcher-draft.result == 'success' }}
     permissions:
       contents: write
     strategy:

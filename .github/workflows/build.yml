@@ -50,8 +50,9 @@ jobs:
           SCREEN_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID }}
         run: cargo build --release -p screen-launcher
 
+      # On main pushes release.yml handles distribution. Keep manual artifacts available.
       - name: Upload
-        if: env.HAS_MSA_CLIENT_ID == 'true'
+        if: env.HAS_MSA_CLIENT_ID == 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
         uses: actions/upload-artifact@v4
         with:
           name: screen-launcher-${{ matrix.name }}

@@ -1,0 +1,29 @@
+[package]
+name = "launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Everything the Screen launcher does that is not drawing a window."
+
+[dependencies]
+auth.workspace = true
+schema.workspace = true
+nbt.workspace = true
+
+chrono.workspace = true
+directories.workspace = true
+futures.workspace = true
+hex.workspace = true
+hickory-resolver.workspace = true
+log.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha1.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+ustr.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

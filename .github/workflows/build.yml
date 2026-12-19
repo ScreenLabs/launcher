@@ -1,0 +1,57 @@
+name: build
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            binary: screen-launcher.exe
+          - name: linux-x64
+            os: ubuntu-latest
+            binary: screen-launcher
+          - name: macos-arm64
+            os: macos-latest
+            binary: screen-launcher
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    env:
+      # The release build needs Screen's own Microsoft application id. Without
+      # the secret (a fork, for example) only the tests run.
+      HAS_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Linux packages for the window
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb1-dev
+
+      - name: Tests
+        run: cargo test --workspace
+
+      - name: Release build
+        if: env.HAS_MSA_CLIENT_ID == 'true'
+        env:
+          SCREEN_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID }}
+        run: cargo build --release -p screen-launcher
+
+      - name: Upload
+        if: env.HAS_MSA_CLIENT_ID == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: screen-launcher-${{ matrix.name }}
+          path: target/release/${{ matrix.binary }}
+          if-no-files-found: error

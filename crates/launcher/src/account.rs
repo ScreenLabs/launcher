@@ -1,0 +1,176 @@
+//! The Microsoft account: logging in, keeping the session alive, logging out.
+//!
+//! The tokens live in the system credential store (through the `auth` crate).
+//! `account.json` only holds the player's name and id.
+
+use std::time::Duration;
+
+use auth::{
+    authenticator::{Authenticator, MsaAuthorizationError, XboxAuthenticateError},
+    credentials::{AccountCredentials, AuthStageWithData},
+    models::MinecraftAccessToken,
+    secret::{PlatformSecretStorage, SecretStorageError},
+    serve_redirect::{self, ProcessAuthorizationError},
+};
+
+use crate::{config::Account, dirs::Dirs, launch::Session};
+
+/// True when this build logs in with the borrowed development id.
+pub use auth::constants::IS_DEV_CLIENT_ID;
+
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+#[derive(thiserror::Error, Debug)]
+pub enum AccountError {
+    #[error("nenhuma conta conectada")]
+    NotLoggedIn,
+    #[error("a sessão expirou; entre de novo com a conta Microsoft")]
+    SessionExpired,
+    #[error("o login não foi concluído a tempo")]
+    LoginTimedOut,
+    #[error("esta conta Microsoft não tem o Minecraft: Java Edition")]
+    NoMinecraft,
+    #[error("não consegui usar o cofre de senhas do sistema: {0}")]
+    Secret(#[from] SecretStorageError),
+    #[error("a Microsoft recusou o login: {0}")]
+    Microsoft(#[from] MsaAuthorizationError),
+    #[error("falha ao falar com o Xbox ou com o Minecraft: {0}")]
+    Xbox(#[from] XboxAuthenticateError),
+    #[error("falha ao receber a resposta do login no navegador: {0}")]
+    Redirect(#[from] ProcessAuthorizationError),
+    #[error("erro de disco: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+/// Walks the chain Microsoft → Xbox Live → XSTS → Minecraft from wherever
+/// the stored tokens still allow, refreshing what has expired.
+async fn minecraft_token(
+    authenticator: &mut Authenticator,
+    credentials: &mut AccountCredentials,
+) -> Result<MinecraftAccessToken, AccountError> {
+    // Each step moves one stage forward, so five is enough; the limit only
+    // stops a server that keeps handing out already-expired tokens.
+    for _ in 0..8 {
+        match credentials.stage() {
+            AuthStageWithData::AccessToken(token) => return Ok(token),
+            AuthStageWithData::XboxSecure { xsts, userhash } => {
+                credentials.access_token = Some(authenticator.authenticate_minecraft(&xsts, &userhash).await?);
+            },
+            AuthStageWithData::XboxLive(xbl) => {
+                credentials.xsts = Some(authenticator.obtain_xsts(&xbl).await?);
+            },
+            AuthStageWithData::MsaAccess(msa_access) => {
+                credentials.xbl = Some(authenticator.authenticate_xbox(&msa_access).await?);
+            },
+            AuthStageWithData::MsaRefresh(refresh) => {
+                let client_id = credentials.msa_refresh_force_client_id.clone();
+                match authenticator.refresh_msa(&refresh, &client_id).await? {
+                    Some(tokens) => {
+                        credentials.msa_access = Some(tokens.access);
+                        if tokens.refresh.is_some() {
+                            credentials.msa_refresh = tokens.refresh;
+                        }
+                    },
+                    None => {
+                        credentials.msa_refresh = None;
+                        return Err(AccountError::SessionExpired);
+                    },
+                }
+            },
+            AuthStageWithData::Initial => return Err(AccountError::SessionExpired),
+        }
+    }
+    Err(AccountError::SessionExpired)
+}
+
+/// Logs in through the browser. `open_url` receives the Microsoft page to
+/// open; the answer comes back to a local address this function listens on.
+pub async fn login(client: &reqwest::Client, dirs: &Dirs, open_url: impl FnOnce(&str)) -> Result<Account, AccountError> {
+    let mut authenticator = Authenticator::new(client.clone());
+    let pending = authenticator.create_authorization();
+    open_url(pending.url.as_str());
+
+    let finished = tokio::time::timeout(LOGIN_TIMEOUT, serve_redirect::start_server(pending))
+        .await
+        .map_err(|_| AccountError::LoginTimedOut)??;
+    let tokens = authenticator.finish_authorization(finished).await?;
+
+    let mut credentials = AccountCredentials {
+        msa_refresh: tokens.refresh,
+        msa_access: Some(tokens.access),
+        ..AccountCredentials::default()
+    };
+    let token = minecraft_token(&mut authenticator, &mut credentials).await?;
+    let profile = match authenticator.get_minecraft_profile(&token).await {
+        Err(XboxAuthenticateError::NonOkHttpStatus(status)) if status == reqwest::StatusCode::NOT_FOUND => {
+            return Err(AccountError::NoMinecraft);
+        },
+        other => other?,
+    };
+
+    PlatformSecretStorage::new().await?.write_credentials(profile.id, &credentials).await?;
+    let account = Account { uuid: profile.id, name: profile.name.to_string() };
+    account.save(dirs)?;
+    Ok(account)
+}
+
+/// A session ready to start the game with, refreshing tokens when needed.
+pub async fn session(client: &reqwest::Client, dirs: &Dirs) -> Result<Session, AccountError> {
+    let account = Account::load(dirs).ok_or(AccountError::NotLoggedIn)?;
+    let storage = PlatformSecretStorage::new().await?;
+    let mut credentials = storage.read_credentials(account.uuid).await?.ok_or(AccountError::SessionExpired)?;
+
+    let mut authenticator = Authenticator::new(client.clone());
+    let token = minecraft_token(&mut authenticator, &mut credentials).await;
+    // Whatever was refreshed on the way is worth keeping, even on failure.
+    storage.write_credentials(account.uuid, &credentials).await?;
+
+    Ok(Session { name: account.name, uuid: account.uuid, access_token: token?.secret().to_string() })
+}
+
+/// Forgets the account: tokens out of the credential store, then the file.
+pub async fn logout(dirs: &Dirs) -> Result<(), AccountError> {
+    if let Some(account) = Account::load(dirs) {
+        PlatformSecretStorage::new().await?.delete_credentials(account.uuid).await?;
+    }
+    Account::delete(dirs)?;
+    Ok(())
+}
+
+/// A session no server accepts. It lets a development build open the game to
+/// check downloads and launching without anyone's account. `SCREEN_FAKE_NAME`
+/// changes the name shown in the game, to see how screens cope with a long one.
+#[cfg(debug_assertions)]
+pub fn fake_session() -> Session {
+    let name = std::env::var("SCREEN_FAKE_NAME").ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Dev".into());
+
+    Session { name, uuid: uuid::Uuid::from_u128(0x5c4ee0_0000_4000_8000_000000000001), access_token: "token-falso-de-desenvolvimento".into() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "writes to and deletes from the real system credential store"]
+    async fn secret_storage_roundtrip() {
+        let uuid = uuid::Uuid::new_v4();
+        let storage = PlatformSecretStorage::new().await.unwrap();
+        assert!(storage.read_credentials(uuid).await.unwrap().is_none_or(|c| c.msa_refresh.is_none()));
+
+        let credentials = AccountCredentials { msa_refresh: Some("refresh-token-de-teste".into()), ..Default::default() };
+        storage.write_credentials(uuid, &credentials).await.unwrap();
+        let read = storage.read_credentials(uuid).await.unwrap().expect("stored");
+        assert_eq!(read.msa_refresh.as_deref(), Some("refresh-token-de-teste"));
+
+        storage.delete_credentials(uuid).await.unwrap();
+        assert!(storage.read_credentials(uuid).await.unwrap().is_none_or(|c| c.msa_refresh.is_none()));
+    }
+
+    #[tokio::test]
+    async fn session_without_account_is_not_logged_in() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::at(temp.path().to_path_buf());
+        assert!(matches!(session(&crate::http::client(), &dirs).await, Err(AccountError::NotLoggedIn)));
+    }
+}

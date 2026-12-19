@@ -1,0 +1,257 @@
+# Screen Launcher
+
+Launcher de Minecraft da Rede Screen. Abre o jogo já com o pack da rede (Fabric,
+Simple Voice Chat e o servidor `redescreen.com` na lista), deixa escolher a
+versão e somar mods do Modrinth por cima.
+
+É um protótipo: um programa só, sem instalador e sem atualização automática.
+
+## O que ele faz
+
+- Login com conta Microsoft. O token fica no cofre de senhas do sistema, nunca
+  em arquivo.
+- Baixa o Minecraft, o Java certo para a versão e o Fabric, conferindo o hash
+  de cada arquivo.
+- Instala os mods do pack e os que você escolher na busca do Modrinth. Só
+  aparecem mods de Fabric com versão para o Minecraft escolhido.
+- Coloca a Rede Screen na lista de servidores sem mexer nos outros, e pode
+  entrar direto nela ao abrir o jogo.
+- Mostra quantos jogadores estão online e os logs do jogo.
+
+Cada versão do Minecraft tem a própria pasta de jogo (mundos, opções, mods). O
+launcher só apaga ou troca um `.jar` da pasta `mods` enquanto ele for, byte a
+byte, o arquivo que o próprio launcher baixou. Um `.jar` que você colocou ou
+trocou à mão fica como está, e a tela Mods avisa quando isso acontece. Seus
+servidores, mundos e opções também não são mexidos.
+
+## Compilar e rodar
+
+Precisa do [Rust](https://rustup.rs) (1.88 ou mais novo). No Windows, também
+das ferramentas de C++ do Visual Studio. No Linux:
+
+```sh
+sudo apt-get install libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb1-dev
+```
+
+Depois:
+
+```sh
+cargo run                 # abre a janela
+cargo test --workspace    # testes
+```
+
+Pelo terminal dá para usar o mesmo núcleo sem janela:
+
+```sh
+cargo run -- ping                 # status do servidor
+cargo run -- mods                 # o que o pack instala
+cargo run -- prepare              # baixa jogo, Java e mods, sem abrir
+cargo run -- launch --no-connect  # abre o jogo no menu
+```
+
+Os dados ficam em `%APPDATA%\RedeScreen\ScreenLauncher\data` no Windows,
+`~/Library/Application Support/com.RedeScreen.ScreenLauncher` no macOS e
+`~/.local/share/screenlauncher` no Linux. A variável `SCREEN_LAUNCHER_HOME`
+troca essa pasta, o que serve para testar sem tocar na instalação de verdade.
+
+Em build de desenvolvimento, `SCREEN_LAUNCHER_TAB=mods|buscar|logs|ajustes`
+abre a janela direto em outra tela (útil para tirar capturas).
+
+## O pack
+
+O pack é o arquivo [`pack/screen.json`](pack/screen.json), embutido no
+programa na hora de compilar:
+
+```json
+{
+  "format": 1,
+  "name": "Screen",
+  "server": { "name": "Rede Screen", "address": "redescreen.com" },
+  "loader": "fabric",
+  "default_version": "1.21.11",
+  "versions": ["1.21.11", "26.4", "26.4.1"],
+  "mods": [
+    { "modrinth": "simple-voice-chat" },
+    { "modrinth": "fabric-api", "minecraft": ["1.21.11"] }
+  ]
+}
+```
+
+- `versions` é a lista que aparece na tela Jogar. Para liberar outra versão,
+  acrescente aqui e confira com `cargo run -- prepare <versão>` se todos os
+  mods do pack têm build para ela.
+- `mods` são projetos do Modrinth (slug ou id). O launcher escolhe o build mais
+  novo para a versão do jogo (release, senão beta) e guarda a escolha em
+  `pack.lock.json` na pasta do jogo. Para fixar um build, use
+  `{ "modrinth": "simple-voice-chat", "version": "fabric-1.21.11-2.6.22" }`
+  (o número da versão, como aparece no Modrinth).
+- `"minecraft": [...]` num mod limita em quais versões do jogo ele entra. Sem
+  isso ele entra em todas. O Fabric API só entra na 1.21.11, que é onde o mod
+  do Screen existe.
+- Um mod que não está no Modrinth entra por endereço direto, com `url`,
+  `sha1`, `filename`, `name`, `version` e, se quiser, `minecraft`. É assim que
+  o [mod do Screen](#o-mod) entra, a partir das Releases deste repositório.
+  O endereço precisa ser `https`, público e fixo para aquele arquivo: o
+  launcher confere o sha1 e recusa o que não bater. Como o pack vai dentro do
+  executável, cada versão nova de um mod desses pede um launcher novo.
+- Os mods do Modrinth são sempre baixados de lá na máquina do jogador. O `.jar`
+  do Simple Voice Chat não pode ser redistribuído (licença "All Rights
+  Reserved"), então ele nunca entra no repositório nem no executável.
+
+## O mod
+
+A pasta [`mod/`](mod) tem um mod de Fabric para o Minecraft **1.21.11** que
+troca o menu principal do jogo por um com a cara do painel da rede:
+
+![O menu do Screen dentro do jogo](docs/capturas/mod-menu-640.png)
+
+- **Jogar na Screen** conecta direto no servidor, com o pack de texturas do
+  servidor já aceito.
+- A pílula no canto mostra o status ao vivo (quantos online e a latência, ou
+  "fora do ar"), atualizado a cada 30 s com o mesmo ping da lista de servidores
+  do jogo.
+- Um jogador, Multijogador, Opções e Sair abrem as telas normais do jogo. O
+  aviso de copyright da Mojang continua no rodapé e abre os créditos.
+- Ao sair do servidor do Screen, o jogo volta para este menu, e não para a
+  lista de servidores. Saindo de outro servidor, nada muda.
+- Enter com o menu recém-aberto já aciona Jogar.
+- Se o menu der erro ao montar, desenhar ou atualizar, o jogo volta ao menu
+  padrão e o mod não tenta de novo até reiniciar. O erro fica no log com "O menu
+  do Screen falhou".
+
+O endereço e o nome do servidor ficam em
+[`mod/src/main/resources/screen.json`](mod/src/main/resources/screen.json),
+dentro do jar. Nada da Mojang vai no jar: só o código do mod, as fontes e o logo.
+
+### Compilar
+
+Precisa de um JDK **25** para rodar o Gradle (o plugin do Fabric exige); o mod
+em si é compilado para Java 21, que é o que o Minecraft 1.21.11 usa.
+
+```sh
+cd mod
+./gradlew build      # roda os testes e gera build/libs/screen-0.1.0.jar
+```
+
+As contas (posições, textos do status, pintura do fundo e dos botões) ficam em
+`com.redescreen.mod.core`, sem nenhuma classe do jogo, e têm testes. O que
+encosta no Minecraft fica em `menu`, `mixin` e `dev`.
+
+### Testar no jogo
+
+O launcher já instala o mod publicado na instância 1.21.11. Para testar um
+build seu, copie o jar por cima do que está na pasta `mods` da instância (no
+Windows, `%APPDATA%\RedeScreen\ScreenLauncher\data\instances\1.21.11\mods`) e
+abra o jogo. O launcher percebe que o arquivo não é mais o que ele baixou,
+deixa como está e avisa na tela Mods. O mod precisa do Fabric API, que o pack
+já instala nessa versão.
+
+Para olhar o menu sem clicar em nada, o mod lê estas variáveis de ambiente. As
+quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; as duas últimas valem
+sozinhas, em qualquer jogo aberto com elas:
+
+| Variável | O que faz |
+|---|---|
+| `SCREEN_MOD_SHOT=<arquivo.png>` | espera o menu aparecer, grava uma captura e fecha o jogo |
+| `SCREEN_MOD_WINDOW=<l>x<a>@<escala>` | tamanho da janela e escala de GUI da captura (a escala original volta antes de fechar) |
+| `SCREEN_MOD_CLICK=<x>,<y>;<x>,<y>` | cliques (em pixels de GUI) dados antes da captura |
+| `SCREEN_MOD_RETURNING=1` | antes do primeiro clique, finge que o jogador acabou de sair do servidor do Screen |
+| `SCREEN_MOD_SERVER=<endereço>` | troca o servidor do `screen.json`, para testar sem tocar no de verdade |
+| `SCREEN_MOD_BREAK=1` | o menu falha de propósito, para ver a volta ao menu do jogo |
+
+No build de desenvolvimento do launcher, `SCREEN_FAKE_NAME=<nick>` troca o nome
+da sessão de `--fake-session`. Exemplo, com o servidor apontado para um
+endereço morto:
+
+```sh
+SCREEN_MOD_SHOT=/tmp/menu.png SCREEN_MOD_WINDOW=1280x720@2 SCREEN_MOD_SERVER=127.0.0.1:1 \
+  cargo run -- launch 1.21.11 --fake-session --no-connect
+```
+
+### Como ele entra no pack
+
+O jar fica nas Releases deste repositório, numa tag `mod-<versão>`, e o
+`pack/screen.json` aponta para ele com o sha1 do arquivo. Para publicar uma
+versão nova:
+
+1. Suba `version` em `mod/gradle.properties` e rode `./gradlew clean build`.
+2. Crie a release com o jar:
+   `gh release create mod-<versão> mod/build/libs/screen-<versão>.jar`.
+3. Troque `url`, `sha1`, `filename` e `version` do mod em `pack/screen.json`
+   (o sha1 sai de `sha1sum` no jar) e rode `cargo test`.
+4. Entregue um launcher novo: o pack vai embutido nele.
+
+O download é feito sem login, então só funciona com o repositório público.
+Enquanto ele estiver privado, quem não tiver o jar exato na pasta `mods` vê o
+erro de download e a 1.21.11 não abre.
+
+### O que foi e o que não foi provado
+
+Provado no Windows, abrindo o jogo pelo launcher: o menu nos quatro tamanhos
+de `docs/capturas/mod-menu-*.png`, o status ao vivo, o estado "fora do ar", o
+nick longo cortado com "…", a volta ao menu padrão com `SCREEN_MOD_BREAK=1`, os
+cliques em Jogar (contra um endereço morto), Opções e no copyright, ida e
+volta, e a troca da lista de servidores pelo menu depois de uma saída
+fingida (`SCREEN_MOD_RETURNING=1`), uma vez só.
+
+Não provado: macOS e Linux; entrar e sair de verdade do servidor (os testes
+nunca conectam na rede de produção, então a volta ao menu ao sair só foi vista
+com a saída fingida); mouse e teclado de uma pessoa (os cliques dos testes são
+simulados, e o Enter em Jogar não foi testado); conta sem multiplayer ou banida. Em
+escala de GUI 1 as letras pequenas ficam difíceis de ler.
+
+A segunda etapa (as telas do servidor desenhadas pelo mod, por um canal de
+plugin) está desenhada, mas não foi começada.
+
+## O ID da Microsoft
+
+O login precisa de um ID de aplicativo registrado na Microsoft (Azure) e
+aprovado pela Mojang para a API do Minecraft. A Screen ainda não tem o dela.
+
+- Build de desenvolvimento (`cargo run`): usa o ID do Pandora Launcher só para
+  dar para testar na sua máquina. A janela avisa com "build de desenvolvimento".
+- Build de release: só compila com o ID da Screen na variável
+  `SCREEN_MSA_CLIENT_ID`. Sem ela a compilação para de propósito, para ninguém
+  distribuir o launcher com o ID de outro projeto.
+
+```sh
+SCREEN_MSA_CLIENT_ID=<id da Screen> cargo build --release
+```
+
+O registro: criar o aplicativo no portal do Azure (contas pessoais, plataforma
+"aplicativo móvel e de desktop", redirecionamento `http://localhost:3160/auth`)
+e pedir a liberação no formulário da Mojang
+(<https://aka.ms/mce-reviewappid>).
+
+No GitHub, o workflow [`build.yml`](.github/workflows/build.yml) roda os testes
+em Windows, Linux e macOS e, se o segredo `SCREEN_MSA_CLIENT_ID` existir, gera
+os executáveis de release como artefatos.
+
+## O que ainda falta
+
+- Só o Windows foi compilado e testado até agora. O código de macOS e Linux
+  (cofre de senhas, links e permissões do Java) nunca foi compilado: o workflow
+  do GitHub ainda não rodou nenhuma vez. Conte com ajustes na primeira execução.
+- Build de desenvolvimento não é para entregar a jogadores: ele usa o ID da
+  Microsoft de outro projeto e aceita `--fake-session`.
+- macOS: o executável não é assinado nem empacotado como `.app`; o Gatekeeper
+  vai reclamar.
+- Linux: o cofre de senhas precisa de um serviço Secret Service rodando
+  (GNOME Keyring, KWallet).
+- No Windows, o executável de release não tem console, então os comandos de
+  terminal não mostram saída nele. Use o build de desenvolvimento para isso.
+- Sem instalador, sem atualização automática, uma conta por vez, só Fabric e
+  só Modrinth. Ícones dos mods na busca também ficaram de fora.
+
+## De onde vem o código
+
+O login da Microsoft, os modelos de dados e o leitor de NBT (`crates/auth`,
+`crates/schema`, `crates/nbt`) vêm do
+[Pandora Launcher](https://github.com/Moulberry/PandoraLauncher), de Moulberry,
+sob licença MIT. O que mudou neles está em [`NOTICE`](NOTICE); a licença, em
+[`LICENSE-PANDORA`](LICENSE-PANDORA). O resto (`crates/launcher`, `crates/app`)
+foi escrito para este projeto.
+
+O visual segue o painel da rede: Plus Jakarta Sans e JetBrains Mono (licença
+OFL, em `crates/app/assets/fonts`) e o logo da Screen. O mod leva as mesmas
+Plus Jakarta Sans e o logo dentro do jar.

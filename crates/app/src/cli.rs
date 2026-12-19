@@ -1,0 +1,173 @@
+//! Terminal commands that drive the same code as the window.
+
+use std::{process::ExitCode, sync::Arc};
+
+use launcher::{
+    account, backend,
+    config::Config,
+    dirs::Dirs,
+    http,
+    install::{Progress, ProgressUpdate},
+    launch, mods,
+    pack::Pack,
+    ping, servers,
+};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+
+const HELP: &str = "\
+Uso: screen-launcher [comando]
+
+Sem comando abre a janela.
+
+  ping                         mostra o status do servidor do pack
+  mods [versão]                mostra quais mods o pack instala
+  prepare [versão]             baixa jogo, Java e mods, sem abrir
+  launch [versão] [opções]     baixa o que falta e abre o jogo
+      --no-connect             abre no menu, sem entrar no servidor
+      --fake-session           (só build de desenvolvimento) sem conta:
+                               o jogo abre mas não entra em servidor
+";
+
+pub fn run(arguments: &[String]) -> ExitCode {
+    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().expect("runtime");
+    match runtime.block_on(dispatch(arguments)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("erro: {message}");
+            ExitCode::FAILURE
+        },
+    }
+}
+
+async fn dispatch(arguments: &[String]) -> Result<(), String> {
+    let flags: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| a.starts_with("--")).collect();
+    let mut words = arguments.iter().map(String::as_str).filter(|a| !a.starts_with("--"));
+    let command = words.next();
+    let version = words.next();
+
+    let pack = Pack::embedded();
+    let dirs = Dirs::resolve().map_err(text)?;
+    let client = http::client();
+    let mut config = Config::load(&dirs);
+    if let Some(version) = version {
+        if !pack.versions.iter().any(|listed| listed == version) {
+            return Err(format!("o pack não lista a versão {version}; versões: {}", pack.versions.join(", ")));
+        }
+        config.version = Some(version.to_string());
+    }
+    let mc_version = pack.version_or_default(config.version.as_deref()).to_string();
+
+    match command {
+        Some("ping") => {
+            let status = ping::ping(&pack.server.address).await.map_err(text)?;
+            println!("{} ({})", pack.server.name, pack.server.address);
+            println!("  jogadores: {}/{}", status.online, status.max);
+            println!("  latência:  {} ms", status.latency_ms);
+            println!("  versão:    {}", status.version);
+            println!("  mensagem:  {}", status.motd.replace('\n', " | "));
+            Ok(())
+        },
+        Some("mods") => {
+            let lock = mods::resolve(&client, &pack, &config.extra_mods, &mc_version, None).await.map_err(text)?;
+            print_lock(&lock);
+            Ok(())
+        },
+        Some("prepare") => {
+            let prepared = backend::prepare(&client, &dirs, &pack, &config, &progress_printer()).await.map_err(text)?;
+            println!("pronto: Minecraft {} em {}", prepared.mc_version, prepared.instance.display());
+            println!("  java:        {}", prepared.files.java.display());
+            println!("  bibliotecas: {}", prepared.files.classpath.len());
+            print_lock(&prepared.lock);
+            match servers::list_servers(&prepared.instance.join("servers.dat")) {
+                Some(list) => println!("  servidores:  {}", list.iter().map(|(n, ip)| format!("{n} ({ip})")).collect::<Vec<_>>().join(", ")),
+                None => println!("  servidores:  (lista ilegível)"),
+            }
+            Ok(())
+        },
+        Some("launch") => {
+            let session = if flags.contains(&"--fake-session") {
+                fake_session()?
+            } else {
+                account::session(&client, &dirs).await.map_err(text)?
+            };
+            let connect = !flags.contains(&"--no-connect");
+            let mut launched =
+                backend::prepare_and_launch(&client, &dirs, &pack, &config, &session, connect, &progress_printer())
+                    .await
+                    .map_err(text)?;
+            println!("jogo iniciado (Minecraft {})", launched.mc_version);
+
+            let token: Arc<str> = session.access_token.into();
+            let stdout = launched.child.stdout.take().map(|out| tokio::spawn(echo(out, Arc::clone(&token))));
+            let stderr = launched.child.stderr.take().map(|out| tokio::spawn(echo(out, token)));
+            let status = launched.child.wait().await.map_err(text)?;
+            for task in [stdout, stderr].into_iter().flatten() {
+                let _ = task.await;
+            }
+            println!("jogo fechou: {status}");
+            Ok(())
+        },
+        Some("help") | None => {
+            print!("{HELP}");
+            Ok(())
+        },
+        Some(other) => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
+    }
+}
+
+#[cfg(debug_assertions)]
+fn fake_session() -> Result<launch::Session, String> {
+    Ok(account::fake_session())
+}
+
+#[cfg(not(debug_assertions))]
+fn fake_session() -> Result<launch::Session, String> {
+    Err("--fake-session só existe em build de desenvolvimento".into())
+}
+
+fn text(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+fn print_lock(lock: &mods::Lock) {
+    println!("mods para o Minecraft {}:", lock.mc_version);
+    for entry in &lock.entries {
+        let owner = if entry.from_pack { "pack" } else { "extra" };
+        println!("  [{owner}] {} {} -> {} (sha1 {})", entry.title, entry.version_number, entry.filename, entry.sha1);
+    }
+    for skipped in &lock.skipped {
+        println!("  [fora] {skipped}: sem versão para este Minecraft");
+    }
+    for entry in &lock.conflicts {
+        println!("  [seu]  {}: mods/{} já existe e não é do launcher, ficou como está", entry.title, entry.filename);
+    }
+}
+
+/// Prints progress at most once per ten percent of each step.
+fn progress_printer() -> Progress {
+    let last = std::sync::Mutex::new((String::new(), u64::MAX));
+    Arc::new(move |update: ProgressUpdate| {
+        let tenth = if update.total == 0 { 0 } else { update.done * 10 / update.total };
+        let mut last = last.lock().unwrap();
+        if last.0 != update.label || last.1 != tenth {
+            *last = (update.label.to_string(), tenth);
+            if update.total == 0 {
+                println!("{}...", update.label);
+            } else {
+                println!("{}: {}/{}", update.label, update.done, update.total);
+            }
+        }
+    })
+}
+
+async fn echo(output: impl AsyncRead + Unpin, token: Arc<str>) {
+    let mut reader = BufReader::new(output);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => println!("{}", launch::redact(String::from_utf8_lossy(&line).trim_end(), &token)),
+        }
+    }
+}

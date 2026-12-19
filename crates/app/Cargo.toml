@@ -1,0 +1,19 @@
+[package]
+name = "screen-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Launcher da Rede Screen."
+
+[[bin]]
+name = "screen-launcher"
+path = "src/main.rs"
+
+[dependencies]
+launcher.workspace = true
+schema.workspace = true
+log.workspace = true
+tokio.workspace = true
+eframe.workspace = true
+open.workspace = true
+image.workspace = true

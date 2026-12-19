@@ -1,0 +1,7 @@
+/target
+/.superpowers
+/docs/superpowers
+*.part
+/mod/build
+/mod/.gradle
+/mod/run

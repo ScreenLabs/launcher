@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "screen",
+  "version": "${version}",
+  "name": "Screen",
+  "description": "O menu e as telas da Rede Screen dentro do jogo.",
+  "authors": [
+    "Rede Screen"
+  ],
+  "contact": {
+    "homepage": "https://redescreen.com"
+  },
+  "license": "All-Rights-Reserved",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.redescreen.mod.ScreenMod"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.1",
+    "minecraft": "~1.21.11",
+    "java": ">=21",
+    "fabric-api": "*"
+  },
+  "icon": "assets/screen/icon.png",
+  "mixins": [
+    "screen.mixins.json"
+  ]
+}

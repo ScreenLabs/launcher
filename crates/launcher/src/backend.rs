@@ -1,0 +1,530 @@
+//! The launcher without a window: takes [`Command`]s, answers with [`Event`]s.
+//!
+//! It runs on its own thread with its own async runtime, so nothing here ever
+//! blocks whoever is drawing the interface.
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+};
+
+use schema::modrinth::ModrinthSearchResult;
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, BufReader},
+    sync::{Notify, mpsc::UnboundedSender},
+};
+
+use crate::{
+    account::{self, AccountError},
+    config::{Account, Config},
+    dirs::Dirs,
+    http,
+    install::{self, InstallError, Progress, ProgressUpdate},
+    launch::{self, LaunchOptions, Session},
+    meta::{self, MetaError},
+    mods::{self, Lock, ModsError},
+    pack::Pack,
+    ping::{self, PingResult},
+    servers::{self, ServerListChange},
+};
+
+#[derive(Clone, Debug)]
+pub enum Command {
+    Login,
+    Logout,
+    /// Prepare everything and start the game; `connect` joins the server right away.
+    Play { connect: bool },
+    Kill,
+    /// Show what is installed for the chosen version, without touching the network.
+    LoadMods,
+    /// Look for newer builds of every mod and install them.
+    RefreshMods,
+    Search { query: String, offset: usize },
+    AddMod(String),
+    RemoveMod(String),
+    Ping,
+    SaveConfig(Config),
+}
+
+#[derive(Clone, Debug)]
+pub enum Event {
+    Config(Config),
+    Account(Option<Account>),
+    /// The Microsoft page the player has to open to log in.
+    LoginUrl(String),
+    Progress { label: String, done: u64, total: u64 },
+    State(RunState),
+    /// One line of game output, already without the account token.
+    Log(String),
+    Error(String),
+    Server(Option<PingResult>),
+    Mods(Option<Lock>),
+    SearchResults { query: String, offset: usize, result: ModrinthSearchResult },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunState {
+    Idle,
+    Preparing,
+    Running,
+}
+
+#[derive(thiserror::Error, Debug)]
+pub enum LaunchError {
+    #[error(transparent)]
+    Account(#[from] AccountError),
+    #[error(transparent)]
+    Meta(#[from] MetaError),
+    #[error(transparent)]
+    Install(#[from] InstallError),
+    #[error(transparent)]
+    Mods(#[from] ModsError),
+    #[error("erro de disco em {path}: {source}")]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("não consegui iniciar o Java ({java}): {source}")]
+    Spawn { java: PathBuf, source: std::io::Error },
+}
+
+pub struct Launched {
+    pub child: tokio::process::Child,
+    pub mc_version: String,
+    pub lock: Lock,
+}
+
+/// Gives a new version's game folder the `options.txt` of the version played
+/// last, so the player does not set everything up again. Never replaces one
+/// that is already there.
+pub(crate) fn seed_options(dirs: &Dirs, mc_version: &str, last_version: Option<&str>) -> std::io::Result<bool> {
+    let Some(last_version) = last_version.filter(|last| *last != mc_version) else {
+        return Ok(false);
+    };
+    let source = dirs.instance(last_version).join("options.txt");
+    let target = dirs.instance(mc_version).join("options.txt");
+    if target.exists() || !source.is_file() {
+        return Ok(false);
+    }
+    std::fs::create_dir_all(dirs.instance(mc_version))?;
+    std::fs::copy(source, target)?;
+    Ok(true)
+}
+
+/// Everything the game needs, on disk and checked.
+pub struct Prepared {
+    pub mc_version: String,
+    pub version: schema::version::MinecraftVersion,
+    pub files: install::GameFiles,
+    pub instance: PathBuf,
+    pub lock: Lock,
+}
+
+/// Version files, Java, mods and the server list for the chosen version.
+pub async fn prepare(
+    client: &reqwest::Client,
+    dirs: &Dirs,
+    pack: &Pack,
+    config: &Config,
+    progress: &Progress,
+) -> Result<Prepared, LaunchError> {
+    let mc_version = pack.version_or_default(config.version.as_deref()).to_string();
+
+    progress(ProgressUpdate { label: "Conferindo a versão", done: 0, total: 0 });
+    let version = meta::resolve_version(client, dirs, &mc_version).await?;
+    let files = install::install_game(client, dirs, &version, config.java_path.as_deref(), progress).await?;
+
+    let instance = dirs.instance(&mc_version);
+    let io_error = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| LaunchError::Io { path, source }
+    };
+    std::fs::create_dir_all(&instance).map_err(io_error(&instance))?;
+    seed_options(dirs, &mc_version, config.last_version.as_deref()).map_err(io_error(&instance))?;
+
+    let lock = mods::sync(client, &instance, pack, &config.extra_mods, &mc_version, false, progress).await?;
+
+    let servers_dat = instance.join("servers.dat");
+    match servers::ensure_server(&servers_dat, &pack.server.name, &pack.server.address) {
+        Ok(ServerListChange::SkippedUnreadable) => log::warn!("servers.dat ilegível; a lista de servidores ficou como estava"),
+        Ok(_) => {},
+        Err(error) => log::warn!("não consegui gravar servers.dat: {error}"),
+    }
+
+    Ok(Prepared { mc_version, version, files, instance, lock })
+}
+
+/// Starts the game that [`prepare`] left ready.
+pub fn start(
+    prepared: Prepared,
+    pack: &Pack,
+    config: &Config,
+    session: &Session,
+    connect: bool,
+) -> Result<Launched, LaunchError> {
+    let options = LaunchOptions { memory_mb: config.memory_mb, quick_play: connect.then(|| pack.server.address.clone()) };
+    let args = launch::build_args(&prepared.version, &prepared.files, &prepared.instance, session, &options);
+    let java = prepared.files.java;
+    let child = launch::spawn(&java, args, &prepared.instance).map_err(|source| LaunchError::Spawn { java, source })?;
+    Ok(Launched { child, mc_version: prepared.mc_version, lock: prepared.lock })
+}
+
+/// The whole road from "the player pressed play" to a running game.
+pub async fn prepare_and_launch(
+    client: &reqwest::Client,
+    dirs: &Dirs,
+    pack: &Pack,
+    config: &Config,
+    session: &Session,
+    connect: bool,
+    progress: &Progress,
+) -> Result<Launched, LaunchError> {
+    let prepared = prepare(client, dirs, pack, config, progress).await?;
+    progress(ProgressUpdate { label: "Abrindo o jogo", done: 0, total: 0 });
+    start(prepared, pack, config, session, connect)
+}
+
+/// Handle the interface keeps: send commands in, take events out.
+pub struct Backend {
+    commands: UnboundedSender<Command>,
+    events: std::sync::mpsc::Receiver<Event>,
+}
+
+impl Backend {
+    /// Starts the backend thread. `wake` is called after every event so the
+    /// interface knows there is something new to draw.
+    pub fn start(dirs: Dirs, pack: Pack, wake: impl Fn() + Send + Sync + 'static) -> Backend {
+        let (commands, mut command_receiver) = tokio::sync::mpsc::unbounded_channel();
+        let (event_sender, events) = std::sync::mpsc::channel();
+
+        std::thread::Builder::new()
+            .name("launcher-backend".into())
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                    .expect("runtime do backend");
+                runtime.block_on(async move {
+                    let config = Config::load(&dirs);
+                    let shared = Arc::new(Shared {
+                        client: http::client(),
+                        dirs,
+                        pack,
+                        config: Mutex::new(config.clone()),
+                        state: Mutex::new(RunState::Idle),
+                        kill: Notify::new(),
+                        login: Mutex::new(None),
+                        events: event_sender,
+                        wake: Box::new(wake),
+                    });
+                    shared.emit(Event::Config(config));
+                    shared.emit(Event::Account(Account::load(&shared.dirs)));
+                    shared.emit(Event::State(RunState::Idle));
+
+                    while let Some(command) = command_receiver.recv().await {
+                        Arc::clone(&shared).handle(command);
+                    }
+                });
+            })
+            .expect("thread do backend");
+
+        Backend { commands, events }
+    }
+
+    pub fn send(&self, command: Command) {
+        let _ = self.commands.send(command);
+    }
+
+    pub fn poll(&self) -> Option<Event> {
+        self.events.try_recv().ok()
+    }
+}
+
+struct Shared {
+    client: reqwest::Client,
+    dirs: Dirs,
+    pack: Pack,
+    config: Mutex<Config>,
+    state: Mutex<RunState>,
+    kill: Notify,
+    login: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    events: std::sync::mpsc::Sender<Event>,
+    wake: Box<dyn Fn() + Send + Sync>,
+}
+
+impl Shared {
+    fn emit(&self, event: Event) {
+        let _ = self.events.send(event);
+        (self.wake)();
+    }
+
+    fn error(&self, error: impl std::fmt::Display) {
+        self.emit(Event::Error(error.to_string()));
+    }
+
+    fn config(&self) -> Config {
+        self.config.lock().unwrap().clone()
+    }
+
+    fn set_state(&self, state: RunState) {
+        *self.state.lock().unwrap() = state;
+        self.emit(Event::State(state));
+    }
+
+    /// Moves from idle to preparing, or says no when a game is already on its way.
+    fn try_begin(&self) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if *state != RunState::Idle {
+            return false;
+        }
+        *state = RunState::Preparing;
+        drop(state);
+        self.emit(Event::State(RunState::Preparing));
+        true
+    }
+
+    fn mc_version(&self) -> String {
+        self.pack.version_or_default(self.config().version.as_deref()).to_string()
+    }
+
+    fn progress(self: &Arc<Self>) -> Progress {
+        let shared = Arc::clone(self);
+        Arc::new(move |update: ProgressUpdate| {
+            shared.emit(Event::Progress { label: update.label.to_string(), done: update.done, total: update.total });
+        })
+    }
+
+    fn save_config(&self, change: impl FnOnce(&mut Config)) {
+        let config = {
+            let mut config = self.config.lock().unwrap();
+            change(&mut config);
+            config.clone()
+        };
+        if let Err(error) = config.save(&self.dirs) {
+            self.error(format!("não consegui salvar as configurações: {error}"));
+        }
+        self.emit(Event::Config(config));
+    }
+
+    fn handle(self: Arc<Self>, command: Command) {
+        match command {
+            Command::Login => {
+                // A second click restarts the login; the first one would
+                // otherwise keep the local port busy until it times out.
+                let previous = self.login.lock().unwrap().take();
+                if let Some(previous) = previous {
+                    previous.abort();
+                }
+                let shared = Arc::clone(&self);
+                let task = tokio::spawn(async move {
+                    let announce = |url: &str| shared.emit(Event::LoginUrl(url.to_string()));
+                    match account::login(&shared.client, &shared.dirs, announce).await {
+                        Ok(account) => shared.emit(Event::Account(Some(account))),
+                        Err(error) => shared.error(error),
+                    }
+                });
+                *self.login.lock().unwrap() = Some(task);
+            },
+            Command::Logout => {
+                tokio::spawn(async move {
+                    if let Err(error) = account::logout(&self.dirs).await {
+                        self.error(error);
+                    }
+                    self.emit(Event::Account(Account::load(&self.dirs)));
+                });
+            },
+            Command::Play { connect } => {
+                tokio::spawn(self.play(connect));
+            },
+            Command::Kill => self.kill.notify_waiters(),
+            Command::LoadMods => {
+                let lock = Lock::load(&self.dirs.instance(&self.mc_version()));
+                self.emit(Event::Mods(lock));
+            },
+            Command::RefreshMods => {
+                tokio::spawn(self.sync_mods(true));
+            },
+            Command::AddMod(project) => {
+                self.save_config(|config| {
+                    if !config.extra_mods.contains(&project) {
+                        config.extra_mods.push(project);
+                    }
+                });
+                tokio::spawn(self.sync_mods(false));
+            },
+            Command::RemoveMod(project) => {
+                self.save_config(|config| config.extra_mods.retain(|extra| *extra != project));
+                tokio::spawn(self.sync_mods(false));
+            },
+            Command::Search { query, offset } => {
+                tokio::spawn(async move {
+                    match mods::search(&self.client, &query, &self.mc_version(), offset).await {
+                        Ok(result) => self.emit(Event::SearchResults { query, offset, result }),
+                        Err(error) => self.error(error),
+                    }
+                });
+            },
+            Command::Ping => {
+                tokio::spawn(async move {
+                    let result = ping::ping(&self.pack.server.address).await;
+                    self.emit(Event::Server(result.ok()));
+                });
+            },
+            Command::SaveConfig(config) => self.save_config(|current| *current = config),
+        }
+    }
+
+    /// Installs, removes or updates mods outside of a launch.
+    async fn sync_mods(self: Arc<Self>, refresh: bool) {
+        if !self.try_begin() {
+            self.error("Feche o jogo antes de mexer nos mods.");
+            return;
+        }
+        let mc_version = self.mc_version();
+        let instance = self.dirs.instance(&mc_version);
+        let extras = self.config().extra_mods;
+        match mods::sync(&self.client, &instance, &self.pack, &extras, &mc_version, refresh, &self.progress()).await {
+            Ok(lock) => self.emit(Event::Mods(Some(lock))),
+            Err(error) => self.error(error),
+        }
+        self.set_state(RunState::Idle);
+    }
+
+    async fn play(self: Arc<Self>, connect: bool) {
+        if !self.try_begin() {
+            return;
+        }
+
+        let config = self.config();
+        let launched = async {
+            self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
+            let session = account::session(&self.client, &self.dirs).await?;
+            let launched =
+                prepare_and_launch(&self.client, &self.dirs, &self.pack, &config, &session, connect, &self.progress()).await?;
+            Ok::<_, LaunchError>((launched, session.access_token))
+        }
+        .await;
+
+        let (mut launched, token) = match launched {
+            Ok(launched) => launched,
+            Err(error) => {
+                if matches!(error, LaunchError::Account(AccountError::SessionExpired | AccountError::NotLoggedIn)) {
+                    self.emit(Event::Account(None));
+                }
+                self.error(error);
+                self.set_state(RunState::Idle);
+                return;
+            },
+        };
+
+        self.emit(Event::Mods(Some(launched.lock)));
+        let mc_version = launched.mc_version;
+        self.save_config(|config| config.last_version = Some(mc_version));
+        self.set_state(RunState::Running);
+
+        let token: Arc<str> = token.into();
+        if let Some(stdout) = launched.child.stdout.take() {
+            tokio::spawn(forward_output(Arc::clone(&self), stdout, Arc::clone(&token)));
+        }
+        if let Some(stderr) = launched.child.stderr.take() {
+            tokio::spawn(forward_output(Arc::clone(&self), stderr, token));
+        }
+
+        let status = tokio::select! {
+            status = launched.child.wait() => status,
+            _ = self.kill.notified() => {
+                let _ = launched.child.kill().await;
+                launched.child.wait().await
+            },
+        };
+        match status {
+            Ok(status) if status.success() => self.emit(Event::Log("[launcher] O jogo fechou.".into())),
+            Ok(status) => self.emit(Event::Log(format!("[launcher] O jogo fechou com erro ({status})."))),
+            Err(error) => self.emit(Event::Log(format!("[launcher] Perdi o contato com o jogo: {error}"))),
+        }
+        self.set_state(RunState::Idle);
+    }
+}
+
+/// Sends the game's output to the interface, one line per event.
+async fn forward_output(shared: Arc<Shared>, output: impl AsyncRead + Unpin, token: Arc<str>) {
+    let mut reader = BufReader::new(output);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        match reader.read_until(b'\n', &mut line).await {
+            Ok(0) | Err(_) => return,
+            Ok(_) => {
+                let text = String::from_utf8_lossy(&line);
+                shared.emit(Event::Log(launch::redact(text.trim_end(), &token)));
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dirs() -> (tempfile::TempDir, Dirs) {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::at(temp.path().to_path_buf());
+        (temp, dirs)
+    }
+
+    fn write_options(dirs: &Dirs, version: &str, content: &str) {
+        std::fs::create_dir_all(dirs.instance(version)).unwrap();
+        std::fs::write(dirs.instance(version).join("options.txt"), content).unwrap();
+    }
+
+    #[test]
+    fn new_version_gets_options_of_the_last_one() {
+        let (_temp, dirs) = dirs();
+        write_options(&dirs, "1.21.11", "fov:90");
+
+        assert!(seed_options(&dirs, "26.4.1", Some("1.21.11")).unwrap());
+
+        assert_eq!(std::fs::read_to_string(dirs.instance("26.4.1").join("options.txt")).unwrap(), "fov:90");
+    }
+
+    #[test]
+    fn existing_options_are_never_replaced() {
+        let (_temp, dirs) = dirs();
+        write_options(&dirs, "1.21.11", "fov:90");
+        write_options(&dirs, "26.4.1", "fov:70");
+
+        assert!(!seed_options(&dirs, "26.4.1", Some("1.21.11")).unwrap());
+
+        assert_eq!(std::fs::read_to_string(dirs.instance("26.4.1").join("options.txt")).unwrap(), "fov:70");
+    }
+
+    #[test]
+    fn nothing_to_copy_is_fine() {
+        let (_temp, dirs) = dirs();
+        assert!(!seed_options(&dirs, "1.21.11", None).unwrap());
+        assert!(!seed_options(&dirs, "1.21.11", Some("1.21.11")).unwrap());
+        assert!(!seed_options(&dirs, "1.21.11", Some("1.20.1")).unwrap());
+        assert!(!dirs.instance("1.21.11").join("options.txt").exists());
+    }
+
+    #[test]
+    fn backend_reports_initial_state_and_answers_load_mods() {
+        let (_temp, dirs) = dirs();
+        let (woke, waker) = std::sync::mpsc::channel();
+        let backend = Backend::start(dirs, Pack::embedded(), move || {
+            let _ = woke.send(());
+        });
+        let next = || {
+            waker.recv_timeout(std::time::Duration::from_secs(10)).expect("backend acordou");
+            backend.poll().expect("evento")
+        };
+
+        assert!(matches!(next(), Event::Config(config) if config == Config::default()));
+        assert!(matches!(next(), Event::Account(None)));
+        assert!(matches!(next(), Event::State(RunState::Idle)));
+
+        backend.send(Command::LoadMods);
+        assert!(matches!(next(), Event::Mods(None)));
+
+        backend.send(Command::SaveConfig(Config { memory_mb: 2048, ..Config::default() }));
+        assert!(matches!(next(), Event::Config(config) if config.memory_mb == 2048));
+    }
+}

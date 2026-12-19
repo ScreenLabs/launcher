@@ -1,0 +1,19 @@
+[package]
+name = "schema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "JSON models for Mojang, Fabric and Modrinth metadata. Subset of PandoraLauncher's schema crate (MIT)."
+
+[dependencies]
+chrono.workspace = true
+enumset.workspace = true
+indexmap.workspace = true
+once_cell.workspace = true
+relative-path.workspace = true
+serde.workspace = true
+serde-untagged.workspace = true
+serde_json.workspace = true
+strum.workspace = true
+ustr.workspace = true
+uuid.workspace = true

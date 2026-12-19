@@ -1,0 +1,439 @@
+//! The window: the menu on the orange frame, one screen on the dark sheet.
+
+mod logs;
+pub mod model;
+mod mods;
+mod play;
+mod settings;
+
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke, StrokeKind};
+use launcher::{
+    account::IS_DEV_CLIENT_ID,
+    backend::{Backend, Command, Event},
+    dirs::Dirs,
+    pack::Pack,
+};
+
+use crate::theme::{self, Art};
+use model::{Model, ServerStatus};
+
+const WINDOW_TITLE: &str = "Screen Launcher";
+const PING_EVERY: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tab {
+    Play,
+    Mods,
+    Logs,
+    Settings,
+}
+
+impl Tab {
+    fn title(self) -> &'static str {
+        match self {
+            Tab::Play => "Jogar",
+            Tab::Mods => "Mods",
+            Tab::Logs => "Logs",
+            Tab::Settings => "Ajustes",
+        }
+    }
+}
+
+pub fn run(dirs: Dirs, pack: Pack) -> Result<(), String> {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(WINDOW_TITLE)
+        .with_app_id("com.redescreen.launcher")
+        .with_inner_size([1060.0, 690.0])
+        .with_min_inner_size([900.0, 600.0])
+        .with_icon(theme::icon());
+    let options = eframe::NativeOptions { viewport, ..Default::default() };
+
+    eframe::run_native(
+        WINDOW_TITLE,
+        options,
+        Box::new(move |creation| {
+            theme::apply(&creation.egui_ctx);
+            Ok(Box::new(App::new(&creation.egui_ctx, dirs, pack)))
+        }),
+    )
+    .map_err(|error| format!("não consegui abrir a janela: {error}"))
+}
+
+/// Development builds can open on another screen, to take pictures of each
+/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|buscar|logs|ajustes`.
+fn first_screen() -> (Tab, mods::View) {
+    let wanted = if cfg!(debug_assertions) { std::env::var("SCREEN_LAUNCHER_TAB").unwrap_or_default() } else { String::new() };
+    match wanted.as_str() {
+        "mods" => (Tab::Mods, mods::View::Installed),
+        "buscar" => (Tab::Mods, mods::View::Modrinth),
+        "logs" => (Tab::Logs, mods::View::Installed),
+        "ajustes" => (Tab::Settings, mods::View::Installed),
+        _ => (Tab::Play, mods::View::Installed),
+    }
+}
+
+struct App {
+    backend: Backend,
+    dirs: Dirs,
+    pack: Pack,
+    art: Art,
+    model: Model,
+    tab: Tab,
+    mods_view: mods::View,
+    last_ping: Instant,
+    search_text: String,
+    java_text: String,
+}
+
+impl App {
+    fn new(ctx: &egui::Context, dirs: Dirs, pack: Pack) -> App {
+        let wake = {
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        };
+        let backend = Backend::start(dirs.clone(), pack.clone(), wake);
+        backend.send(Command::Ping);
+        backend.send(Command::LoadMods);
+
+        App {
+            backend,
+            dirs,
+            pack,
+            art: Art::load(ctx),
+            model: Model::default(),
+            tab: first_screen().0,
+            mods_view: first_screen().1,
+            last_ping: Instant::now(),
+            search_text: String::new(),
+            java_text: String::new(),
+        }
+    }
+
+    /// The Minecraft version the play button would open right now.
+    fn mc_version(&self) -> String {
+        self.pack.version_or_default(self.model.config.version.as_deref()).to_string()
+    }
+
+    fn save_config(&self) {
+        self.backend.send(Command::SaveConfig(self.model.config.clone()));
+    }
+
+    fn take_events(&mut self) {
+        for line in crate::logbuf::LAUNCHER_LOG.take() {
+            self.model.apply(Event::Log(line));
+        }
+        while let Some(event) = self.backend.poll() {
+            match &event {
+                Event::LoginUrl(url) => {
+                    if let Err(error) = open::that(url) {
+                        log::warn!("não consegui abrir o navegador: {error}");
+                    }
+                },
+                Event::Config(config) => {
+                    self.java_text = config.java_path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
+                },
+                _ => {},
+            }
+            self.model.apply(event);
+        }
+    }
+
+    fn sidebar(&mut self, ui: &mut egui::Ui) {
+        ui.spacing_mut().item_spacing.y = 4.0;
+        ui.add_space(6.0);
+        let logo = self.art.logo.resolution_vec2();
+        ui.add(egui::Image::from_texture(&self.art.logo).fit_to_exact_size(logo * (40.0 / logo.y)));
+        ui.add_space(20.0);
+
+        self.nav_item(ui, Tab::Play, Icon::Play);
+        section(ui, "PACK");
+        self.nav_item(ui, Tab::Mods, Icon::Blocks);
+        section(ui, "LAUNCHER");
+        self.nav_item(ui, Tab::Logs, Icon::Lines);
+        self.nav_item(ui, Tab::Settings, Icon::Sliders);
+
+        ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
+            ui.add_space(4.0);
+            ui.label(theme::text(concat!("v", env!("CARGO_PKG_VERSION")), 12.5).color(theme::white(0xc0)));
+            if IS_DEV_CLIENT_ID {
+                ui.label(theme::bold("build de desenvolvimento", 12.5).color(Color32::WHITE));
+            }
+        });
+    }
+
+    fn nav_item(&mut self, ui: &mut egui::Ui, tab: Tab, icon: Icon) {
+        let selected = self.tab == tab;
+        let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tab.title()));
+
+        let fill = match (selected, response.hovered()) {
+            (true, _) => theme::white(0x3a),
+            (false, true) => theme::white(0x1c),
+            (false, false) => Color32::TRANSPARENT,
+        };
+        let painter = ui.painter();
+        painter.rect_filled(rect, 11.0, fill);
+        let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Vec2::splat(18.0));
+        icon.paint(painter, icon_rect, Color32::WHITE);
+        let font = if selected { theme::bold_font(15.0) } else { egui::FontId::proportional(15.0) };
+        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, tab.title(), font, Color32::WHITE);
+
+        if response.clicked() {
+            self.tab = tab;
+        }
+    }
+
+    /// The line at the top of the sheet: the server on the left, the account on the right.
+    fn top_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            pill(ui, |ui| {
+                ui.label(theme::bold(&self.pack.server.name, 13.5));
+                match &self.model.server {
+                    ServerStatus::Checking => {
+                        divider(ui);
+                        ui.label(theme::muted("conferindo…", 13.5));
+                    },
+                    ServerStatus::Offline => {
+                        theme::dot(ui, theme::BAD);
+                        ui.label(theme::bold("sem resposta", 13.5).color(theme::BAD));
+                    },
+                    ServerStatus::Online(ping) => {
+                        theme::dot(ui, theme::PRIMARY);
+                        ui.label(theme::bold("ao vivo", 13.5).color(theme::PRIMARY));
+                        divider(ui);
+                        ui.label(theme::bold(ping.online.to_string(), 13.5));
+                        ui.label(theme::muted("online", 13.5));
+                        divider(ui);
+                        ui.label(theme::muted(format!("{} ms", ping.latency_ms), 13.5));
+                    },
+                }
+            });
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                pill(ui, |ui| match &self.model.account {
+                    // Laid out from the right: the name goes in first so it ends up after the square.
+                    Some(account) => {
+                        ui.label(theme::bold(&account.name, 13.5));
+                        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 6.0, theme::PRIMARY);
+                        let initial = account.name.chars().next().unwrap_or('?').to_uppercase().to_string();
+                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(12.0), theme::ON_INK);
+                    },
+                    None => {
+                        ui.label(theme::muted("Sem conta", 13.5));
+                    },
+                });
+            });
+        });
+        ui.add_space(16.0);
+    }
+
+    fn error_banner(&mut self, ui: &mut egui::Ui) {
+        let Some(message) = self.model.error.clone() else {
+            return;
+        };
+        egui::Frame::NONE
+            .fill(theme::faded(theme::BAD, 26))
+            .stroke(Stroke::new(1.0, theme::faded(theme::BAD, 110)))
+            .corner_radius(14)
+            .inner_margin(Margin::symmetric(16, 10))
+            .show(ui, |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    if ui.button("Fechar").clicked() {
+                        self.model.error = None;
+                    }
+                    ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+                        ui.add(egui::Label::new(message).wrap());
+                    });
+                });
+            });
+        ui.add_space(12.0);
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.take_events();
+        if self.last_ping.elapsed() >= PING_EVERY {
+            self.backend.send(Command::Ping);
+            self.last_ping = Instant::now();
+        }
+        ctx.request_repaint_after(PING_EVERY.saturating_sub(self.last_ping.elapsed()));
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        theme::paint_texture(ui, &self.art.frame, ui.max_rect(), 0);
+
+        egui::Panel::left("menu")
+            .exact_size(214.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.inner_margin(Margin { left: 18, right: 10, top: 16, bottom: 14 }))
+            .show(ui, |ui| self.sidebar(ui));
+
+        let sheet = egui::Frame::NONE
+            .outer_margin(Margin { left: 0, right: 10, top: 10, bottom: 10 })
+            .fill(theme::BG)
+            .corner_radius(24)
+            .inner_margin(Margin { left: 30, right: 30, top: 22, bottom: 8 });
+        egui::CentralPanel::default().frame(sheet).show(ui, |ui| {
+            self.top_bar(ui);
+            self.error_banner(ui);
+            match self.tab {
+                Tab::Play => play::show(self, ui),
+                Tab::Mods => mods::show(self, ui),
+                Tab::Logs => logs::show(self, ui),
+                Tab::Settings => settings::show(self, ui),
+            }
+        });
+    }
+}
+
+/// The big title of a screen, a line under it, and room on the right for
+/// whatever the screen wants there.
+fn heading(ui: &mut egui::Ui, title: &str, subtitle: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(theme::bold(title, 36.0));
+            ui.label(theme::muted(subtitle, 15.0));
+        });
+        ui.with_layout(Layout::right_to_left(Align::BOTTOM), right);
+    });
+    ui.add_space(14.0);
+}
+
+/// A small label over a group of menu entries.
+fn section(ui: &mut egui::Ui, label: &str) {
+    ui.add_space(14.0);
+    ui.horizontal(|ui| {
+        ui.add_space(12.0);
+        ui.label(theme::bold(label, 11.5).color(theme::white(0xd8)).extra_letter_spacing(1.2));
+    });
+    ui.add_space(2.0);
+}
+
+/// An outlined capsule, for the status line and the account.
+fn pill<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::NONE
+        .stroke(Stroke::new(1.0, theme::HAIRLINE_2))
+        .corner_radius(255)
+        .inner_margin(Margin::symmetric(14, 7))
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.x = 7.0;
+            ui.horizontal(contents).inner
+        })
+        .inner
+}
+
+fn divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 14.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, theme::HAIRLINE_2);
+}
+
+/// A small outlined label, for things like "do pack".
+fn tag(ui: &mut egui::Ui, text: &str, color: Color32) {
+    egui::Frame::NONE
+        .fill(theme::faded(color, 28))
+        .corner_radius(255)
+        .inner_margin(Margin::symmetric(9, 2))
+        .show(ui, |ui| ui.label(theme::bold(text, 12.0).color(color)));
+}
+
+/// A row of choices where one is picked, like the panel's tabs.
+fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
+    egui::Frame::NONE
+        .fill(theme::SURFACE)
+        .stroke(Stroke::new(1.0, theme::HAIRLINE))
+        .corner_radius(13)
+        .inner_margin(Margin::same(4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                // Next to a title the row is filled from the right, so the first choice goes in last.
+                let mut ordered: Vec<_> = options.iter().collect();
+                if ui.layout().prefer_right_to_left() {
+                    ordered.reverse();
+                }
+                for (option, label) in ordered {
+                    let selected = *value == *option;
+                    let text = if selected { theme::bold(*label, 13.5) } else { theme::muted(*label, 13.5) };
+                    let fill = if selected { theme::SURFACE_2 } else { Color32::TRANSPARENT };
+                    let button = egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(9);
+                    if ui.add(button).clicked() {
+                        *value = *option;
+                    }
+                }
+            });
+        });
+}
+
+/// What the launcher is busy with on the dark sheet, as a bar when it can be counted.
+fn progress(ui: &mut egui::Ui, model: &Model) {
+    theme::card().show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        let Some(progress) = &model.progress else {
+            ui.spinner();
+            return;
+        };
+        ui.horizontal(|ui| {
+            ui.label(theme::bold(format!("{}…", progress.label), 14.5));
+            if progress.total > 0 {
+                ui.label(theme::muted(format!("{} de {}", progress.done, progress.total), 13.0));
+            } else {
+                ui.spinner();
+            }
+        });
+        if progress.total > 0 {
+            let fraction = progress.done as f32 / progress.total as f32;
+            theme::progress_bar(ui, fraction, ui.available_width(), theme::FILL_2, theme::PRIMARY);
+        }
+    });
+    ui.add_space(6.0);
+}
+
+/// Menu pictures, drawn as lines on a 24 by 24 grid.
+#[derive(Clone, Copy)]
+enum Icon {
+    Play,
+    Blocks,
+    Lines,
+    Sliders,
+}
+
+impl Icon {
+    fn paint(self, painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+        let stroke = Stroke::new(1.7, color);
+        let unit = rect.width() / 24.0;
+        let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * unit;
+        let line = |from: (f32, f32), to: (f32, f32)| {
+            painter.line_segment([at(from.0, from.1), at(to.0, to.1)], stroke);
+        };
+        match self {
+            Icon::Play => {
+                painter.add(egui::Shape::closed_line(vec![at(7.0, 4.0), at(20.0, 12.0), at(7.0, 20.0)], stroke));
+            },
+            Icon::Blocks => {
+                for (x, y) in [(3.5, 3.5), (13.5, 3.5), (3.5, 13.5), (13.5, 13.5)] {
+                    let square = egui::Rect::from_min_size(at(x, y), egui::Vec2::splat(7.0 * unit));
+                    painter.rect_stroke(square, 1.5, stroke, StrokeKind::Middle);
+                }
+            },
+            Icon::Lines => {
+                line((4.0, 6.0), (20.0, 6.0));
+                line((4.0, 12.0), (20.0, 12.0));
+                line((4.0, 18.0), (14.0, 18.0));
+            },
+            Icon::Sliders => {
+                line((3.0, 7.0), (11.0, 7.0));
+                line((19.0, 7.0), (21.0, 7.0));
+                painter.circle_stroke(at(15.0, 7.0), 3.0 * unit, stroke);
+                line((3.0, 17.0), (5.0, 17.0));
+                line((13.0, 17.0), (21.0, 17.0));
+                painter.circle_stroke(at(9.0, 17.0), 3.0 * unit, stroke);
+            },
+        }
+    }
+}

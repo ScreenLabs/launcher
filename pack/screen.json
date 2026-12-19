@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "name": "Screen",
+  "server": { "name": "Rede Screen", "address": "redescreen.com" },
+  "loader": "fabric",
+  "default_version": "1.21.11",
+  "versions": ["1.21.11", "26.4", "26.4.1"],
+  "mods": [
+    { "modrinth": "simple-voice-chat" },
+    { "modrinth": "fabric-api", "minecraft": ["1.21.11"] },
+    {
+      "url": "https://github.com/ScreenLabs/launcher/releases/download/mod-0.1.0/screen-0.1.0.jar",
+      "sha1": "4cb82c608eccaead9152efefe06d6726574c5644",
+      "filename": "screen-0.1.0.jar",
+      "name": "Screen",
+      "version": "0.1.0",
+      "minecraft": ["1.21.11"]
+    }
+  ]
+}

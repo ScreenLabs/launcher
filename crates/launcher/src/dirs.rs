@@ -1,0 +1,60 @@
+//! Where the launcher keeps its files.
+
+use std::{io, path::PathBuf};
+
+/// Overrides the data folder. Used by tests and handy for a portable install.
+pub const HOME_ENV: &str = "SCREEN_LAUNCHER_HOME";
+
+#[derive(Clone, Debug)]
+pub struct Dirs {
+    pub root: PathBuf,
+}
+
+impl Dirs {
+    pub fn resolve() -> io::Result<Dirs> {
+        if let Some(home) = std::env::var_os(HOME_ENV).filter(|home| !home.is_empty()) {
+            return Ok(Dirs::at(PathBuf::from(home)));
+        }
+        let project = directories::ProjectDirs::from("com", "RedeScreen", "ScreenLauncher")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "não achei a pasta de dados do usuário"))?;
+        Ok(Dirs::at(project.data_dir().to_path_buf()))
+    }
+
+    pub fn at(root: PathBuf) -> Dirs {
+        Dirs { root }
+    }
+
+    pub fn meta(&self) -> PathBuf {
+        self.root.join("meta")
+    }
+
+    pub fn versions(&self) -> PathBuf {
+        self.root.join("versions")
+    }
+
+    pub fn libraries(&self) -> PathBuf {
+        self.root.join("libraries")
+    }
+
+    pub fn assets(&self) -> PathBuf {
+        self.root.join("assets")
+    }
+
+    pub fn runtimes(&self) -> PathBuf {
+        self.root.join("runtimes")
+    }
+
+    /// Game folder of one Minecraft version. Each version has its own so a
+    /// newer world or `options.txt` is never opened by an older game.
+    pub fn instance(&self, mc_version: &str) -> PathBuf {
+        self.root.join("instances").join(mc_version)
+    }
+
+    pub fn config_file(&self) -> PathBuf {
+        self.root.join("config.json")
+    }
+
+    pub fn account_file(&self) -> PathBuf {
+        self.root.join("account.json")
+    }
+}

@@ -1,0 +1,642 @@
+[
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "uaXPjKjo",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.28",
+  "version_number": "fabric-1.21.11-2.6.28",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-12-12T17:33:58.523014Z",
+  "downloads": 47975,
+  "version_type": "beta",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "R2iNoZeh",
+    "hashes": {
+     "sha1": "a28de3660683d3c77fbdf50ebe0f4098eff327cc",
+     "sha512": "76b243704e34f9f594dc1cb23f1b58ad5a8dff15c58e09668d6d47cd77c79c67c3095d84dadf2631e8bbda05b7c40fc50f39b27c4c15b84058d13a27c178d260"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/uaXPjKjo/voicechat-fabric-1.21.11-2.6.28.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.28.jar",
+    "primary": true,
+    "size": 5609608,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ },
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "arpQQSyx",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.27",
+  "version_number": "fabric-1.21.11-2.6.27",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-10-28T08:40:21.614568Z",
+  "downloads": 297245,
+  "version_type": "beta",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "9r2p5Gfh",
+    "hashes": {
+     "sha512": "d20183ff6de8248ed7d55492bf3e620fd9531fa1eebcf2992c72e3b530a72fc459499fa6ed7feeb09be845ad5b70f175445690bb8ee5eec182ada564b429e36a",
+     "sha1": "44f9697b0cbbd66201dba295093cdb758cffc029"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/arpQQSyx/voicechat-fabric-1.21.11-2.6.27.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.27.jar",
+    "primary": true,
+    "size": 5609606,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ },
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "hBnJeESK",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.26",
+  "version_number": "fabric-1.21.11-2.6.26",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-10-24T09:36:44.561575Z",
+  "downloads": 52214,
+  "version_type": "beta",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "yA5PDsHV",
+    "hashes": {
+     "sha512": "672e36373e3553dbbf11d248b2a2eff09dbce2131644c6b8d7c24e18a07573be6e036594df057bc2f81a05817c6b48cf809402e4b39966d09ca5332c8b6799ba",
+     "sha1": "b969593528872d42178cbdac705ef2b4b672b2c3"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/hBnJeESK/voicechat-fabric-1.21.11-2.6.26.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.26.jar",
+    "primary": true,
+    "size": 5609464,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ },
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "LZF24v4l",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.25",
+  "version_number": "fabric-1.21.11-2.6.25",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-10-22T15:08:14.186814Z",
+  "downloads": 26363,
+  "version_type": "beta",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "k3Kv3qGN",
+    "hashes": {
+     "sha512": "3efa8badd544addc426215624bfc0f5fbee60fb2c63266dff3f9e7c9d73bd1276ab89261a9626bb00156b22e6478fcb9118a3172932bff127ff8dba92515f1d1",
+     "sha1": "bbe36c343c664596a105c6ab34a4b59462bd994c"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/LZF24v4l/voicechat-fabric-1.21.11-2.6.25.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.25.jar",
+    "primary": true,
+    "size": 5609704,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ },
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "MLNG868g",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.24",
+  "version_number": "fabric-1.21.11-2.6.24",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-09-20T07:48:47.513661Z",
+  "downloads": 402836,
+  "version_type": "beta",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "mIOzaifP",
+    "hashes": {
+     "sha1": "5892ae4658614f18ccdc8a9762cebbb83136ae34",
+     "sha512": "ffe87edb4655a287175dbd4286281a4b83e30e47649c40940059e43f75d234ee9539a4e665468f39556761f9959096fa28da57682bca613b7875492404a18467"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/MLNG868g/voicechat-fabric-1.21.11-2.6.24.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.24.jar",
+    "primary": true,
+    "size": 5608482,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ },
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "wxtfwA33",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.23",
+  "version_number": "fabric-1.21.11-2.6.23",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-09-04T16:12:58.089500Z",
+  "downloads": 204416,
+  "version_type": "beta",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "cm4GbOYv",
+    "hashes": {
+     "sha1": "9b13ea307717203133640cb07766669c5d7a6e42",
+     "sha512": "588c7a7cf475d535c1d9296cfd002bc51a2c3d91ffcda0a3f6ad2f6cafca3ecb34b0732b04c9fc114ce58f325f3dcb59851c4a3a1398113657e4b9b606f1b122"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/wxtfwA33/voicechat-fabric-1.21.11-2.6.23.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.23.jar",
+    "primary": true,
+    "size": 5595150,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ },
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "CN53keBo",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.22",
+  "version_number": "fabric-1.21.11-2.6.22",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-08-08T12:31:17.518708Z",
+  "downloads": 1827979,
+  "version_type": "release",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "Icp6LgxW",
+    "hashes": {
+     "sha512": "dab29df8577b220e1c2ad97b784c5acb837501c8ba42d83205c085f44b4a6df75bce2477b8c2c7905285d248fd2d195b3dc77f169cb11a226dc2965e23f5859a",
+     "sha1": "d607bc579bb5e0488a539ed87e62e91f10d38376"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/CN53keBo/voicechat-fabric-1.21.11-2.6.22.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.22.jar",
+    "primary": true,
+    "size": 5591115,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ },
+ {
+  "game_versions": [
+   "1.21.11"
+  ],
+  "loaders": [
+   "fabric"
+  ],
+  "environment": "client_or_server_prefers_both",
+  "id": "XhWdYnkC",
+  "project_id": "9eGKb6K1",
+  "author_id": "mqxuCPbU",
+  "featured": false,
+  "name": "Simple Voice Chat 1.21.11-2.6.21",
+  "version_number": "fabric-1.21.11-2.6.21",
+  "changelog": "",
+  "changelog_url": null,
+  "date_published": "2026-07-19T11:32:57.144644Z",
+  "downloads": 616249,
+  "version_type": "release",
+  "status": "listed",
+  "requested_status": null,
+  "files": [
+   {
+    "id": "17NAAic3",
+    "hashes": {
+     "sha1": "4eed99e19a3f1bef0d7f4617a801effe93c37727",
+     "sha512": "a8d34e65bb1a9aa45517a36b3f804cbcb614a5ba5a98c6c82cb07065e3cc44f7132c1cb23b63ea67336d34d40d6dd0e6d9e14b06c05dfdc94cbb1e894f4e1571"
+    },
+    "url": "https://cdn.modrinth.com/data/9eGKb6K1/versions/XhWdYnkC/voicechat-fabric-1.21.11-2.6.21.jar",
+    "filename": "voicechat-fabric-1.21.11-2.6.21.jar",
+    "primary": true,
+    "size": 5586521,
+    "file_type": null
+   }
+  ],
+  "dependencies": [
+   {
+    "version_id": null,
+    "project_id": "UL4bJFDY",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "mOgUt4GM",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "qyVF9oeo",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "YlKdE5VK",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "9s6osm5g",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "Vebnzrzj",
+    "file_name": null,
+    "dependency_type": "optional"
+   },
+   {
+    "version_id": null,
+    "project_id": "SRlzjEBS",
+    "file_name": null,
+    "dependency_type": "optional"
+   }
+  ]
+ }
+]

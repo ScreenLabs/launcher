@@ -4,7 +4,8 @@ Launcher de Minecraft da Rede Screen. Abre o jogo já com o pack da rede (Fabric
 Simple Voice Chat e o servidor `redescreen.com` na lista), deixa escolher a
 versão e somar mods do Modrinth por cima.
 
-É um protótipo: um programa só, sem instalador e sem atualização automática.
+É um protótipo: um programa só, sem instalador. Ele se atualiza sozinho e busca
+o pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualização)).
 
 ## O que ele faz
 
@@ -47,6 +48,7 @@ cargo run -- ping                 # status do servidor
 cargo run -- mods                 # o que o pack instala
 cargo run -- prepare              # baixa jogo, Java e mods, sem abrir
 cargo run -- launch --no-connect  # abre o jogo no menu
+SCREEN_UPDATE_URL=<base> cargo run -- update   # atualiza o launcher (veja Releases e atualização)
 ```
 
 Os dados ficam em `%APPDATA%\RedeScreen\ScreenLauncher\data` no Windows,
@@ -59,8 +61,11 @@ abre a janela direto em outra tela (útil para tirar capturas).
 
 ## O pack
 
-O pack é o arquivo [`pack/screen.json`](pack/screen.json), embutido no
-programa na hora de compilar:
+O pack é o arquivo [`pack/screen.json`](pack/screen.json). Ele vai embutido no
+programa na hora de compilar e, a cada push no `main`, é publicado nas Releases,
+que é de onde o launcher dos jogadores lê (veja
+[Releases e atualização](#releases-e-atualização)). O build de desenvolvimento
+usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
 
 ```json
 {
@@ -92,8 +97,10 @@ programa na hora de compilar:
   `sha1`, `filename`, `name`, `version` e, se quiser, `minecraft`. É assim que
   o [mod do Screen](#o-mod) entra, a partir das Releases deste repositório.
   O endereço precisa ser `https`, público e fixo para aquele arquivo: o
-  launcher confere o sha1 e recusa o que não bater. Como o pack vai dentro do
-  executável, cada versão nova de um mod desses pede um launcher novo.
+  launcher confere o sha1 e recusa o que não bater. A entrada do mod do Screen
+  (a de nome `Screen`) é reescrita pelo CI a cada release do mod: no pack
+  publicado ela aponta sempre para o jar mais novo, e a daqui é só o ponto de
+  partida.
 - Os mods do Modrinth são sempre baixados de lá na máquina do jogador. O `.jar`
   do Simple Voice Chat não pode ser redistribuído (licença "All Rights
   Reserved"), então ele nunca entra no repositório nem no executável.
@@ -170,16 +177,14 @@ SCREEN_MOD_SHOT=/tmp/menu.png SCREEN_MOD_WINDOW=1280x720@2 SCREEN_MOD_SERVER=127
 
 ### Como ele entra no pack
 
-O jar fica nas Releases deste repositório, numa tag `mod-<versão>`, e o
-`pack/screen.json` aponta para ele com o sha1 do arquivo. Para publicar uma
-versão nova:
+O jar fica nas Releases deste repositório, numa tag `mod-<versão>`, e o pack
+publicado aponta para ele com o sha1 do arquivo. Para publicar uma versão nova,
+suba `version` em `mod/gradle.properties` e mande para o `main`. O CI roda os
+testes, cria a release com o jar e republica o pack; o launcher de quem já joga
+troca o mod na próxima vez que abrir o jogo, sem launcher novo.
 
-1. Suba `version` em `mod/gradle.properties` e rode `./gradlew clean build`.
-2. Crie a release com o jar:
-   `gh release create mod-<versão> mod/build/libs/screen-<versão>.jar`.
-3. Troque `url`, `sha1`, `filename` e `version` do mod em `pack/screen.json`
-   (o sha1 sai de `sha1sum` no jar) e rode `cargo test`.
-4. Entregue um launcher novo: o pack vai embutido nele.
+**Subir a versão é publicar para todos os jogadores.** Mudança no mod sem subir
+a versão não sai: a release daquela versão já existe.
 
 O download é feito sem login, então só funciona com o repositório público.
 Enquanto ele estiver privado, quem não tiver o jar exato na pasta `mods` vê o
@@ -203,6 +208,73 @@ escala de GUI 1 as letras pequenas ficam difíceis de ler.
 A segunda etapa (as telas do servidor desenhadas pelo mod, por um canal de
 plugin) está desenhada, mas não foi começada.
 
+## Releases e atualização
+
+Ninguém cria tag nem release à mão. O workflow
+[`release.yml`](.github/workflows/release.yml) roda a cada push no `main` e
+publica o que ainda não tem release. A versão no arquivo é que manda:
+
+| O quê | Versão em | Release |
+|---|---|---|
+| Mod | `version` em `mod/gradle.properties` | `mod-<versão>`, com o jar |
+| Pack | não tem versão: sai a cada push | `pack`, sempre a mesma, com o `screen.json` trocado |
+| Launcher | `version` em `Cargo.toml` | `v<versão>`, com os três executáveis e o `latest.json` |
+
+Nada sai de branch ou de PR. Neles o [`build.yml`](.github/workflows/build.yml)
+roda os testes do launcher nos três sistemas, compila e testa o mod e mostra o
+pack que seria publicado, sem publicar.
+
+O launcher só é publicado se o segredo `SCREEN_MSA_CLIENT_ID` existir no
+repositório (veja [O ID da Microsoft](#o-id-da-microsoft)). Sem ele o workflow
+avisa e segue; com ele definido, o próximo push ou uma execução manual publica.
+O mod e o pack não dependem disso.
+
+### O que o launcher faz ao abrir
+
+- **Pack.** Lê
+  `https://github.com/ScreenLabs/launcher/releases/download/pack/screen.json` e
+  guarda uma cópia em `pack.json` na pasta de dados. Sem rede vale a cópia, e
+  sem cópia o pack embutido. Um pack publicado que não passa na conferência é
+  ignorado do mesmo jeito. Jogar e mexer em mods leem o pack de novo antes de
+  começar.
+- **Launcher.** Lê `…/releases/latest/download/latest.json`, que diz a versão
+  mais nova e o sha256 do executável de cada sistema. Se for mais nova que a
+  dele, baixa o executável para o lado do atual, confere o sha256 e troca: o
+  antigo vira `<nome>.old` (apagado na abertura seguinte) e o novo fica no
+  lugar. Aí aparece **Reiniciar para atualizar** no menu; quem ignorar já abre
+  na versão nova da próxima vez. Se a troca falhar no meio, o antigo volta para
+  o nome dele. Se não der para gravar na pasta, aparece **Baixar v…**, que abre
+  a página da release.
+
+Nenhuma dessas falhas impede de abrir ou de jogar: vão para a tela Logs. Só as
+releases `v…` são marcadas como "latest" no GitHub, o que também dá um endereço
+fixo para o site:
+`https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
+(e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`).
+
+Esses endereços e o formato dos dois arquivos são um contrato com os launchers
+que já estão com os jogadores. Se o formato do pack mudar, o novo vai em outro
+nome de arquivo e o `screen.json` continua sendo o formato 1.
+
+### Testar sem publicar
+
+Build de desenvolvimento não lê o pack publicado nem se atualiza, a não ser
+que você aponte para outro lugar:
+
+| Variável | O que faz |
+|---|---|
+| `SCREEN_PACK_URL=<endereço>` | lê o pack desse endereço |
+| `SCREEN_UPDATE_URL=<base>` | procura `<base>/latest/download/latest.json` e baixa de `<base>/download/v<versão>/<nome>` |
+
+As duas só valem em build de desenvolvimento. `screen-launcher update` faz pelo
+terminal a mesma atualização que a janela faz ao abrir. Para gerar os dois
+arquivos como o CI gera:
+
+```sh
+cargo run -p xtask -- pack --base pack/screen.json --jar <jar> --mod-version <v> --minecraft <versão>
+cargo run -p xtask -- manifest --version <v> --dir <pasta com os executáveis>
+```
+
 ## O ID da Microsoft
 
 O login precisa de um ID de aplicativo registrado na Microsoft (Azure) e
@@ -223,15 +295,29 @@ O registro: criar o aplicativo no portal do Azure (contas pessoais, plataforma
 e pedir a liberação no formulário da Mojang
 (<https://aka.ms/mce-reviewappid>).
 
-No GitHub, o workflow [`build.yml`](.github/workflows/build.yml) roda os testes
-em Windows, Linux e macOS e, se o segredo `SCREEN_MSA_CLIENT_ID` existir, gera
-os executáveis de release como artefatos.
+No GitHub, o ID entra como o segredo `SCREEN_MSA_CLIENT_ID` do repositório. Com
+ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de release
+como artefatos e o [`release.yml`](.github/workflows/release.yml) publica o
+launcher. Sem ele, os dois só rodam os testes.
 
 ## O que ainda falta
 
-- Só o Windows foi compilado e testado até agora. O código de macOS e Linux
-  (cofre de senhas, links e permissões do Java) nunca foi compilado: o workflow
-  do GitHub ainda não rodou nenhuma vez. Conte com ajustes na primeira execução.
+- Só o Windows foi usado de verdade até agora. No macOS e no Linux o CI compila
+  e roda os testes, mas ninguém abriu a janela nem o jogo neles, e o build de
+  release desses sistemas nunca rodou (falta o segredo). Conte com ajustes.
+- O `release.yml` ainda não rodou nenhuma vez: ele só dispara no `main`. O que
+  foi provado é o que ele chama (o `xtask`, com o jar da release `mod-0.1.0`, dá
+  o mesmo pack que está aqui) e, no Windows, a atualização de ponta a ponta
+  contra um servidor local: baixar, conferir, trocar o executável e reiniciar
+  pelo botão. A troca do executável em macOS e Linux só passou pelos testes.
+- A atualização não tem assinatura de código: o launcher confia no GitHub por
+  https e no sha256 do `latest.json`. O Windows (SmartScreen) e o macOS
+  (Gatekeeper) seguem reclamando do executável baixado à mão, e no Linux e no
+  macOS o primeiro download precisa de `chmod +x`.
+- Um mod quebrado publicado chega a todos na próxima abertura. Para voltar
+  atrás, publique uma versão nova do mod; não há "desfazer" pela interface.
+- Duas janelas do launcher abertas ao mesmo tempo podem se atropelar na
+  atualização.
 - Build de desenvolvimento não é para entregar a jogadores: ele usa o ID da
   Microsoft de outro projeto e aceita `--fake-session`.
 - macOS: o executável não é assinado nem empacotado como `.app`; o Gatekeeper
@@ -240,8 +326,8 @@ os executáveis de release como artefatos.
   (GNOME Keyring, KWallet).
 - No Windows, o executável de release não tem console, então os comandos de
   terminal não mostram saída nele. Use o build de desenvolvimento para isso.
-- Sem instalador, sem atualização automática, uma conta por vez, só Fabric e
-  só Modrinth. Ícones dos mods na busca também ficaram de fora.
+- Sem instalador, uma conta por vez, só Fabric e só Modrinth. Ícones dos mods
+  na busca também ficaram de fora.
 
 ## De onde vem o código
 

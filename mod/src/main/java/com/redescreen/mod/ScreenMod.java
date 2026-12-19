@@ -6,6 +6,7 @@ import com.redescreen.mod.core.ModConfig;
 import com.redescreen.mod.dev.DevCapture;
 import com.redescreen.mod.dev.DevOptions;
 import com.redescreen.mod.menu.ScreenMenu;
+import com.redescreen.mod.net.ScreenNet;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -59,6 +60,7 @@ public final class ScreenMod implements ClientModInitializer {
     public void onInitializeClient() {
         config = readConfig();
         DevCapture.install(DEV);
+        installNet();
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
             ServerData server = client.getCurrentServer();
 
@@ -67,6 +69,15 @@ public final class ScreenMod implements ClientModInitializer {
         }));
 
         LOGGER.info("Screen mod {} carregado (servidor {})", version(), config.serverAddress());
+    }
+
+    /** As telas do servidor são um extra: se o registro dos canais falhar, o resto do mod segue. */
+    private static void installNet() {
+        try {
+            ScreenNet.install();
+        } catch (RuntimeException | LinkageError error) {
+            LOGGER.error("Canais do Screen não foram registrados; telas do servidor seguem na dialog do jogo", error);
+        }
     }
 
     private static ModConfig readConfig() {

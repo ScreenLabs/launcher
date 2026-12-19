@@ -65,4 +65,35 @@ class DevOptionsTest {
         assertTrue(DevOptions.from(Map.of("SCREEN_MOD_RETURNING", "1")).returning());
         assertFalse(DevOptions.from(Map.of()).returning());
     }
+
+    @Test
+    void reads_the_screen_preview_file() {
+        assertEquals("C:/tmp/kit.bin", DevOptions.from(Map.of("SCREEN_MOD_PREVIEW", " C:/tmp/kit.bin ")).preview());
+        assertNull(DevOptions.from(Map.of("SCREEN_MOD_PREVIEW", " ")).preview());
+        assertNull(DevOptions.from(Map.of()).preview());
+    }
+
+    @Test
+    void reads_how_far_to_scroll_the_preview() {
+        assertEquals(120, DevOptions.from(Map.of("SCREEN_MOD_SCROLL", " 120 ")).scroll());
+        assertEquals(0, DevOptions.from(Map.of("SCREEN_MOD_SCROLL", "-5")).scroll());
+        assertEquals(0, DevOptions.from(Map.of("SCREEN_MOD_SCROLL", "muito")).scroll());
+        assertEquals(0, DevOptions.from(Map.of()).scroll());
+    }
+
+    @Test
+    void reads_where_to_pretend_the_mouse_is() {
+        assertEquals(new DevOptions.Click(292, 283), DevOptions.from(Map.of("SCREEN_MOD_HOVER", "292,283")).hover());
+        assertNull(DevOptions.from(Map.of("SCREEN_MOD_HOVER", "292")).hover());
+        assertNull(DevOptions.from(Map.of("SCREEN_MOD_HOVER", "1,2;3,4")).hover());
+        assertNull(DevOptions.from(Map.of()).hover());
+    }
+
+    @Test
+    void reads_the_steps_to_run_on_the_preview() {
+        assertEquals(List.of("cover", "back", "esc", "replace"), DevOptions.from(Map.of("SCREEN_MOD_ACT", " cover, BACK ,esc,replace")).acts());
+        assertEquals(List.of(), DevOptions.from(Map.of("SCREEN_MOD_ACT", "esc,pular")).acts());
+        assertEquals(List.of(), DevOptions.from(Map.of("SCREEN_MOD_ACT", " ")).acts());
+        assertEquals(List.of(), DevOptions.from(Map.of()).acts());
+    }
 }

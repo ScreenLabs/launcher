@@ -38,6 +38,13 @@ pub fn sha1_file(path: &Path) -> io::Result<String> {
     Ok(hex::encode(hasher.finalize()))
 }
 
+pub fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut file = std::fs::File::open(path)?;
+    let mut hasher = sha2::Sha256::new();
+    io::copy(&mut file, &mut hasher)?;
+    Ok(hex::encode(hasher.finalize()))
+}
+
 pub fn sha1_bytes(bytes: &[u8]) -> String {
     hex::encode(Sha1::digest(bytes))
 }
@@ -183,6 +190,31 @@ pub(crate) mod test_server {
         });
         (url, hits)
     }
+
+    /// Serves a different raw response per path and 404 for every other one.
+    /// Returns the base address, without a trailing slash.
+    pub async fn serve_paths(routes: Vec<(&'static str, Vec<u8>)>) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut stream, _)) = listener.accept().await else { return };
+                let mut request = [0_u8; 2048];
+                let read = stream.read(&mut request).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&request[..read]);
+                let path = head.split_whitespace().nth(1).unwrap_or_default();
+                let response = match routes.iter().find(|(route, _)| *route == path) {
+                    Some((_, response)) => response.clone(),
+                    None => NOT_FOUND.to_vec(),
+                };
+                let _ = stream.write_all(&response).await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        base
+    }
+
+    pub const NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
 
     pub fn ok(body: &[u8]) -> Vec<u8> {
         let mut response =

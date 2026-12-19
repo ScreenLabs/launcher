@@ -8,9 +8,8 @@ use launcher::{
     dirs::Dirs,
     http,
     install::{Progress, ProgressUpdate},
-    launch, mods,
-    pack::Pack,
-    ping, servers,
+    launch, mods, pack, ping, servers,
+    update::{self, Outcome},
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
@@ -20,6 +19,7 @@ Uso: screen-launcher [comando]
 Sem comando abre a janela.
 
   ping                         mostra o status do servidor do pack
+  update                       procura um launcher mais novo e instala
   mods [versão]                mostra quais mods o pack instala
   prepare [versão]             baixa jogo, Java e mods, sem abrir
   launch [versão] [opções]     baixa o que falta e abre o jogo
@@ -45,9 +45,13 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
     let command = words.next();
     let version = words.next();
 
-    let pack = Pack::embedded();
+    if command == Some("update") {
+        return self_update().await;
+    }
+
     let dirs = Dirs::resolve().map_err(text)?;
     let client = http::client();
+    let pack = pack::load(&client, &dirs).await;
     let mut config = Config::load(&dirs);
     if let Some(version) = version {
         if !pack.versions.iter().any(|listed| listed == version) {
@@ -113,6 +117,22 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
         },
         Some(other) => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
     }
+}
+
+/// The same update the window does when it opens, with the answer in words.
+async fn self_update() -> Result<(), String> {
+    let client = http::client();
+    let Some(base) = update::source() else {
+        return Err(format!("este build não se atualiza sozinho (defina {} para testar)", update::UPDATE_URL_ENV));
+    };
+    let exe = std::env::current_exe().map_err(text)?;
+    update::cleanup(&exe);
+    match update::run(&client, &base, update::CURRENT_VERSION, update::platform(), &exe).await.map_err(text)? {
+        Outcome::UpToDate => println!("já está na versão mais nova (v{})", update::CURRENT_VERSION),
+        Outcome::Installed { version } => println!("atualizado para v{version}; abra de novo"),
+        Outcome::Manual { version, page } => println!("v{version} disponível em {page}"),
+    }
+    Ok(())
 }
 
 #[cfg(debug_assertions)]

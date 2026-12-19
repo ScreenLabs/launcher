@@ -6,14 +6,18 @@ mod mods;
 mod play;
 mod settings;
 
-use std::time::{Duration, Instant};
+use std::{
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke, StrokeKind};
 use launcher::{
     account::IS_DEV_CLIENT_ID,
-    backend::{Backend, Command, Event},
+    backend::{Backend, Command, Event, RunState},
     dirs::Dirs,
-    pack::Pack,
+    pack::{Pack, Published},
+    update::Outcome,
 };
 
 use crate::theme::{self, Art};
@@ -41,7 +45,7 @@ impl Tab {
     }
 }
 
-pub fn run(dirs: Dirs, pack: Pack) -> Result<(), String> {
+pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
         .with_app_id("com.redescreen.launcher")
@@ -55,7 +59,7 @@ pub fn run(dirs: Dirs, pack: Pack) -> Result<(), String> {
         options,
         Box::new(move |creation| {
             theme::apply(&creation.egui_ctx);
-            Ok(Box::new(App::new(&creation.egui_ctx, dirs, pack)))
+            Ok(Box::new(App::new(&creation.egui_ctx, dirs, pack, exe)))
         }),
     )
     .map_err(|error| format!("não consegui abrir a janela: {error}"))
@@ -78,6 +82,8 @@ struct App {
     backend: Backend,
     dirs: Dirs,
     pack: Pack,
+    /// The file this program was started from, to update and to start again.
+    exe: Option<PathBuf>,
     art: Art,
     model: Model,
     tab: Tab,
@@ -88,19 +94,25 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, dirs: Dirs, pack: Pack) -> App {
+    fn new(ctx: &egui::Context, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
         let wake = {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         };
-        let backend = Backend::start(dirs.clone(), pack.clone(), wake);
+        let published = Published::configured(&dirs);
+        let backend = Backend::start(dirs.clone(), pack.clone(), published, wake);
         backend.send(Command::Ping);
         backend.send(Command::LoadMods);
+        backend.send(Command::RefreshPack);
+        if let Some(exe) = &exe {
+            backend.send(Command::CheckUpdate { exe: exe.clone() });
+        }
 
         App {
             backend,
             dirs,
             pack,
+            exe,
             art: Art::load(ctx),
             model: Model::default(),
             tab: first_screen().0,
@@ -134,6 +146,12 @@ impl App {
                 Event::Config(config) => {
                     self.java_text = config.java_path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
                 },
+                Event::Pack(pack) => {
+                    // The server or the version in effect may have changed with it.
+                    self.pack = pack.clone();
+                    self.backend.send(Command::Ping);
+                    self.backend.send(Command::LoadMods);
+                },
                 _ => {},
             }
             self.model.apply(event);
@@ -160,7 +178,50 @@ impl App {
             if IS_DEV_CLIENT_ID {
                 ui.label(theme::bold("build de desenvolvimento", 12.5).color(Color32::WHITE));
             }
+            self.update_notice(ui);
         });
+    }
+
+    /// A newer launcher, at the foot of the menu. Laid out from the bottom,
+    /// so what is added first ends up lowest.
+    fn update_notice(&mut self, ui: &mut egui::Ui) {
+        let width = ui.available_width() - 8.0;
+        match self.model.update.clone() {
+            None | Some(Outcome::UpToDate) => {},
+            Some(Outcome::Installed { version }) => {
+                ui.add_space(8.0);
+                ui.label(theme::text(format!("v{version} instalada"), 12.5).color(theme::white(0xd8)));
+                let idle = self.model.state == RunState::Idle;
+                let restart = ui
+                    .add_enabled(idle, theme::menu_button("Reiniciar para atualizar", width))
+                    .on_disabled_hover_text("Feche o jogo primeiro");
+                if restart.clicked() {
+                    self.restart(ui.ctx());
+                }
+            },
+            Some(Outcome::Manual { version, page }) => {
+                ui.add_space(8.0);
+                let download = ui
+                    .add(theme::menu_quiet_button(&format!("Baixar v{version}"), width))
+                    .on_hover_text("Não consegui atualizar sozinho. Abre a página da versão nova.");
+                if download.clicked()
+                    && let Err(error) = open::that(&page)
+                {
+                    log::warn!("não consegui abrir o navegador: {error}");
+                }
+            },
+        }
+    }
+
+    /// Starts the executable again, now the new one, and closes this window.
+    fn restart(&self, ctx: &egui::Context) {
+        let Some(exe) = &self.exe else {
+            return;
+        };
+        match std::process::Command::new(exe).spawn() {
+            Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            Err(error) => log::warn!("não consegui abrir o launcher novo ({}): {error}", exe.display()),
+        }
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, tab: Tab, icon: Icon) {

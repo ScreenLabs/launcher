@@ -1,0 +1,14 @@
+[package]
+name = "xtask"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "What the release workflow runs: the published pack and latest.json. Never shipped to players."
+publish = false
+
+[dependencies]
+launcher.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

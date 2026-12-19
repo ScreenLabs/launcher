@@ -152,6 +152,24 @@ pub fn hero_quiet_button(label: &str) -> egui::Button<'static> {
         .corner_radius(CornerRadius::same(12))
 }
 
+/// A white button at the foot of the menu, on the orange frame.
+pub fn menu_button(label: &str, width: f32) -> egui::Button<'static> {
+    egui::Button::new(bold(label, 12.5).color(ON_INK))
+        .fill(Color32::WHITE)
+        .stroke(Stroke::NONE)
+        .min_size(Vec2::new(width, 34.0))
+        .corner_radius(CornerRadius::same(11))
+}
+
+/// The quieter one, for something the player may want but doesn't need.
+pub fn menu_quiet_button(label: &str, width: f32) -> egui::Button<'static> {
+    egui::Button::new(bold(label, 12.5).color(Color32::WHITE))
+        .fill(white(0x30))
+        .stroke(Stroke::NONE)
+        .min_size(Vec2::new(width, 34.0))
+        .corner_radius(CornerRadius::same(11))
+}
+
 /// An orange button on the dark sheet.
 pub fn primary_button(label: &str) -> egui::Button<'static> {
     egui::Button::new(bold(label, 14.0).color(ON_INK)).fill(PRIMARY).stroke(Stroke::NONE)

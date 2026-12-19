@@ -23,9 +23,10 @@ use crate::{
     launch::{self, LaunchOptions, Session},
     meta::{self, MetaError},
     mods::{self, Lock, ModsError},
-    pack::Pack,
+    pack::{Pack, Published},
     ping::{self, PingResult},
     servers::{self, ServerListChange},
+    update::{self, Outcome},
 };
 
 #[derive(Clone, Debug)]
@@ -44,6 +45,11 @@ pub enum Command {
     RemoveMod(String),
     Ping,
     SaveConfig(Config),
+    /// Read the published pack again; answers with [`Event::Pack`] if it changed.
+    RefreshPack,
+    /// Look for a newer launcher and put it where `exe`, the running
+    /// executable, is. Answers with [`Event::Update`] when there is one.
+    CheckUpdate { exe: PathBuf },
 }
 
 #[derive(Clone, Debug)]
@@ -60,6 +66,10 @@ pub enum Event {
     Server(Option<PingResult>),
     Mods(Option<Lock>),
     SearchResults { query: String, offset: usize, result: ModrinthSearchResult },
+    /// The pack in effect changed: a newer one was published.
+    Pack(Pack),
+    /// There is a newer launcher: already in place, or to be downloaded by hand.
+    Update(Outcome),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -188,9 +198,15 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// Starts the backend thread. `wake` is called after every event so the
-    /// interface knows there is something new to draw.
-    pub fn start(dirs: Dirs, pack: Pack, wake: impl Fn() + Send + Sync + 'static) -> Backend {
+    /// Starts the backend thread with `pack` in effect. `published` is where
+    /// a newer pack may show up, if this build reads one. `wake` is called
+    /// after every event so the interface knows there is something new to draw.
+    pub fn start(
+        dirs: Dirs,
+        pack: Pack,
+        published: Option<Published>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Backend {
         let (commands, mut command_receiver) = tokio::sync::mpsc::unbounded_channel();
         let (event_sender, events) = std::sync::mpsc::channel();
 
@@ -207,7 +223,8 @@ impl Backend {
                     let shared = Arc::new(Shared {
                         client: http::client(),
                         dirs,
-                        pack,
+                        pack: Mutex::new(pack),
+                        published,
                         config: Mutex::new(config.clone()),
                         state: Mutex::new(RunState::Idle),
                         kill: Notify::new(),
@@ -241,7 +258,8 @@ impl Backend {
 struct Shared {
     client: reqwest::Client,
     dirs: Dirs,
-    pack: Pack,
+    pack: Mutex<Pack>,
+    published: Option<Published>,
     config: Mutex<Config>,
     state: Mutex<RunState>,
     kill: Notify,
@@ -281,8 +299,36 @@ impl Shared {
         true
     }
 
+    fn pack(&self) -> Pack {
+        self.pack.lock().unwrap().clone()
+    }
+
+    /// Reads the published pack and, when it is not the one in effect, puts
+    /// it in effect and tells the interface. Without it nothing changes.
+    async fn refresh_pack(&self) {
+        let Some(published) = &self.published else {
+            return;
+        };
+        match published.fetch(&self.client).await {
+            Ok(pack) => {
+                let changed = {
+                    let mut current = self.pack.lock().unwrap();
+                    let changed = *current != pack;
+                    if changed {
+                        *current = pack.clone();
+                    }
+                    changed
+                };
+                if changed {
+                    self.emit(Event::Pack(pack));
+                }
+            },
+            Err(error) => log::warn!("sem o pack publicado, sigo com o que tenho: {error}"),
+        }
+    }
+
     fn mc_version(&self) -> String {
-        self.pack.version_or_default(self.config().version.as_deref()).to_string()
+        self.pack().version_or_default(self.config().version.as_deref()).to_string()
     }
 
     fn progress(self: &Arc<Self>) -> Progress {
@@ -364,11 +410,27 @@ impl Shared {
             },
             Command::Ping => {
                 tokio::spawn(async move {
-                    let result = ping::ping(&self.pack.server.address).await;
+                    let result = ping::ping(&self.pack().server.address).await;
                     self.emit(Event::Server(result.ok()));
                 });
             },
             Command::SaveConfig(config) => self.save_config(|current| *current = config),
+            Command::RefreshPack => {
+                tokio::spawn(async move { self.refresh_pack().await });
+            },
+            Command::CheckUpdate { exe } => {
+                let Some(base) = update::source() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    match update::run(&self.client, &base, update::CURRENT_VERSION, update::platform(), &exe).await {
+                        Ok(Outcome::UpToDate) => {},
+                        Ok(outcome) => self.emit(Event::Update(outcome)),
+                        // Never the player's problem: the launcher they have still works.
+                        Err(error) => log::warn!("não consegui conferir atualização: {error}"),
+                    }
+                });
+            },
         }
     }
 
@@ -378,10 +440,12 @@ impl Shared {
             self.error("Feche o jogo antes de mexer nos mods.");
             return;
         }
+        self.refresh_pack().await;
+        let pack = self.pack();
         let mc_version = self.mc_version();
         let instance = self.dirs.instance(&mc_version);
         let extras = self.config().extra_mods;
-        match mods::sync(&self.client, &instance, &self.pack, &extras, &mc_version, refresh, &self.progress()).await {
+        match mods::sync(&self.client, &instance, &pack, &extras, &mc_version, refresh, &self.progress()).await {
             Ok(lock) => self.emit(Event::Mods(Some(lock))),
             Err(error) => self.error(error),
         }
@@ -393,12 +457,14 @@ impl Shared {
             return;
         }
 
+        self.refresh_pack().await;
+        let pack = self.pack();
         let config = self.config();
         let launched = async {
             self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
             let session = account::session(&self.client, &self.dirs).await?;
             let launched =
-                prepare_and_launch(&self.client, &self.dirs, &self.pack, &config, &session, connect, &self.progress()).await?;
+                prepare_and_launch(&self.client, &self.dirs, &pack, &config, &session, connect, &self.progress()).await?;
             Ok::<_, LaunchError>((launched, session.access_token))
         }
         .await;
@@ -509,7 +575,7 @@ mod tests {
     fn backend_reports_initial_state_and_answers_load_mods() {
         let (_temp, dirs) = dirs();
         let (woke, waker) = std::sync::mpsc::channel();
-        let backend = Backend::start(dirs, Pack::embedded(), move || {
+        let backend = Backend::start(dirs, Pack::embedded(), None, move || {
             let _ = woke.send(());
         });
         let next = || {
@@ -526,5 +592,116 @@ mod tests {
 
         backend.send(Command::SaveConfig(Config { memory_mb: 2048, ..Config::default() }));
         assert!(matches!(next(), Event::Config(config) if config.memory_mb == 2048));
+    }
+
+    /// Starts a backend and returns it with a way to wait for its next event.
+    fn started(dirs: Dirs) -> (Backend, impl Fn(&Backend) -> Event) {
+        started_with(dirs, None)
+    }
+
+    fn started_with(dirs: Dirs, published: Option<Published>) -> (Backend, impl Fn(&Backend) -> Event) {
+        let (woke, waker) = std::sync::mpsc::channel();
+        let backend = Backend::start(dirs, Pack::embedded(), published, move || {
+            let _ = woke.send(());
+        });
+        let next = move |backend: &Backend| {
+            waker.recv_timeout(std::time::Duration::from_secs(10)).expect("backend acordou");
+            backend.poll().expect("evento")
+        };
+        for _ in 0..3 {
+            next(&backend);
+        }
+        (backend, next)
+    }
+
+    #[test]
+    fn refresh_pack_without_a_source_emits_nothing() {
+        // Tests are development builds: no published pack unless asked for.
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs);
+
+        backend.send(Command::RefreshPack);
+        backend.send(Command::LoadMods);
+
+        assert!(matches!(next(&backend), Event::Mods(None)));
+    }
+
+    /// The embedded pack with one more version, to tell the two apart.
+    fn newer_pack_json() -> String {
+        let mut value: serde_json::Value = serde_json::from_str(&Pack::embedded().to_json()).unwrap();
+        value["versions"].as_array_mut().unwrap().push("26.5".into());
+        value.to_string()
+    }
+
+    /// A server answering every request with `response`, and the published
+    /// pack that points at it. The runtime has to outlive the test.
+    fn published_at(
+        dirs: &Dirs,
+        response: Vec<u8>,
+    ) -> (tokio::runtime::Runtime, Published, Arc<std::sync::atomic::AtomicUsize>) {
+        let server = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (url, hits) = server.block_on(http::test_server::serve(response));
+        (server, Published { url, cache: dirs.pack_file() }, hits)
+    }
+
+    /// Waits for the server to have answered `count` requests and for the
+    /// backend to have had time to act on the last answer.
+    fn answered(hits: &std::sync::atomic::AtomicUsize, count: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hits.load(std::sync::atomic::Ordering::SeqCst) < count {
+            assert!(std::time::Instant::now() < deadline, "o backend não buscou o pack");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
+    #[test]
+    fn a_newer_published_pack_takes_effect_once() {
+        let (_temp, dirs) = dirs();
+        let (_server, published, hits) = published_at(&dirs, http::test_server::ok(newer_pack_json().as_bytes()));
+        let (backend, next) = started_with(dirs.clone(), Some(published.clone()));
+
+        backend.send(Command::RefreshPack);
+        let Event::Pack(pack) = next(&backend) else { panic!("esperava o pack novo") };
+        assert!(pack.versions.iter().any(|version| version == "26.5"));
+        assert_eq!(published.cached(), Some(pack), "kept for a start without network");
+
+        // The same pack again is not news.
+        backend.send(Command::RefreshPack);
+        answered(&hits, 2);
+        assert!(backend.poll().is_none());
+    }
+
+    #[test]
+    fn a_published_pack_that_cannot_be_had_changes_nothing() {
+        for response in [http::test_server::NOT_FOUND.to_vec(), http::test_server::ok(b"<html>oops</html>")] {
+            let (_temp, dirs) = dirs();
+            let (_server, published, hits) = published_at(&dirs, response);
+            let (backend, next) = started_with(dirs.clone(), Some(published));
+
+            backend.send(Command::RefreshPack);
+            answered(&hits, 1);
+            assert!(backend.poll().is_none());
+
+            // The launcher goes on with the pack it had.
+            backend.send(Command::LoadMods);
+            assert!(matches!(next(&backend), Event::Mods(None)));
+            assert!(!dirs.pack_file().exists());
+        }
+    }
+
+    #[test]
+    fn check_update_without_a_source_emits_nothing() {
+        // Tests are development builds: they don't update themselves.
+        let (temp, dirs) = dirs();
+        let exe = temp.path().join("launcher.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let (backend, next) = started(dirs);
+
+        backend.send(Command::CheckUpdate { exe: exe.clone() });
+        backend.send(Command::LoadMods);
+
+        assert!(matches!(next(&backend), Event::Mods(None)));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
     }
 }

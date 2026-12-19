@@ -21,9 +21,20 @@ fn main() -> std::process::ExitCode {
 }
 
 fn window() -> std::process::ExitCode {
+    // Asked once, before any update renames the file under this name.
+    let exe = std::env::current_exe().ok();
+    if let Some(exe) = &exe {
+        launcher::update::cleanup(exe);
+    }
+
     let opened = launcher::dirs::Dirs::resolve()
         .map_err(|error| error.to_string())
-        .and_then(|dirs| ui::run(dirs, launcher::pack::Pack::embedded()));
+        .and_then(|dirs| {
+            // No network before the window is up: the published pack comes
+            // in afterwards and replaces this one.
+            let pack = launcher::pack::local(&dirs);
+            ui::run(dirs, pack, exe)
+        });
     match opened {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {

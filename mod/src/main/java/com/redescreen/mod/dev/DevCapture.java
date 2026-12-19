@@ -2,23 +2,35 @@ package com.redescreen.mod.dev;
 
 import com.mojang.blaze3d.platform.Window;
 import com.redescreen.mod.ScreenMod;
+import com.redescreen.mod.core.proto.ProtocolException;
+import com.redescreen.mod.core.proto.UiOpen;
+import com.redescreen.mod.core.proto.Wire;
 import com.redescreen.mod.menu.ScreenMenu;
+import com.redescreen.mod.ui.ServerScreen;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.screens.GenericMessageScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
+import net.minecraft.network.chat.Component;
+import org.lwjgl.glfw.GLFW;
 
 /**
- * Só para desenvolvimento, só com {@code SCREEN_MOD_SHOT}: põe a janela no
+ * Só para desenvolvimento, com {@code SCREEN_MOD_SHOT} ou {@code SCREEN_MOD_PREVIEW}: põe a janela no
  * tamanho pedido, espera o menu aparecer, dá os cliques pedidos em
  * {@code SCREEN_MOD_CLICK}, grava uma captura da tela em que parou e fecha o
- * jogo. A escala de GUI pedida é trocada só em memória; antes de fechar, a
+ * jogo. Com {@code SCREEN_MOD_PREVIEW}, antes dos cliques abre por cima do menu a
+ * tela de servidor gravada no arquivo (uma mensagem "abrir"), sem servidor nenhum:
+ * o que ela mandaria de volta vai para o log. Sem {@code SCREEN_MOD_SHOT} a prévia
+ * fica aberta e o jogo não fecha. A escala de GUI pedida é trocada só em memória; antes de fechar, a
  * escala original volta e as opções são salvas, porque um teste que passa pela
  * tela de Opções faz o próprio jogo salvar a escala de teste.
  */
@@ -42,6 +54,14 @@ public final class DevCapture {
 
     private int clicked;
 
+    private boolean previewOpen;
+
+    private ServerScreen preview;
+
+    private UiOpen shown;
+
+    private int acted;
+
     private Integer scaleBefore;
 
     private boolean done;
@@ -51,7 +71,7 @@ public final class DevCapture {
     }
 
     public static void install(DevOptions options) {
-        if (options.shot() == null) return;
+        if (options.shot() == null && options.preview() == null) return;
 
         ClientTickEvents.END_CLIENT_TICK.register(new DevCapture(options)::tick);
     }
@@ -60,7 +80,7 @@ public final class DevCapture {
         if (done || !windowReady(minecraft)) return;
 
         Screen screen = minecraft.screen;
-        if (clicked > 0) {
+        if (clicked > 0 || previewOpen) {
             afterClick(minecraft, screen);
             return;
         }
@@ -77,17 +97,83 @@ public final class DevCapture {
         if (!settled || ++steady < STEADY_TICKS) return;
 
         steady = 0;
-        if (options.clicks().isEmpty()) shoot(minecraft);
+        if (options.preview() != null) openPreview(minecraft);
+        else if (options.clicks().isEmpty()) shoot(minecraft);
         else click(screen);
     }
 
-    /** Depois do primeiro clique vale qualquer tela: o clique pode ter saído do menu. */
+    private void openPreview(Minecraft minecraft) {
+        previewOpen = true;
+
+        try {
+            Path file = Path.of(options.preview());
+
+            if (!(Wire.read(Files.readAllBytes(file)) instanceof Wire.ServerMessage.Open(var open))) {
+                ScreenMod.LOGGER.error("Prévia não abriu: {} não é uma mensagem de abrir", file);
+                return;
+            }
+
+            ServerScreen screen = new ServerScreen(open, DevCapture::logPreview);
+
+            preview = screen;
+            shown = open;
+            minecraft.setScreen(screen);
+            screen.scrollBy(options.scroll());
+            if (options.hover() != null) screen.pinHover(options.hover().x(), options.hover().y());
+            ScreenMod.LOGGER.info("prévia: abriu {} (token {}, {}x{})", file, open.token(), open.width(), open.height());
+        } catch (IOException | ProtocolException | RuntimeException error) {
+            ScreenMod.LOGGER.error("Prévia não abriu: {}", error.toString());
+        }
+    }
+
+    /** O que a tela mandaria ao servidor. */
+    private static void logPreview(byte[] message) {
+        ByteBuffer buffer = ByteBuffer.wrap(message);
+        int type = buffer.get();
+        long token = buffer.getLong();
+
+        if (type != 0) {
+            ScreenMod.LOGGER.info("prévia: fechou token={}", token);
+            return;
+        }
+
+        int index = 0;
+        for (int shift = 0; buffer.hasRemaining(); shift += 7) {
+            index |= (buffer.get() & 0x7F) << shift;
+        }
+
+        ScreenMod.LOGGER.info("prévia: clique token={} área={}", token, index);
+    }
+
+    /** Depois do primeiro clique ou da prévia vale qualquer tela: o clique pode ter saído do menu. */
     private void afterClick(Minecraft minecraft, Screen screen) {
         if (screen == null || minecraft.getOverlay() != null || ++steady < STEADY_TICKS) return;
 
         steady = 0;
-        if (clicked < options.clicks().size()) click(screen);
+        if (acted < options.acts().size()) act(minecraft, screen, options.acts().get(acted++));
+        else if (clicked < options.clicks().size()) click(screen);
         else shoot(minecraft);
+    }
+
+    /** Um passo de {@code SCREEN_MOD_ACT} na prévia. */
+    private void act(Minecraft minecraft, Screen screen, String step) {
+        ScreenMod.LOGGER.info("prévia: passo {} na tela {}", step, screen.getClass().getSimpleName());
+
+        switch (step) {
+            case "esc" -> screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ESCAPE, 0, 0));
+            case "cover" -> minecraft.setScreen(new GenericMessageScreen(Component.literal("Outra tela por cima")));
+            case "back" -> {
+                if (preview != null) minecraft.setScreen(preview);
+            }
+            case "replace" -> {
+                if (preview == null || shown == null) return;
+
+                shown = new UiOpen(shown.token() + 1, shown.escape(), shown.title(), shown.width(), shown.height(), shown.fonts(), shown.ops(), shown.boxes(), shown.hotspots());
+                preview.replace(shown);
+                ScreenMod.LOGGER.info("prévia: redesenhou com token={}", shown.token());
+            }
+            default -> { }
+        }
     }
 
     private void click(Screen screen) {
@@ -103,6 +189,8 @@ public final class DevCapture {
 
     private void shoot(Minecraft minecraft) {
         done = true;
+        if (options.shot() == null) return;
+
         Screenshot.takeScreenshot(minecraft.getMainRenderTarget(), image -> {
             try (image) {
                 Path path = Path.of(options.shot()).toAbsolutePath();

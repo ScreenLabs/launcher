@@ -16,8 +16,11 @@ import java.util.regex.Pattern;
  * @param server    endereço que entra no lugar do servidor do {@code screen.json}, ou {@code null}
  * @param clicks    cliques (em pixels de GUI) dados antes da captura, um a um, na ordem
  * @param returning antes do primeiro clique, finge que o jogador acabou de sair do servidor do Screen
+ * @param preview   arquivo com uma mensagem "abrir" do servidor, aberta por cima do menu, ou {@code null}
+ * @param scroll    quantos pixels de GUI rolar a prévia para baixo antes dos cliques
+ * @param hover     onde fingir que o mouse está na prévia (pixels de GUI), ou {@code null}
  */
-public record DevOptions(String shot, Window window, boolean breakMenu, String server, List<Click> clicks, boolean returning) {
+public record DevOptions(String shot, Window window, boolean breakMenu, String server, List<Click> clicks, boolean returning, String preview, int scroll, Click hover, List<String> acts) {
 
     public record Window(int width, int height, int scale) {
     }
@@ -26,6 +29,10 @@ public record DevOptions(String shot, Window window, boolean breakMenu, String s
     }
 
     private static final int MAX_CLICK = 10_000;
+
+    private static final int MAX_SCROLL = 100_000;
+
+    private static final List<String> ACTS = List.of("esc", "cover", "back", "replace");
 
     private static final Pattern WINDOW = Pattern.compile("(\\d{1,5})x(\\d{1,5})@(\\d)");
 
@@ -40,8 +47,11 @@ public record DevOptions(String shot, Window window, boolean breakMenu, String s
 
         String clicks = env.get("SCREEN_MOD_CLICK");
 
+        String preview = env.get("SCREEN_MOD_PREVIEW");
+        preview = preview == null || preview.isBlank() ? null : preview.trim();
+
         return new DevOptions(shot, window == null ? null : parseWindow(window), "1".equals(env.get("SCREEN_MOD_BREAK")), server,
-                clicks == null ? List.of() : parseClicks(clicks), "1".equals(env.get("SCREEN_MOD_RETURNING")));
+                clicks == null ? List.of() : parseClicks(clicks), "1".equals(env.get("SCREEN_MOD_RETURNING")), preview, parseScroll(env.get("SCREEN_MOD_SCROLL")), parseHover(env.get("SCREEN_MOD_HOVER")), parseActs(env.get("SCREEN_MOD_ACT")));
     }
 
     /** {@code "<largura>x<altura>@<escala>"}; qualquer outra coisa é {@code null}. */
@@ -55,6 +65,48 @@ public record DevOptions(String shot, Window window, boolean breakMenu, String s
         if (width < 320 || width > 7680 || height < 240 || height > 7680 || scale < 1 || scale > 8) return null;
 
         return new Window(width, height, scale);
+    }
+
+    /** {@code "<x>,<y>"}, um ponto só; qualquer outra coisa é {@code null}. */
+    public static Click parseHover(String text) {
+        if (text == null) return null;
+
+        List<Click> points = parseClicks(text);
+
+        return points.size() == 1 ? points.get(0) : null;
+    }
+
+    /**
+     * {@code "esc,cover,back,replace"}: passos dados na prévia, um de cada vez, antes dos cliques.
+     * {@code esc} aperta Esc, {@code cover} põe outra tela por cima, {@code back} devolve a prévia
+     * (como uma dialog faz ao fechar) e {@code replace} redesenha a prévia com o token seguinte.
+     * Um passo desconhecido e a lista inteira é ignorada.
+     */
+    public static List<String> parseActs(String text) {
+        if (text == null || text.isBlank()) return List.of();
+
+        List<String> acts = new ArrayList<>();
+        for (String part : text.split(",")) {
+            String act = part.trim().toLowerCase(java.util.Locale.ROOT);
+            if (!ACTS.contains(act)) return List.of();
+
+            acts.add(act);
+        }
+
+        return List.copyOf(acts);
+    }
+
+    /** Um número de 0 a 100000; qualquer outra coisa é 0. */
+    public static int parseScroll(String text) {
+        if (text == null) return 0;
+
+        try {
+            int scroll = Integer.parseInt(text.trim());
+
+            return scroll < 0 || scroll > MAX_SCROLL ? 0 : scroll;
+        } catch (NumberFormatException error) {
+            return 0;
+        }
     }
 
     /** {@code "<x>,<y>;<x>,<y>"}. Um pedaço errado e a lista inteira é ignorada. */

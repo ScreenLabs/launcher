@@ -1,5 +1,6 @@
 package com.redescreen.mod.ui;
 
+import com.redescreen.mod.ClientApi.Frame;
 import com.google.common.collect.ImmutableMultimap;
 import com.mojang.authlib.GameProfile;
 import com.mojang.authlib.properties.Property;
@@ -12,9 +13,6 @@ import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -45,7 +43,7 @@ final class OpPainter {
 
         int bottom();
 
-        void paint(GuiGraphics graphics, Minecraft minecraft, int left, int top);
+        void paint(Frame graphics, Minecraft minecraft, int left, int top);
     }
 
     private final List<Step> steps;
@@ -67,7 +65,7 @@ final class OpPainter {
     }
 
     /** Pinta o que cruza a faixa {@code viewTop..viewBottom} (coordenadas da tela). */
-    void paint(GuiGraphics graphics, Minecraft minecraft, int left, int top, int viewTop, int viewBottom) {
+    void paint(Frame graphics, Minecraft minecraft, int left, int top, int viewTop, int viewBottom) {
         for (Step step : steps) {
             if (step.bottom() <= viewTop || step.top() >= viewBottom) continue;
 
@@ -103,7 +101,7 @@ final class OpPainter {
             }
 
             @Override
-            public void paint(GuiGraphics graphics, Minecraft minecraft, int left, int top) {
+            public void paint(Frame graphics, Minecraft minecraft, int left, int top) {
                 Font renderer = minecraft.font;
 
                 graphics.drawString(renderer, component, left + x, top + y, color, shadow);
@@ -126,8 +124,8 @@ final class OpPainter {
             }
 
             @Override
-            public void paint(GuiGraphics graphics, Minecraft minecraft, int left, int top) {
-                graphics.fill(left + fill.x(), top + fill.y(), left + fill.x() + fill.w(), top + fill.y() + fill.h(), color);
+            public void paint(Frame graphics, Minecraft minecraft, int left, int top) {
+                graphics.raw().fill(left + fill.x(), top + fill.y(), left + fill.x() + fill.w(), top + fill.y() + fill.h(), color);
             }
         };
     }
@@ -147,8 +145,8 @@ final class OpPainter {
             }
 
             @Override
-            public void paint(GuiGraphics graphics, Minecraft minecraft, int left, int top) {
-                PlayerFaceRenderer.draw(graphics, minecraft.playerSkinRenderCache().getOrDefault(profile).playerSkin(), left + head.x(), top + head.y(), head.size());
+            public void paint(Frame graphics, Minecraft minecraft, int left, int top) {
+                graphics.face(minecraft, profile, left + head.x(), top + head.y(), head.size());
             }
         };
     }
@@ -196,8 +194,8 @@ final class OpPainter {
                 }
 
                 @Override
-                public void paint(GuiGraphics graphics, Minecraft minecraft, int left, int top) {
-                    graphics.renderFakeItem(stack, left + item.x(), top + item.y());
+                public void paint(Frame graphics, Minecraft minecraft, int left, int top) {
+                    graphics.item(stack, left + item.x(), top + item.y());
                 }
             };
         }
@@ -240,7 +238,7 @@ final class OpPainter {
             }
 
             @Override
-            public void paint(GuiGraphics graphics, Minecraft minecraft, int left, int top) {
+            public void paint(Frame graphics, Minecraft minecraft, int left, int top) {
                 if (missing) return;
 
                 TextureAtlasSprite found;
@@ -252,7 +250,7 @@ final class OpPainter {
                     return;
                 }
 
-                graphics.blitSprite(RenderPipelines.GUI_TEXTURED, found, left + sprite.x(), top + sprite.y(), SPRITE_SIZE, SPRITE_SIZE);
+                graphics.sprite(found, left + sprite.x(), top + sprite.y(), SPRITE_SIZE);
             }
         };
     }

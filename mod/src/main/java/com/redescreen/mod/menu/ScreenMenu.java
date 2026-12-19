@@ -1,5 +1,7 @@
 package com.redescreen.mod.menu;
 
+import com.redescreen.mod.ClientApi;
+import com.redescreen.mod.ClientApi.Frame;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.Chrome;
@@ -16,7 +18,6 @@ import java.io.InputStream;
 import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.PlayerSkinWidget;
 import net.minecraft.client.gui.components.Tooltip;
@@ -30,7 +31,6 @@ import net.minecraft.client.gui.screens.options.OptionsScreen;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.client.multiplayer.ServerData;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Util;
@@ -41,7 +41,7 @@ import net.minecraft.util.Util;
  * {@code init}, {@code render} ou {@code tick} devolve o jogador ao menu do
  * jogo e o mod não tenta de novo até o jogo reiniciar.
  */
-public final class ScreenMenu extends Screen {
+public final class ScreenMenu extends ClientApi.GameScreen {
 
     private static final Identifier LOGO = Identifier.fromNamespaceAndPath(ScreenMod.ID, "textures/gui/logo.png");
 
@@ -55,6 +55,8 @@ public final class ScreenMenu extends Screen {
     /** Ficam entre uma visita e outra ao menu: voltar das opções não pinta tudo de novo. */
     private static final Textures TEXTURES = new Textures();
 
+    private static final Identifier PORTAL = Identifier.fromNamespaceAndPath(ScreenMod.ID, "textures/gui/portal.png");
+    private static Surface portalSource;
     private static Surface logoSource;
 
     private final ModConfig config = ScreenMod.config();
@@ -123,21 +125,23 @@ public final class ScreenMenu extends Screen {
         addRenderableWidget(play);
 
         List<Rect> spots = layout.buttons();
-        addRenderableWidget(quiet(spots.get(0), "menu.singleplayer", () -> minecraft.setScreen(new SelectWorldScreen(this))));
+        addRenderableWidget(quiet(spots.get(0), "menu.singleplayer", () -> ClientApi.open(minecraft, new SelectWorldScreen(this))));
 
-        MenuButton multiplayer = quiet(spots.get(1), "menu.multiplayer", () -> minecraft.setScreen(
+        MenuButton multiplayer = quiet(spots.get(1), "menu.multiplayer", () -> ClientApi.open(minecraft,
                 minecraft.options.skipMultiplayerWarning ? new JoinMultiplayerScreen(this) : new SafetyScreen(this)));
         multiplayer.active = blocked == null;
         multiplayer.setTooltip(blockedTip);
         addRenderableWidget(multiplayer);
 
-        addRenderableWidget(quiet(spots.get(2), "menu.options", () -> minecraft.setScreen(new OptionsScreen(this, minecraft.options))));
+        addRenderableWidget(quiet(spots.get(2), "menu.options", () -> ClientApi.open(minecraft, new OptionsScreen(this, minecraft.options))));
         addRenderableWidget(quiet(spots.get(3), "menu.quit", minecraft::stop));
 
         Rect skin = skinModel();
         if (skin != null) {
-            PlayerSkinWidget model = new PlayerSkinWidget(skin.w(), skin.h(), minecraft.getEntityModels(),
-                    minecraft.getSkinManager().createLookup(minecraft.getGameProfile(), false));
+            var lookup = minecraft.getSkinManager().createLookup(minecraft.getGameProfile(), false);
+            // Carrega a skin antes das letras para evitar cores trocadas no Vulkan.
+            minecraft.getTextureManager().getTexture(lookup.get().body().texturePath());
+            PlayerSkinWidget model = new PlayerSkinWidget(skin.w(), skin.h(), minecraft.getEntityModels(), lookup);
             model.setPosition(skin.x(), skin.y());
             addRenderableWidget(model);
         }
@@ -147,7 +151,7 @@ public final class ScreenMenu extends Screen {
         Component copyright = copyright();
         int copyrightWidth = Math.min(font.width(copyright), footer.w());
         addRenderableWidget(new TextLink(this, new Rect(footer.right() - copyrightWidth, footer.y(), copyrightWidth, footer.h()), copyright,
-                () -> minecraft.setScreen(new CreditsAndAttributionScreen(this))));
+                () -> ClientApi.open(minecraft, new CreditsAndAttributionScreen(this))));
     }
 
     private Component copyright() {
@@ -209,7 +213,7 @@ public final class ScreenMenu extends Screen {
     @Override
     public void tick() {
         if (!ScreenMod.GUARD.active()) {
-            minecraft.setScreen(new TitleScreen());
+            ClientApi.open(minecraft, new TitleScreen());
             return;
         }
 
@@ -236,9 +240,9 @@ public final class ScreenMenu extends Screen {
     }
 
     @Override
-    public void renderBackground(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+    public void backdrop(Frame graphics) {
         if (!ScreenMod.GUARD.active() || layout == null) {
-            graphics.fill(0, 0, width, height, 0xFF000000);
+            graphics.raw().fill(0, 0, width, height, 0xFF000000);
             return;
         }
 
@@ -250,17 +254,17 @@ public final class ScreenMenu extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+    public void paintScreen(Frame graphics, int mouseX, int mouseY, float partialTick) {
         if (!ScreenMod.GUARD.active()) return;
 
         try {
-            super.render(graphics, mouseX, mouseY, partialTick);
+            super.paintScreen(graphics, mouseX, mouseY, partialTick);
         } catch (Exception | LinkageError error) {
             ScreenMod.menuFailed("render", error);
         }
     }
 
-    private void paint(GuiGraphics graphics) {
+    private void paint(Frame graphics) {
         draw(graphics, background(), layout.screen());
         draw(graphics, logo(), layout.logo());
 
@@ -278,7 +282,8 @@ public final class ScreenMenu extends Screen {
 
         if (current != null && (current.key().equals(key) || Util.getMillis() < repaintAt)) return current;
 
-        return TEXTURES.put("background", key, Chrome.background(layout, scale));
+        if (portalSource == null) portalSource = readImage(PORTAL);
+        return TEXTURES.put("background", key, Chrome.background(layout, scale, portalSource));
     }
 
     private Textures.Entry logo() {
@@ -290,42 +295,47 @@ public final class ScreenMenu extends Screen {
     }
 
     private Surface logoSource() {
-        if (logoSource != null) return logoSource;
-
-        try (InputStream in = minecraft.getResourceManager().open(LOGO); NativeImage image = NativeImage.read(in)) {
-            logoSource = Surface.of(image.getWidth(), image.getHeight(), image.getPixels());
-        } catch (IOException error) {
-            throw new IllegalStateException("logo do Screen não abriu", error);
-        }
-
+        if (logoSource == null) logoSource = readImage(LOGO);
         return logoSource;
     }
 
-    private void paintStatus(GuiGraphics graphics, ServerState state) {
+    private Surface readImage(Identifier id) {
+
+        try (InputStream in = minecraft.getResourceManager().open(id); NativeImage image = NativeImage.read(in)) {
+            return Surface.of(image.getWidth(), image.getHeight(), image.getPixels());
+        } catch (IOException error) {
+            throw new IllegalStateException("Falha ao carregar " + id, error);
+        }
+    }
+
+    private void paintStatus(Frame graphics, ServerState state) {
         Rect area = layout.status();
         int height = Math.min(area.h(), 16);
         int dot = 5;
         int pad = 7;
         int gap = 5;
 
+        // Uma textura para todos os estados, carregada antes de medir os glifos.
+        var pill = TEXTURES.get("pill/" + height + "@" + scale,
+                () -> Chrome.button(150, height, scale, Chrome.Look.PILL, false));
+        int color = StatusText.dot(state);
+        var indicator = TEXTURES.get("dot/" + Integer.toHexString(color) + "@" + scale,
+                () -> Chrome.dot(dot, scale, color));
+
         String text = fit(Fonts.Face.BODY, StatusText.pill(state, config.serverName()), area.w() - pad * 2 - dot - gap);
         int width = pad * 2 + dot + gap + width(Fonts.Face.BODY, text);
         int x = area.right() - width;
         int y = area.y() + (area.h() - height) / 2;
 
-        draw(graphics, TEXTURES.get("pill/" + width + "x" + height + "@" + scale, () -> Chrome.button(width, height, scale, Chrome.Look.PILL, false)),
-                new Rect(x, y, width, height));
-
-        int color = StatusText.dot(state);
-        draw(graphics, TEXTURES.get("dot/" + Integer.toHexString(color) + "@" + scale, () -> Chrome.dot(dot, scale, color)),
-                new Rect(x + pad, y + (height - dot) / 2, dot, dot));
+        draw(graphics, pill, new Rect(x, y, width, height));
+        draw(graphics, indicator, new Rect(x + pad, y + (height - dot) / 2, dot, dot));
 
         text(graphics, Fonts.Face.BODY, text, x + pad + dot + gap, Fonts.centred(Fonts.Face.BODY, y, height), Paint.INK);
     }
 
-    private void paintHero(GuiGraphics graphics, ServerState state) {
+    private void paintHero(Frame graphics, ServerState state) {
         Rect title = layout.title();
-        String hello = fit(Fonts.Face.TITLE, "Bora jogar, " + minecraft.getUser().getName() + "?", title.w());
+        String hello = fit(Fonts.Face.TITLE, "Olá, " + minecraft.getUser().getName() + "!", title.w());
         text(graphics, Fonts.Face.TITLE, hello, title.x(), Fonts.centred(Fonts.Face.TITLE, title.y(), title.h()), WHITE);
 
         Rect stats = layout.stats();
@@ -335,11 +345,11 @@ public final class ScreenMenu extends Screen {
             text(graphics, Fonts.Face.BODY, address, title.x(), Fonts.below(Fonts.Face.BODY, addressTop), SOFT_WHITE);
         }
 
-        text(graphics, Fonts.Face.NUMBER, StatusText.players(state), stats.x(), Fonts.below(Fonts.Face.NUMBER, stats.y()), WHITE);
+        text(graphics, Fonts.Face.NUMBER, StatusText.players(state), stats.x(), Fonts.below(Fonts.Face.NUMBER, stats.y()), Paint.PRIMARY);
         text(graphics, Fonts.Face.SMALL, "jogando agora", stats.x(), Fonts.above(stats.bottom() - 1), SOFT_WHITE);
     }
 
-    private void paintSkinName(GuiGraphics graphics) {
+    private void paintSkinName(Frame graphics) {
         Rect card = layout.skin();
         if (card == null) return;
 
@@ -349,20 +359,19 @@ public final class ScreenMenu extends Screen {
         text(graphics, Fonts.Face.BOLD, nick, x, Fonts.centred(Fonts.Face.BOLD, card.bottom() - NICK_BAND, NICK_BAND), Paint.INK);
     }
 
-    private void paintFooter(GuiGraphics graphics) {
+    private void paintFooter(Frame graphics) {
         Rect footer = layout.footer();
         int room = footer.w() - font.width(copyright()) - 8;
 
         String versions = fit(Fonts.Face.SMALL, "Minecraft " + SharedConstants.getCurrentVersion().name() + " · Screen " + ScreenMod.version(), room);
-        text(graphics, Fonts.Face.SMALL, versions, footer.x(), footer.y(), Paint.MUTED);
+        text(graphics, Fonts.Face.SMALL, versions, footer.x(), footer.y(), SOFT_WHITE);
     }
 
-    private void draw(GuiGraphics graphics, Textures.Entry texture, Rect where) {
-        graphics.blit(RenderPipelines.GUI_TEXTURED, texture.id(), where.x(), where.y(), 0f, 0f, where.w(), where.h(),
-                texture.width(), texture.height(), texture.width(), texture.height());
+    private void draw(Frame graphics, Textures.Entry texture, Rect where) {
+        graphics.blit(texture, where.x(), where.y(), where.w(), where.h(), 0xFFFFFFFF);
     }
 
-    private void text(GuiGraphics graphics, Fonts.Face face, String text, int x, int y, int color) {
+    private void text(Frame graphics, Fonts.Face face, String text, int x, int y, int color) {
         if (text.isEmpty()) return;
 
         graphics.drawString(font, Fonts.text(face, scale, text), x, y, color, false);

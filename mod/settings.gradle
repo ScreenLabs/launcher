@@ -10,3 +10,7 @@ pluginManagement {
 }
 
 rootProject.name = 'screen'
+
+if (providers.gradleProperty('modern').isPresent()) {
+    rootProject.buildFileName = 'modern.gradle'
+}

@@ -1,0 +1,115 @@
+package com.redescreen.mod;
+
+import com.mojang.blaze3d.platform.NativeImage;
+import com.redescreen.mod.menu.Textures;
+import com.redescreen.mod.net.HelloPayload;
+import com.redescreen.mod.net.UiPayload;
+import java.util.function.Consumer;
+import net.fabricmc.fabric.api.client.networking.v1.C2SPlayChannelEvents;
+import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.Screenshot;
+import net.minecraft.client.gui.Font;
+import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.renderer.RenderPipelines;
+import net.minecraft.client.renderer.texture.TextureAtlasSprite;
+import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ResolvableProfile;
+
+/** Integração com o cliente 1.21.11. */
+public final class ClientApi {
+    private ClientApi() {}
+
+    public static Screen current(Minecraft client) {
+        return client.screen;
+    }
+
+    public static void open(Minecraft client, Screen screen) {
+        client.setScreen(screen);
+    }
+
+    public static boolean hasOverlay(Minecraft client) {
+        return client.getOverlay() != null;
+    }
+
+    public static KeyEvent escape() {
+        return new KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE, 0, 0);
+    }
+
+    public static void capture(Minecraft client, Consumer<NativeImage> callback) {
+        Screenshot.takeScreenshot(client.getMainRenderTarget(), callback);
+    }
+
+    public static void registerChannels(Runnable greet) {
+        PayloadTypeRegistry.playC2S().register(HelloPayload.TYPE, HelloPayload.CODEC);
+        PayloadTypeRegistry.playC2S().register(UiPayload.TYPE, UiPayload.CODEC);
+        PayloadTypeRegistry.playS2C().register(UiPayload.TYPE, UiPayload.CODEC);
+        C2SPlayChannelEvents.REGISTER.register((handler, sender, client, channels) -> {
+            if (channels.contains(HelloPayload.ID)) client.execute(greet);
+        });
+    }
+
+    public static void upload(Identifier id, String key, NativeImage image) {
+        var manager = Minecraft.getInstance().getTextureManager();
+        manager.register(id, new DynamicTexture(() -> "Screen " + key, image));
+    }
+
+    public abstract static class GameScreen extends Screen {
+        protected GameScreen(Component title) { super(title); }
+
+        @Override
+        public final void render(GuiGraphics graphics, int x, int y, float tick) {
+            paintScreen(new Frame(graphics), x, y, tick);
+        }
+
+        protected void paintScreen(Frame frame, int x, int y, float tick) {
+            super.render(frame.raw, x, y, tick);
+        }
+
+        @Override
+        public final void renderBackground(GuiGraphics graphics, int x, int y, float tick) {
+            backdrop(new Frame(graphics));
+        }
+
+        protected void backdrop(Frame frame) {}
+    }
+
+    public abstract static class GameButton extends AbstractButton {
+        protected GameButton(int x, int y, int w, int h, Component label) { super(x, y, w, h, label); }
+
+        @Override
+        protected final void renderContents(GuiGraphics graphics, int x, int y, float tick) {
+            paintButton(new Frame(graphics));
+        }
+
+        protected abstract void paintButton(Frame frame);
+    }
+
+    public record Frame(GuiGraphics raw) {
+        public void drawString(Font font, Component text, int x, int y, int color, boolean shadow) {
+            raw.drawString(font, text, x, y, color, shadow);
+        }
+
+        public void blit(Textures.Entry texture, int x, int y, int w, int h, int color) {
+            raw.blit(RenderPipelines.GUI_TEXTURED, texture.id(), x, y, 0f, 0f, w, h,
+                    texture.width(), texture.height(), texture.width(), texture.height(), color);
+        }
+
+        public void face(Minecraft client, ResolvableProfile profile, int x, int y, int size) {
+            PlayerFaceRenderer.draw(raw, client.playerSkinRenderCache().getOrDefault(profile).playerSkin(), x, y, size);
+        }
+
+        public void item(ItemStack stack, int x, int y) { raw.renderFakeItem(stack, x, y); }
+
+        public void sprite(TextureAtlasSprite sprite, int x, int y, int size) {
+            raw.blitSprite(RenderPipelines.GUI_TEXTURED, sprite, x, y, size, size);
+        }
+    }
+}

@@ -1,19 +1,17 @@
 package com.redescreen.mod.menu;
 
+import com.redescreen.mod.ClientApi.Frame;
 import com.redescreen.mod.core.Chrome;
 import com.redescreen.mod.core.Ellipsis;
 import com.redescreen.mod.core.Paint;
 import com.redescreen.mod.core.Rect;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.input.InputWithModifiers;
-import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 
 /** Um botão do jogo (foco, teclado, narração, som) com o desenho do painel. */
-final class MenuButton extends AbstractButton {
+final class MenuButton extends com.redescreen.mod.ClientApi.GameButton {
 
     private static final int SIDE_PADDING = 6;
 
@@ -28,6 +26,9 @@ final class MenuButton extends AbstractButton {
         this.menu = menu;
         this.look = look;
         this.action = action;
+        // Envia os dois estados antes das letras para evitar cores trocadas no Vulkan.
+        texture(false);
+        texture(true);
     }
 
     @Override
@@ -35,17 +36,20 @@ final class MenuButton extends AbstractButton {
         action.run();
     }
 
-    @Override
-    protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+    private Textures.Entry texture(boolean lit) {
         int scale = menu.scale();
-        boolean lit = active && menu.lit(this);
-        Textures.Entry texture = menu.textures().get(
+        return menu.textures().get(
                 "button/" + look + "/" + width + "x" + height + "@" + scale + (lit ? "/lit" : ""),
                 () -> Chrome.button(width, height, scale, look, lit));
+    }
+
+    @Override
+    protected void paintButton(Frame graphics) {
+        int scale = menu.scale();
+        Textures.Entry texture = texture(active && menu.lit(this));
         int fade = active ? 0xFF000000 : 0x73000000;
 
-        graphics.blit(RenderPipelines.GUI_TEXTURED, texture.id(), getX(), getY(), 0f, 0f, width, height,
-                texture.width(), texture.height(), texture.width(), texture.height(), fade | 0xFFFFFF);
+        graphics.blit(texture, getX(), getY(), width, height, fade | 0xFFFFFF);
 
         Font font = menu.font();
         Fonts.Face face = look == Chrome.Look.PLAY ? Fonts.Face.BOLD : Fonts.Face.BODY;

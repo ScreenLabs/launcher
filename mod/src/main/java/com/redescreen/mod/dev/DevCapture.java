@@ -1,5 +1,6 @@
 package com.redescreen.mod.dev;
 
+import com.redescreen.mod.ClientApi;
 import com.mojang.blaze3d.platform.Window;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.proto.ProtocolException;
@@ -13,15 +14,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.screens.GenericMessageScreen;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
-import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.input.MouseButtonInfo;
 import net.minecraft.network.chat.Component;
-import org.lwjgl.glfw.GLFW;
 
 /**
  * Só para desenvolvimento, com {@code SCREEN_MOD_SHOT} ou {@code SCREEN_MOD_PREVIEW}: põe a janela no
@@ -79,14 +77,14 @@ public final class DevCapture {
     private void tick(Minecraft minecraft) {
         if (done || !windowReady(minecraft)) return;
 
-        Screen screen = minecraft.screen;
+        Screen screen = ClientApi.current(minecraft);
         if (clicked > 0 || previewOpen) {
             afterClick(minecraft, screen);
             return;
         }
 
         boolean menu = screen instanceof ScreenMenu || screen instanceof TitleScreen;
-        if (!menu || minecraft.getOverlay() != null) {
+        if (!menu || ClientApi.hasOverlay(minecraft)) {
             menuTicks = 0;
             steady = 0;
             return;
@@ -117,7 +115,7 @@ public final class DevCapture {
 
             preview = screen;
             shown = open;
-            minecraft.setScreen(screen);
+            ClientApi.open(minecraft, screen);
             screen.scrollBy(options.scroll());
             if (options.hover() != null) screen.pinHover(options.hover().x(), options.hover().y());
             ScreenMod.LOGGER.info("prévia: abriu {} (token {}, {}x{})", file, open.token(), open.width(), open.height());
@@ -147,7 +145,7 @@ public final class DevCapture {
 
     /** Depois do primeiro clique ou da prévia vale qualquer tela: o clique pode ter saído do menu. */
     private void afterClick(Minecraft minecraft, Screen screen) {
-        if (screen == null || minecraft.getOverlay() != null || ++steady < STEADY_TICKS) return;
+        if (screen == null || ClientApi.hasOverlay(minecraft) || ++steady < STEADY_TICKS) return;
 
         steady = 0;
         if (acted < options.acts().size()) act(minecraft, screen, options.acts().get(acted++));
@@ -160,10 +158,10 @@ public final class DevCapture {
         ScreenMod.LOGGER.info("prévia: passo {} na tela {}", step, screen.getClass().getSimpleName());
 
         switch (step) {
-            case "esc" -> screen.keyPressed(new KeyEvent(GLFW.GLFW_KEY_ESCAPE, 0, 0));
-            case "cover" -> minecraft.setScreen(new GenericMessageScreen(Component.literal("Outra tela por cima")));
+            case "esc" -> screen.keyPressed(ClientApi.escape());
+            case "cover" -> ClientApi.open(minecraft, new GenericMessageScreen(Component.literal("Outra tela por cima")));
             case "back" -> {
-                if (preview != null) minecraft.setScreen(preview);
+                if (preview != null) ClientApi.open(minecraft, preview);
             }
             case "replace" -> {
                 if (preview == null || shown == null) return;
@@ -191,7 +189,7 @@ public final class DevCapture {
         done = true;
         if (options.shot() == null) return;
 
-        Screenshot.takeScreenshot(minecraft.getMainRenderTarget(), image -> {
+        ClientApi.capture(minecraft, image -> {
             try (image) {
                 Path path = Path.of(options.shot()).toAbsolutePath();
                 Files.createDirectories(path.getParent());

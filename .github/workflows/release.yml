@@ -65,7 +65,7 @@ jobs:
           # The build below runs code from outside; it gets no token.
           persist-credentials: false
 
-      # Gradle itself needs a JDK 25; the mod is compiled for Java 21.
+      # Loom and Minecraft 26.4 use Java 25. The legacy jar targets Java 21.
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -75,7 +75,10 @@ jobs:
 
       - name: Build and test
         working-directory: mod
-        run: ./gradlew build
+        run: |
+          ./gradlew build
+          ./gradlew -Pmodern=26.4 build
+          ./gradlew -Pmodern=26.4.1 build
 
       - name: Release
         shell: bash
@@ -85,13 +88,15 @@ jobs:
           jar="mod/build/libs/screen-$VERSION.jar"
           test -f "$jar"
           gh release create "mod-$VERSION" "$jar" \
+            "mod/build/26.4/libs/screen-mc26.4-$VERSION.jar" \
+            "mod/build/26.4.1/libs/screen-mc26.4.1-$VERSION.jar" \
             --title "Screen mod $VERSION" \
             --target "$GITHUB_SHA" \
             --latest=false \
             --generate-notes
 
   # The pack launchers read when they open: pack/screen.json of this commit
-  # with the Screen mod entry pointing at the released jar. Runs on every
+  # with one Screen jar per Minecraft version. Runs on every
   # push, so an edit to the pack is published as well.
   pack:
     name: pack
@@ -112,13 +117,13 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: The released jar
+      - name: The released jars
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mkdir -p dist
-          gh release download "mod-$MOD_VERSION" --pattern "screen-$MOD_VERSION.jar" --dir dist
+          gh release download "mod-$MOD_VERSION" --pattern "screen-*$MOD_VERSION.jar" --dir dist
 
       - name: Write the pack
         shell: bash
@@ -127,6 +132,7 @@ jobs:
             --base pack/screen.json \
             --jar "dist/screen-$MOD_VERSION.jar" \
             --mod-version "$MOD_VERSION" \
+            --modern-dir dist \
             --minecraft "$MINECRAFT_VERSION" > dist/screen.json
           cat dist/screen.json
 

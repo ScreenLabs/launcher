@@ -27,7 +27,7 @@ processResources {
 	inputs.property "version", version
 
 	filesMatching("fabric.mod.json") {
-		expand "version": version
+		expand version: version, minecraft: "~1.21.11", javaVersion: 21
 	}
 }
 
@@ -44,3 +44,5 @@ java {
 test {
 	useJUnitPlatform()
 }
+
+sourceSets.main.java.srcDir 'src/legacy/java'

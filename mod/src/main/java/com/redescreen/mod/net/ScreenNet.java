@@ -1,13 +1,12 @@
 package com.redescreen.mod.net;
 
+import com.redescreen.mod.ClientApi;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.proto.ProtocolException;
 import com.redescreen.mod.core.proto.Wire;
 import com.redescreen.mod.ui.ServerScreen;
-import net.fabricmc.fabric.api.client.networking.v1.C2SPlayChannelEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.client.Minecraft;
 
 /**
@@ -22,9 +21,7 @@ public final class ScreenNet {
     private ScreenNet() {}
 
     public static void install() {
-        PayloadTypeRegistry.playC2S().register(HelloPayload.TYPE, HelloPayload.CODEC);
-        PayloadTypeRegistry.playC2S().register(UiPayload.TYPE, UiPayload.CODEC);
-        PayloadTypeRegistry.playS2C().register(UiPayload.TYPE, UiPayload.CODEC);
+        ClientApi.registerChannels(ScreenNet::greet);
 
         ClientPlayNetworking.registerGlobalReceiver(UiPayload.TYPE, (payload, context) -> {
             Minecraft client = context.client();
@@ -34,9 +31,6 @@ public final class ScreenNet {
         ClientPlayConnectionEvents.INIT.register((handler, client) -> greeted = false);
         ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> greeted = false);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(ScreenNet::greet));
-        C2SPlayChannelEvents.REGISTER.register((handler, sender, client, channels) -> {
-            if (channels.contains(HelloPayload.ID)) client.execute(ScreenNet::greet);
-        });
     }
 
     /** Uma vez por conexão, e só se o servidor escuta o canal. */
@@ -58,11 +52,11 @@ public final class ScreenNet {
         try {
             switch (Wire.read(bytes)) {
                 case Wire.ServerMessage.Open(var open) -> {
-                    if (client.screen instanceof ServerScreen current) current.replace(open);
-                    else client.setScreen(new ServerScreen(open, ScreenNet::send));
+                    if (ClientApi.current(client) instanceof ServerScreen current) current.replace(open);
+                    else ClientApi.open(client, new ServerScreen(open, ScreenNet::send));
                 }
                 case Wire.ServerMessage.Close(long token) -> {
-                    if (client.screen instanceof ServerScreen current && (token == 0 || token == current.token())) current.closeFromServer();
+                    if (ClientApi.current(client) instanceof ServerScreen current && (token == 0 || token == current.token())) current.closeFromServer();
                 }
             }
         } catch (ProtocolException error) {

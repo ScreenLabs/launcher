@@ -3,17 +3,21 @@
 use eframe::egui::{self, Align, Layout};
 use launcher::backend::{Command, RunState};
 
-use super::{App, heading, model::ServerStatus};
+use super::{App, model::ServerStatus};
 use crate::theme;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    heading(ui, "Jogar", "O pack da Screen pronto. É só entrar.", |_| {});
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        status(app, ui);
-        ui.add_space(4.0);
         hero(app, ui);
-        ui.add_space(4.0);
+        ui.add_space(6.0);
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| action(app, ui));
+        });
+        ui.add_space(6.0);
         options(app, ui);
+        ui.add_space(6.0);
+        status(app, ui);
         ui.add_space(14.0);
     });
 }
@@ -49,57 +53,15 @@ fn status(app: &App, ui: &mut egui::Ui) {
         });
 }
 
-/// A number with its name under it, as on the panel's main card.
-fn stat(ui: &mut egui::Ui, value: &str, size: f32, label: &str) {
-    let white = egui::Color32::WHITE;
-    let value = ui.painter().layout_no_wrap(value.to_string(), theme::bold_font(size), white);
-    let label = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(13.0), white);
-    let size = egui::vec2(value.size().x.max(label.size().x), value.size().y + label.size().y);
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let label_at = egui::pos2(rect.left(), rect.bottom() - label.size().y);
-    ui.painter().galley(rect.min, value, white);
-    ui.painter().galley(label_at, label, white);
-}
-
-/// A small translucent box with a value and its name.
-fn tile(ui: &mut egui::Ui, value: &str, label: &str) {
-    let white = egui::Color32::WHITE;
-    let value = ui.painter().layout_no_wrap(value.to_string(), theme::bold_font(18.0), white);
-    let label = ui.painter().layout_no_wrap(label.to_string(), egui::FontId::proportional(12.5), white);
-    let width = value.size().x.max(label.size().x).max(56.0) + 28.0;
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 58.0), egui::Sense::hover());
-    let label_at = egui::pos2(rect.left() + 14.0, rect.bottom() - 9.0 - label.size().y);
-    ui.painter().rect_filled(rect, 12.0, theme::white(0x26));
-    ui.painter().galley(rect.min + egui::vec2(14.0, 8.0), value, white);
-    ui.painter().galley(label_at, label, white);
-}
-
-fn hero(app: &mut App, ui: &mut egui::Ui) {
-    let (online, latency) = match &app.model.server {
-        ServerStatus::Online(ping) => (ping.online.to_string(), format!("{} ms", ping.latency_ms)),
-        _ => ("–".to_string(), "–".to_string()),
-    };
+fn hero(app: &App, ui: &mut egui::Ui) {
     let mods = app.model.lock.as_ref().map_or(app.pack.mods.len(), |lock| lock.entries.len());
-    let version = app.mc_version();
-    let texture = app.art.hero.clone();
-
-    theme::hero(ui, &texture, |ui| {
+    theme::hero(ui, &app.art.hero, |ui| {
         ui.set_width(ui.available_width());
-        ui.label(theme::bold("Jogadores online", 17.0));
-        ui.add_space(2.0);
-        let row = egui::vec2(ui.available_width(), 92.0);
-        ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::BOTTOM), |ui| {
-            ui.spacing_mut().item_spacing.x = 22.0;
-            stat(ui, &online, 58.0, "agora");
-            ui.with_layout(Layout::right_to_left(Align::BOTTOM), |ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
-                tile(ui, &version, "versão");
-                tile(ui, &mods.to_string(), if mods == 1 { "mod" } else { "mods" });
-                tile(ui, &latency, "latência");
-            });
-        });
-        ui.add_space(18.0);
-        ui.horizontal(|ui| action(app, ui));
+        ui.add_space(82.0);
+        ui.label(theme::bold("MINECRAFT  /  JAVA EDITION", 12.5).color(theme::PRIMARY));
+        ui.label(theme::bold(&app.pack.server.name, 40.0));
+        let unit = if mods == 1 { "mod" } else { "mods" };
+        ui.label(theme::bold(format!("Fabric  {}    ·    {mods} {unit}", app.mc_version()), 15.0));
     });
 }
 
@@ -141,18 +103,18 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
                     hint(ui, "Abri a página da Microsoft no navegador. É só terminar por lá!");
                 },
                 None => {
-                    hint(ui, "Use a conta Microsoft que tem o Minecraft. A senha fica só com a Microsoft.");
+                    hint(ui, "Use a conta vinculada ao Minecraft Java.");
                 },
             }
         },
         RunState::Idle => {
-            if ui.add(theme::hero_button("Jogar", 200.0)).clicked() {
+            if ui.add(theme::hero_button(if app.model.config.connect_on_launch { "Jogar na Screen" } else { "Abrir Minecraft" }, 200.0)).clicked() {
                 app.backend.send(Command::Play { connect: app.model.config.connect_on_launch });
             }
             let hint = if app.model.config.connect_on_launch {
-                format!("Você já cai dentro de {}.", app.pack.server.address)
+                format!("Conexão direta com {}", app.pack.server.address)
             } else {
-                "O jogo abre no menu, sem entrar no servidor.".to_string()
+                "Iniciar pelo menu principal".to_string()
             };
             self::hint(ui, &hint);
         },

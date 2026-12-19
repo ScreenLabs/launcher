@@ -4,7 +4,7 @@ package com.redescreen.mod.core;
 public final class Chrome {
 
     public enum Look {
-        /** O botão branco do cartão laranja. */
+        /** Ação principal do menu. */
         PLAY,
         /** Botão discreto sobre a folha escura. */
         QUIET,
@@ -12,15 +12,11 @@ public final class Chrome {
         PILL,
     }
 
-    static final int SHEET_RADIUS = 12;
+    static final int BUTTON_RADIUS = 5;
 
-    static final int CARD_RADIUS = 10;
+    private static final int PLAY_HOVER = 0xFFFFC661;
 
-    static final int BUTTON_RADIUS = 7;
-
-    private static final int PLAY_HOVER = 0xFFFFE9C7;
-
-    private static final int QUIET_HOVER = 0x24FFFFFF;
+    private static final int QUIET_HOVER = 0xEA393A43;
 
     private Chrome() {
     }
@@ -33,13 +29,8 @@ public final class Chrome {
         return fitting;
     }
 
-    /**
-     * Moldura laranja, folha escura, cartão laranja e cartão da skin. Sem texto
-     * nem botões. Uma tela que nem na escala 1 cabe em {@link Surface#MAX_SIDE}
-     * é pintada menor, com tudo na mesma proporção: quem desenha estica a
-     * imagem sobre a tela inteira e cada peça continua no lugar.
-     */
-    public static Surface background(MenuLayout layout, int scale) {
+    /** Cenário em tela cheia com corte central e sombras sob os controles. */
+    public static Surface background(MenuLayout layout, int scale, Surface portal) {
         Rect screen = layout.screen();
         double s = fittingScale(screen.w(), screen.h(), scale);
         int longest = Math.max(screen.w(), screen.h());
@@ -47,16 +38,19 @@ public final class Chrome {
 
         Surface surface = new Surface((int) Math.round(screen.w() * s), (int) Math.round(screen.h() * s));
 
-        surface.fill(Paint.FRAME);
-        rounded(surface, layout.sheet(), s, SHEET_RADIUS, Shader.solid(Paint.BG));
-        rounded(surface, layout.hero(), s, CARD_RADIUS, Paint.HERO);
-
-        Rect skin = layout.skin();
-        if (skin != null) {
-            rounded(surface, skin, s, CARD_RADIUS, Shader.solid(Paint.SURFACE));
-            surface.outline(skin.x() * s, skin.y() * s, skin.w() * s, skin.h() * s, CARD_RADIUS * s, 1, Paint.HAIRLINE);
-        }
-
+        double ratio = Math.max((double) surface.width / portal.width, (double) surface.height / portal.height);
+        double cropW = surface.width / ratio;
+        double cropH = surface.height / ratio;
+        surface.fill((u, v) -> {
+            int x = (int) (portal.width * 0.5 + (u - 0.5) * cropW);
+            int y = (int) (portal.height * 0.5 + (v - 0.5) * cropH);
+            int pixel = portal.get(x, y);
+            double sides = Math.min(1, Math.abs(u - 0.52) * 2.6);
+            double edge = Math.max(Math.max(0, (0.26 - v) * 3.5), Math.max(0, (v - 0.53) * 2.6));
+            double light = 0.94 - 0.76 * Math.min(1, Math.max(sides, edge));
+            return 0xFF000000 | ((int) ((pixel >> 16 & 255) * light) + 8) << 16
+                    | ((int) ((pixel >> 8 & 255) * light) + 9) << 8 | ((int) ((pixel & 255) * light) + 14);
+        });
         return surface;
     }
 
@@ -69,13 +63,13 @@ public final class Chrome {
         double radius = look == Look.PILL ? height / 2.0 : BUTTON_RADIUS * s;
 
         switch (look) {
-            case PLAY -> surface.roundedRect(0, 0, width, height, radius, Shader.solid(hover ? PLAY_HOVER : 0xFFFFFFFF));
+            case PLAY -> surface.roundedRect(0, 0, width, height, radius, Shader.solid(hover ? PLAY_HOVER : Paint.PRIMARY));
             case QUIET -> {
-                surface.roundedRect(0, 0, width, height, radius, Shader.solid(hover ? QUIET_HOVER : Paint.FILL_2));
+                surface.roundedRect(0, 0, width, height, radius, Shader.solid(hover ? QUIET_HOVER : 0xDD14151C));
                 surface.outline(0, 0, width, height, radius, 1, hover ? Paint.HAIRLINE_2 : Paint.HAIRLINE);
             }
             case PILL -> {
-                surface.roundedRect(0, 0, width, height, radius, Shader.solid(Paint.FILL_1));
+                surface.roundedRect(0, 0, width, height, radius, Shader.solid(0xDC101117));
                 surface.outline(0, 0, width, height, radius, 1, Paint.HAIRLINE);
             }
         }
@@ -90,9 +84,5 @@ public final class Chrome {
         surface.roundedRect(0, 0, side, side, side / 2.0, Shader.solid(argb));
 
         return surface;
-    }
-
-    private static void rounded(Surface surface, Rect rect, double scale, int radius, Shader shader) {
-        surface.roundedRect(rect.x() * scale, rect.y() * scale, rect.w() * scale, rect.h() * scale, radius * scale, shader);
     }
 }

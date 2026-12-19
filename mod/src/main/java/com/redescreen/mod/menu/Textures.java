@@ -1,5 +1,6 @@
 package com.redescreen.mod.menu;
 
+import com.redescreen.mod.ClientApi;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.Surface;
@@ -9,7 +10,6 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.function.Supplier;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.resources.Identifier;
 
 /**
@@ -79,7 +79,7 @@ public final class Textures {
         }
 
         Identifier id = Identifier.fromNamespaceAndPath(ScreenMod.ID, "dynamic/" + serial++);
-        Minecraft.getInstance().getTextureManager().register(id, new DynamicTexture(() -> "Screen " + key, image));
+        ClientApi.upload(id, key, image);
 
         return new Entry(id, key, surface.width, surface.height);
     }

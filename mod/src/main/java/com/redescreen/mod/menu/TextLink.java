@@ -1,16 +1,15 @@
 package com.redescreen.mod.menu;
 
+import com.redescreen.mod.ClientApi.Frame;
 import com.redescreen.mod.core.Paint;
 import com.redescreen.mod.core.Rect;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.gui.components.AbstractButton;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 
 /** Um texto clicável, sublinhado quando o mouse ou o foco está nele. É o aviso de copyright do rodapé. */
-final class TextLink extends AbstractButton {
+final class TextLink extends com.redescreen.mod.ClientApi.GameButton {
 
     private final ScreenMenu menu;
 
@@ -31,7 +30,7 @@ final class TextLink extends AbstractButton {
     }
 
     @Override
-    protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+    protected void paintButton(Frame graphics) {
         graphics.drawString(menu.font(), menu.lit(this) ? underlined : getMessage(), getX(), getY(), Paint.MUTED, false);
     }
 

@@ -5,14 +5,14 @@ use std::{collections::BTreeMap, path::Path, process::ExitCode};
 
 use launcher::{
     http,
-    pack::Pack,
+    pack::{Pack, PackMod, PackModSource},
     update::{self, Asset, Manifest},
 };
 
 const HELP: &str = "\
 Uso: cargo run -p xtask -- <comando>
 
-  pack --base <pack.json> --jar <arquivo> --mod-version <v> --minecraft <versão>
+  pack --base <pack.json> --jar <arquivo> --mod-version <v> --minecraft <versão> [--modern-dir <pasta>]
       imprime o pack com a entrada do mod Screen apontando para esse jar
   manifest --version <v> --dir <pasta>
       grava <pasta>/latest.json com os executáveis do launcher que estão nela
@@ -42,7 +42,7 @@ fn run(arguments: &[String]) -> Result<String, String> {
     let option = |name: &str| options.get(name).map(String::as_str).ok_or_else(|| format!("falta --{name}\n\n{HELP}"));
 
     match command.as_str() {
-        "pack" => pack(Path::new(option("base")?), Path::new(option("jar")?), option("mod-version")?, option("minecraft")?),
+        "pack" => pack(Path::new(option("base")?), Path::new(option("jar")?), option("mod-version")?, option("minecraft")?, options.get("modern-dir").map(Path::new)),
         "manifest" => manifest(option("version")?, Path::new(option("dir")?)).map(|()| String::new()),
         other => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
     }
@@ -60,11 +60,35 @@ fn options(arguments: &[String]) -> Result<BTreeMap<String, String>, String> {
     Ok(options)
 }
 
-fn pack(base: &Path, jar: &Path, mod_version: &str, minecraft: &str) -> Result<String, String> {
+fn pack(base: &Path, jar: &Path, mod_version: &str, minecraft: &str, modern: Option<&Path>) -> Result<String, String> {
     let base_text = std::fs::read_to_string(base).map_err(|error| format!("{}: {error}", base.display()))?;
     let base_pack = Pack::parse(&base_text).map_err(|error| format!("{}: {error}", base.display()))?;
     let sha1 = http::sha1_file(jar).map_err(|error| format!("{}: {error}", jar.display()))?;
-    let pack = base_pack.with_screen_mod(mod_version, &sha1, minecraft).map_err(|error| error.to_string())?;
+    let mut pack = base_pack.with_screen_mod(mod_version, &sha1, minecraft).map_err(|error| error.to_string())?;
+    if let Some(dir) = modern {
+        for mc in ["26.4", "26.4.1"] {
+            let filename = format!("screen-mc{mc}-{mod_version}.jar");
+            let path = dir.join(&filename);
+            let sha1 = http::sha1_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let api = pack.mods.iter_mut().find(|entry| matches!(
+                &entry.source, PackModSource::Modrinth { modrinth, .. } if modrinth == "fabric-api"
+            )).ok_or("o pack precisa de fabric-api")?;
+            if !api.applies_to(mc) {
+                api.minecraft.push(mc.into());
+            }
+            pack.mods.push(PackMod {
+                minecraft: vec![mc.into()],
+                source: PackModSource::Url {
+                    url: format!("https://github.com/ScreenLabs/launcher/releases/download/mod-{mod_version}/{filename}"),
+                    filename,
+                    sha1,
+                    name: Some("Screen".into()),
+                    version: Some(mod_version.into()),
+                },
+            });
+        }
+        Pack::parse(&pack.to_json()).map_err(|error| error.to_string())?;
+    }
     Ok(pack.to_json())
 }
 
@@ -132,6 +156,28 @@ mod tests {
             .unwrap();
         assert_eq!(Pack::parse(&printed).unwrap(), expected);
         assert_eq!(printed, expected.to_json());
+    }
+
+    #[test]
+    fn pack_selects_one_screen_jar_and_fabric_api_per_version() {
+        let (temp, base, jar) = pack_inputs();
+        let build = || pack(&base, &jar, "0.3.0", "1.21.11", Some(temp.path()));
+        assert!(build().is_err());
+        for mc in ["26.4", "26.4.1"] {
+            std::fs::write(temp.path().join(format!("screen-mc{mc}-0.3.0.jar")), mc).unwrap();
+        }
+        let published = Pack::parse(&build().unwrap()).unwrap();
+        for mc in ["1.21.11", "26.4", "26.4.1"] {
+            let active = || published.mods.iter().filter(|entry| entry.applies_to(mc));
+            assert_eq!(active().filter(|entry| entry.label() == "fabric-api").count(), 1);
+            let screen: Vec<_> = active().filter(|entry| entry.label() == "Screen").collect();
+            assert_eq!(screen.len(), 1);
+            let PackModSource::Url { filename, url, .. } = &screen[0].source else { panic!() };
+            assert!(url.ends_with(filename));
+            if mc != "1.21.11" {
+                assert_eq!(filename, &format!("screen-mc{mc}-0.3.0.jar"));
+            }
+        }
     }
 
     #[test]

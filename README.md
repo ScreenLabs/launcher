@@ -7,6 +7,26 @@ versão e somar mods do Modrinth por cima.
 É um protótipo: um programa só, sem instalador. Ele se atualiza sozinho e busca
 o pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualização)).
 
+## Demonstração
+
+### Launcher
+
+![Tela Jogar com versão do Minecraft, mods e conexão direta](docs/capturas/jogar.png)
+
+### Menu dentro do Minecraft
+
+Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
+[26.4.1](docs/capturas/menu-26.4.1.png).
+
+![Menu da Rede Screen com skin e status do servidor](docs/capturas/mod-menu-640.png)
+
+<details>
+<summary>Ver o menu compacto</summary>
+
+![Menu compacto com os controles em duas linhas](docs/capturas/mod-menu-320.png)
+
+</details>
+
 ## O que ele faz
 
 - Login com conta Microsoft. O token fica no cofre de senhas do sistema, nunca
@@ -91,26 +111,22 @@ usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
   `{ "modrinth": "simple-voice-chat", "version": "fabric-1.21.11-2.6.22" }`
   (o número da versão, como aparece no Modrinth).
 - `"minecraft": [...]` num mod limita em quais versões do jogo ele entra. Sem
-  isso ele entra em todas. O Fabric API só entra na 1.21.11, que é onde o mod
-  do Screen existe.
+  isso ele entra em todas. O pack base inclui Fabric API na 1.21.11. Ao montar a
+  release com os três JARs, o CI inclui Fabric API também na 26.4 e na 26.4.1.
 - Um mod que não está no Modrinth entra por endereço direto, com `url`,
   `sha1`, `filename`, `name`, `version` e, se quiser, `minecraft`. É assim que
   o [mod do Screen](#o-mod) entra, a partir das Releases deste repositório.
   O endereço precisa ser `https`, público e fixo para aquele arquivo: o
-  launcher confere o sha1 e recusa o que não bater. A entrada do mod do Screen
-  (a de nome `Screen`) é reescrita pelo CI a cada release do mod: no pack
-  publicado ela aponta sempre para o jar mais novo, e a daqui é só o ponto de
-  partida.
+  launcher confere o SHA-1 e recusa arquivos diferentes. A cada release, o CI
+  gera uma entrada `Screen` para cada versão do jogo a partir do pack base.
 - Os mods do Modrinth são sempre baixados de lá na máquina do jogador. O `.jar`
   do Simple Voice Chat não pode ser redistribuído (licença "All Rights
   Reserved"), então ele nunca entra no repositório nem no executável.
 
 ## O mod
 
-A pasta [`mod/`](mod) tem um mod de Fabric para o Minecraft **1.21.11** que
-troca o menu principal do jogo por um com a cara do painel da rede:
-
-![O menu do Screen dentro do jogo](docs/capturas/mod-menu-640.png)
+A pasta [`mod/`](mod) tem um mod de Fabric para **1.21.11, 26.4 e 26.4.1** que
+troca o menu principal por uma vista do portal da Rede Screen em tela cheia.
 
 - **Jogar na Screen** conecta direto no servidor, com o pack de texturas do
   servidor já aceito.
@@ -128,7 +144,7 @@ troca o menu principal do jogo por um com a cara do painel da rede:
 
 O endereço e o nome do servidor ficam em
 [`mod/src/main/resources/screen.json`](mod/src/main/resources/screen.json),
-dentro do jar. Nada da Mojang vai no jar: só o código do mod, as fontes e o logo.
+dentro do jar. O mod inclui as fontes, o logo e a imagem do portal.
 
 ### Telas do servidor
 
@@ -170,13 +186,21 @@ desligada por padrão.
 
 ### Compilar
 
-Precisa de um JDK **25** para rodar o Gradle (o plugin do Fabric exige); o mod
-em si é compilado para Java 21, que é o que o Minecraft 1.21.11 usa.
+Use o **JDK 25** para rodar o Gradle. Cada comando compila e testa uma versão.
 
-```sh
-cd mod
-./gradlew build      # roda os testes e gera build/libs/screen-0.2.0.jar
-```
+| Minecraft | Java do jogo | Comando dentro de `mod/` | Saída |
+|---|---|---|---|
+| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.3.0.jar` |
+| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.3.0.jar` |
+| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.3.0.jar` |
+
+No PowerShell, use `.\gradlew.bat` e mantenha as aspas em volta de `-Pmodern=...`.
+Troque `build` por `runClient` para abrir um cliente de desenvolvimento com o mod
+e a Fabric API correspondentes. Rode uma versão por vez, pois os clientes usam
+a mesma pasta `mod/run`.
+
+A interface e o protocolo são compartilhados em `src/main`. A integração com o
+cliente fica em `src/legacy` para 1.21.11 e `src/modern` para 26.4 e 26.4.1.
 
 As contas (posições, textos do status, pintura do fundo e dos botões, a leitura
 das mensagens do servidor e o encaixe da tela na janela) ficam em
@@ -227,10 +251,10 @@ tela na dialog, para comparar.
 
 ### Como ele entra no pack
 
-O jar fica nas Releases deste repositório, numa tag `mod-<versão>`, e o pack
-publicado aponta para ele com o sha1 do arquivo. Para publicar uma versão nova,
+Os três JARs ficam na mesma release `mod-<versão>`. O pack publicado associa
+cada versão do Minecraft a um único arquivo e ao seu SHA-1. Para publicar uma versão nova,
 suba `version` em `mod/gradle.properties` e mande para o `main`. O CI roda os
-testes, cria a release com o jar e republica o pack; o launcher de quem já joga
+testes, cria a release com os três JARs e republica o pack. O launcher de quem já joga
 troca o mod na próxima vez que abrir o jogo, sem launcher novo.
 
 **Subir a versão é publicar para todos os jogadores.** Mudança no mod sem subir
@@ -238,11 +262,15 @@ a versão não sai: a release daquela versão já existe.
 
 O download é feito sem login, então só funciona com o repositório público.
 Enquanto ele estiver privado, quem não tiver o jar exato na pasta `mods` vê o
-erro de download e a 1.21.11 não abre.
+erro de download e o jogo não abre.
 
 ### O que foi e o que não foi provado
 
-Provado no Windows, abrindo o jogo pelo launcher: o menu nos quatro tamanhos
+Na versão 0.3.0, o menu abriu no Windows com `runClient` nas três versões do
+Minecraft. As capturas mostram o status ao vivo, a skin e os controles. O teste
+do porte não incluiu uma partida nem as telas enviadas pelo servidor.
+
+Testes anteriores no Windows, abrindo a 1.21.11 pelo launcher, cobriram o menu nos quatro tamanhos
 de `docs/capturas/mod-menu-*.png`, o status ao vivo, o estado "fora do ar", o
 nick longo cortado com "…", a volta ao menu padrão com `SCREEN_MOD_BREAK=1`, os
 cliques em Jogar (contra um endereço morto), Opções e no copyright, ida e
@@ -281,7 +309,7 @@ publica o que ainda não tem release. A versão no arquivo é que manda:
 
 | O quê | Versão em | Release |
 |---|---|---|
-| Mod | `version` em `mod/gradle.properties` | `mod-<versão>`, com o jar |
+| Mod | `version` em `mod/gradle.properties` | `mod-<versão>`, com um JAR por versão do Minecraft |
 | Pack | não tem versão: sai a cada push | `pack`, sempre a mesma, com o `screen.json` trocado |
 | Launcher | `version` em `Cargo.toml` | `v<versão>`, com os três executáveis e o `latest.json` |
 
@@ -343,7 +371,7 @@ terminal a mesma atualização que a janela faz ao abrir. Para gerar os dois
 arquivos como o CI gera:
 
 ```sh
-cargo run -p xtask -- pack --base pack/screen.json --jar <jar> --mod-version <v> --minecraft <versão>
+cargo run -p xtask -- pack --base pack/screen.json --jar <jar> --mod-version <v> --minecraft <versão> --modern-dir <pasta-dos-jars-26>
 cargo run -p xtask -- manifest --version <v> --dir <pasta com os executáveis>
 ```
 
@@ -411,6 +439,6 @@ sob licença MIT. O que mudou neles está em [`NOTICE`](NOTICE); a licença, em
 [`LICENSE-PANDORA`](LICENSE-PANDORA). O resto (`crates/launcher`, `crates/app`)
 foi escrito para este projeto.
 
-O visual segue o painel da rede: Plus Jakarta Sans e JetBrains Mono (licença
-OFL, em `crates/app/assets/fonts`) e o logo da Screen. O mod leva as mesmas
-Plus Jakarta Sans e o logo dentro do jar.
+O launcher usa Plus Jakarta Sans e JetBrains Mono (licença OFL em
+`crates/app/assets/fonts`). O mod e o launcher compartilham a Plus Jakarta Sans,
+o logo e a [imagem do portal](https://i.imgur.com/a2RdC5g.jpeg) da loja da Rede Screen.

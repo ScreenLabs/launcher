@@ -1,5 +1,4 @@
-//! The look of the Rede Screen, taken from the network's own panel: an orange
-//! frame, a dark sheet with round corners, Plus Jakarta Sans.
+//! Screen launcher palette, typography and artwork.
 
 use std::sync::Arc;
 
@@ -134,16 +133,16 @@ pub fn card() -> egui::Frame {
         .inner_margin(Margin::symmetric(20, 16))
 }
 
-/// The button the player came for, white on the orange card.
+/// Main launch action.
 pub fn hero_button(label: &str, width: f32) -> egui::Button<'static> {
     egui::Button::new(bold(label, 17.0).color(ON_INK))
-        .fill(Color32::WHITE)
+        .fill(PRIMARY)
         .stroke(Stroke::NONE)
         .min_size(Vec2::new(width, 50.0))
         .corner_radius(CornerRadius::same(14))
 }
 
-/// A quieter button on the orange card.
+/// Secondary launch action.
 pub fn hero_quiet_button(label: &str) -> egui::Button<'static> {
     egui::Button::new(bold(label, 14.0).color(Color32::WHITE))
         .fill(white(0x30))
@@ -152,7 +151,7 @@ pub fn hero_quiet_button(label: &str) -> egui::Button<'static> {
         .corner_radius(CornerRadius::same(12))
 }
 
-/// A white button at the foot of the menu, on the orange frame.
+/// Update action in the sidebar.
 pub fn menu_button(label: &str, width: f32) -> egui::Button<'static> {
     egui::Button::new(bold(label, 12.5).color(ON_INK))
         .fill(Color32::WHITE)
@@ -179,15 +178,19 @@ pub fn paint_texture(ui: &egui::Ui, texture: &TextureHandle, rect: Rect, radius:
     egui::Image::from_texture(texture).corner_radius(CornerRadius::same(radius)).paint_at(ui, rect);
 }
 
-/// A card filled with the orange of the panel's main chart.
+/// Crop the portal around its central emblem without stretching it.
 pub fn hero<R>(ui: &mut egui::Ui, texture: &TextureHandle, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
     let background = ui.painter().add(egui::Shape::Noop);
     let shown = egui::Frame::NONE.inner_margin(Margin::symmetric(24, 20)).show(ui, |ui| {
         ui.visuals_mut().override_text_color = Some(Color32::WHITE);
         contents(ui)
     });
-    let image = egui::epaint::RectShape::filled(shown.response.rect, CornerRadius::same(22), Color32::WHITE)
-        .with_texture(texture.id(), Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)));
+    let rect = shown.response.rect;
+    let aspect = rect.aspect_ratio() / texture.aspect_ratio();
+    let span = Vec2::new(aspect.min(1.0), aspect.recip().min(1.0));
+    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), span);
+    let image = egui::epaint::RectShape::filled(rect, CornerRadius::same(18), Color32::WHITE)
+        .with_texture(texture.id(), uv);
     ui.painter().set(background, image);
     shown.inner
 }
@@ -215,18 +218,23 @@ pub struct Art {
 
 impl Art {
     pub fn load(ctx: &egui::Context) -> Art {
-        // radial-gradient(90% 120% at 100% 0, #ffc067, #f97316 45%, #c2410c)
-        let frame = gradient([256, 160], [0xc2, 0x41, 0x0c], &[Radial {
-            center: [1.0, 0.0],
-            radius: [0.9, 1.2],
-            stops: &[(0.0, [0xff, 0xc0, 0x67, 255]), (0.45, [0xf9, 0x73, 0x16, 255]), (1.0, [0xc2, 0x41, 0x0c, 255])],
+        let frame = gradient([256, 160], [16, 17, 23], &[Radial {
+            center: [0.0, 0.0],
+            radius: [0.36, 0.7],
+            stops: &[(0.0, [56, 34, 26, 255]), (1.0, [16, 17, 23, 255])],
         }]);
-        // radial-gradient(120% 90% at 85% 0, #ffb648, transparent 60%),
-        // radial-gradient(90% 80% at 0 100%, #b93c04, transparent 70%), #ee6a10
-        let hero = gradient([256, 112], [0xee, 0x6a, 0x10], &[
-            Radial { center: [0.0, 1.0], radius: [0.9, 0.8], stops: &[(0.0, [0xb9, 0x3c, 0x04, 255]), (0.7, [0xb9, 0x3c, 0x04, 0])] },
-            Radial { center: [0.85, 0.0], radius: [1.2, 0.9], stops: &[(0.0, [0xff, 0xb6, 0x48, 255]), (0.6, [0xff, 0xb6, 0x48, 0])] },
-        ]);
+        let mut portal = image::load_from_memory(include_bytes!(
+            "../../../mod/src/main/resources/assets/screen/textures/gui/portal.png"
+        )).expect("portal.png").into_rgb8();
+        // Keep the sign bright and shade the left edge behind the pack title.
+        let width = portal.width() as f32;
+        for (x, _, pixel) in portal.enumerate_pixels_mut() {
+            let t = (x as f32 / width * 2.0).min(1.0);
+            for channel in &mut pixel.0 {
+                *channel = (*channel as f32 * (0.16 + 0.84 * t.powi(3))) as u8;
+            }
+        }
+        let hero = ColorImage::from_rgb([portal.width() as usize, portal.height() as usize], &portal);
         let logo = image::load_from_memory(include_bytes!("../assets/screen-logo.png"))
             .expect("o logo embutido é um PNG válido")
             .resize(360, 360, image::imageops::FilterType::CatmullRom)

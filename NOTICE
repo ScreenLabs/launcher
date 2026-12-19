@@ -27,3 +27,7 @@ The mod in `mod/` ships Plus Jakarta Sans (Medium and Bold) inside its jar, as
 text in `META-INF/licenses/OFL-PlusJakartaSans.txt`, and the Rede Screen logo as
 `assets/screen/textures/gui/logo.png` and `assets/screen/icon.png`. The jar
 contains no Mojang code or assets.
+
+The launcher and mod bundle the portal screenshot used by the Rede Screen
+store (https://www.redescreen.com/, https://i.imgur.com/a2RdC5g.jpeg) as
+assets/screen/textures/gui/portal.png. The code license does not cover it.

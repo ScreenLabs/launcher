@@ -8,32 +8,25 @@ import org.junit.jupiter.api.Test;
 
 class ChromeTest {
 
-    @Test
-    void background_has_the_frame_at_the_edge_and_the_sheet_inside() {
-        MenuLayout layout = MenuLayout.compute(640, 360);
-        Surface background = Chrome.background(layout, 2);
-        assertEquals(1280, background.width);
-        assertEquals(720, background.height);
-        assertEquals(0xFFC2410C, background.get(2, 717), "moldura no canto de baixo à esquerda");
-        Rect footer = layout.footer();
-        assertEquals(Paint.BG, background.get((footer.x() + footer.w() / 2) * 2, (footer.y() + footer.h() / 2) * 2));
-        Rect play = layout.play();
-        int inHero = background.get((play.x() + play.w() / 2) * 2, (play.y() - 2) * 2);
-        assertTrue((inHero >> 16 & 0xFF) > 0xB0, "laranja do cartão: " + Integer.toHexString(inHero));
-    }
+    private static final Surface PORTAL = Surface.of(1, 1, new int[] { 0xFFFFFFFF });
 
     @Test
-    void the_compact_background_has_no_skin_card() {
-        MenuLayout layout = MenuLayout.compute(320, 240);
-        Surface background = Chrome.background(layout, 1);
-        assertEquals(320, background.width);
-        Rect hero = layout.hero();
-        assertEquals(Paint.BG, background.get(hero.right() + 2, hero.y() - 3), "só a folha fora do cartão");
+    void scenery_is_brightest_in_the_middle_and_shaded_under_controls() {
+        for (int width : new int[] { 320, 640 }) {
+            MenuLayout layout = MenuLayout.compute(width, 360);
+            Surface image = Chrome.background(layout, 2, PORTAL);
+            assertEquals(width * 2, image.width);
+            assertEquals(720, image.height);
+            int center = image.get(width, 360) & 255;
+            assertTrue(center > 220);
+            assertTrue((image.get(20, 360) & 255) < 90);
+            assertTrue((image.get(width, 700) & 255) < 90);
+        }
     }
 
     @Test
     void a_huge_window_does_not_ask_for_a_huge_image() {
-        Surface background = Chrome.background(MenuLayout.compute(3840, 2160), 4);
+        Surface background = Chrome.background(MenuLayout.compute(3840, 2160), 4, PORTAL);
         assertTrue(background.width <= Surface.MAX_SIDE && background.height <= Surface.MAX_SIDE);
         assertEquals(3840, background.width, "cai para a maior escala que cabe");
     }
@@ -43,15 +36,15 @@ class ChromeTest {
         Surface play = Chrome.button(120, 22, 2, Chrome.Look.PLAY, false);
         assertEquals(240, play.width);
         assertEquals(0, play.get(0, 0) >>> 24);
-        assertEquals(0xFFFFFFFF, play.get(120, 22));
+        assertEquals(Paint.PRIMARY, play.get(120, 22));
         assertNotEquals(play.get(120, 22), Chrome.button(120, 22, 2, Chrome.Look.PLAY, true).get(120, 22));
     }
 
     @Test
-    void quiet_buttons_and_pills_are_see_through() {
+    void quiet_buttons_and_pills_shade_the_scenery() {
         for (Chrome.Look look : new Chrome.Look[] { Chrome.Look.QUIET, Chrome.Look.PILL }) {
             int middle = Chrome.button(100, 20, 2, look, false).get(100, 20);
-            assertTrue(middle >>> 24 > 0 && middle >>> 24 < 0x40, look + " " + Integer.toHexString(middle));
+            assertTrue(middle >>> 24 > 0xC0 && middle >>> 24 < 255, look + " " + Integer.toHexString(middle));
         }
     }
 
@@ -68,14 +61,10 @@ class ChromeTest {
     void a_screen_too_big_for_one_image_is_painted_smaller_with_everything_in_place() {
         for (int[] size : new int[][] { { 7680, 4320 }, { 5120, 1440 } }) {
             MenuLayout layout = MenuLayout.compute(size[0], size[1]);
-            Surface background = Chrome.background(layout, 1);
+            Surface background = Chrome.background(layout, 1, PORTAL);
             assertTrue(background.width <= Surface.MAX_SIDE && background.height <= Surface.MAX_SIDE);
 
-            Rect hero = layout.hero();
-            int x = (int) ((hero.x() + hero.w() / 2.0) * background.width / size[0]);
-            int y = (int) ((hero.y() + hero.h() / 2.0) * background.height / size[1]);
-            int inHero = background.get(x, y);
-            assertTrue((inHero >> 16 & 0xFF) > 0xB0, size[0] + "x" + size[1] + ": o cartão laranja fica onde o texto dele vai: " + Integer.toHexString(inHero));
+            assertTrue((background.get(background.width / 2, background.height / 2) & 255) > 220);
         }
     }
 }

@@ -1,26 +1,12 @@
-package com.redescreen.mod.mixin;
+package com.redescreen.mod;
 
-import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.menu.ScreenMenu;
-import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.gui.screens.multiplayer.JoinMultiplayerScreen;
-import net.minecraft.client.multiplayer.ClientLevel;
-import org.spongepowered.asm.mixin.Mixin;
-import org.spongepowered.asm.mixin.Shadow;
-import org.spongepowered.asm.mixin.injection.At;
-import org.spongepowered.asm.mixin.injection.ModifyVariable;
 
-/** Troca o menu principal do jogo pelo do Screen, no único lugar por onde toda tela passa. */
-@Mixin(Minecraft.class)
-public abstract class MinecraftMixin {
-
-    @Shadow
-    public ClientLevel level;
-
-    @Shadow
-    private boolean clientLevelTeardownInProgress;
+public final class MenuRedirect {
+    private MenuRedirect() {}
 
     /**
      * {@code null} sem mundo carregado é o jeito do jogo de pedir o menu
@@ -33,8 +19,7 @@ public abstract class MinecraftMixin {
      * sempre que o menu aparece, então o botão Multijogador continua abrindo a
      * lista.
      */
-    @ModifyVariable(method = "setScreen", at = @At("HEAD"), argsOnly = true)
-    private Screen screen$ownMenu(Screen screen) {
+    public static Screen select(Screen screen, boolean noLevel, boolean clientLevelTeardownInProgress) {
         if (!ScreenMod.GUARD.active()) return screen;
 
         if (screen instanceof ScreenMenu) {
@@ -43,12 +28,12 @@ public abstract class MinecraftMixin {
         }
 
         boolean asksForTitle = screen == null
-                ? level == null && !clientLevelTeardownInProgress
+                ? noLevel && !clientLevelTeardownInProgress
                 : screen.getClass() == TitleScreen.class;
         boolean leftScreenServer = !asksForTitle
                 && screen != null
                 && screen.getClass() == JoinMultiplayerScreen.class
-                && level == null
+                && noLevel
                 && ScreenMod.LAST_SESSION.takeReturnToMenu();
         if (!asksForTitle && !leftScreenServer) return screen;
 

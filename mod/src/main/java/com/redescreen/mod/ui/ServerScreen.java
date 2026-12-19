@@ -1,5 +1,7 @@
 package com.redescreen.mod.ui;
 
+import com.redescreen.mod.ClientApi;
+import com.redescreen.mod.ClientApi.Frame;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.proto.UiOpen;
 import com.redescreen.mod.core.proto.UiOpen.Box;
@@ -10,10 +12,9 @@ import com.redescreen.mod.core.ui.ScreenFit;
 import com.redescreen.mod.core.ui.ScreenLife;
 import java.net.URISyntaxException;
 import java.util.function.Consumer;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.gui.screens.ConfirmScreen;
 import net.minecraft.client.gui.screens.Screen;
-import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.network.chat.ClickEvent;
@@ -27,7 +28,7 @@ import net.minecraft.util.Util;
  * aqui elas são pintadas nos pixels certos, com rolagem, destaque e tooltip do próprio jogo. O
  * que é clicado volta para o servidor como (token, índice da área).
  */
-public final class ServerScreen extends Screen {
+public final class ServerScreen extends ClientApi.GameScreen {
 
     private static final int SCROLL_STEP = 18;
 
@@ -77,7 +78,7 @@ public final class ServerScreen extends Screen {
     /** O servidor mandou fechar: sai sem avisar de volta. */
     public void closeFromServer() {
         life.closedByServer();
-        if (minecraft.screen == this) minecraft.setScreen(null);
+        if (ClientApi.current(minecraft) == this) ClientApi.open(minecraft, null);
     }
 
     /** Rola {@code pixels} para baixo (negativo sobe). */
@@ -124,7 +125,7 @@ public final class ServerScreen extends Screen {
         if (!life.over()) return;
 
         minecraft.schedule(() -> {
-            if (minecraft.screen == this) minecraft.setScreen(null);
+            if (ClientApi.current(minecraft) == this) ClientApi.open(minecraft, null);
         });
     }
 
@@ -166,16 +167,16 @@ public final class ServerScreen extends Screen {
     private void askToLeave() {
         child = new ConfirmScreen(leave -> {
             if (!leave) {
-                minecraft.setScreen(this);
+                ClientApi.open(minecraft, this);
             } else if (minecraft.level != null) {
                 minecraft.disconnectFromWorld(ClientLevel.DEFAULT_QUIT_MESSAGE);
             } else {
                 sendClosed();
-                minecraft.setScreen(null);
+                ClientApi.open(minecraft, null);
             }
         }, Component.translatable("menu.custom_screen_info.title"), Component.translatable("menu.custom_screen_info.contents"),
                 CommonComponents.disconnectButtonLabel(minecraft.isLocalServer()), CommonComponents.GUI_BACK);
-        minecraft.setScreen(child);
+        ClientApi.open(minecraft, child);
     }
 
     /**
@@ -185,7 +186,7 @@ public final class ServerScreen extends Screen {
     @Override
     public void removed() {
         minecraft.schedule(() -> {
-            Screen current = minecraft.screen;
+            Screen current = ClientApi.current(minecraft);
             if (current == this || (current != null && current == child)) return;
 
             sendClosed();
@@ -199,7 +200,7 @@ public final class ServerScreen extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics graphics, int mouseX, int mouseY, float partialTick) {
+    public void paintScreen(Frame graphics, int mouseX, int mouseY, float partialTick) {
         if (failed || fit == null) return;
 
         try {
@@ -209,12 +210,12 @@ public final class ServerScreen extends Screen {
             failed = true;
             ScreenMod.LOGGER.error("Tela do servidor falhou ao pintar e foi fechada", error);
             minecraft.schedule(() -> {
-                if (minecraft.screen == this) onClose();
+                if (ClientApi.current(minecraft) == this) onClose();
             });
         }
     }
 
-    private void paint(GuiGraphics graphics, int mouseX, int mouseY) {
+    private void paint(Frame graphics, int mouseX, int mouseY) {
         if (heading != null) {
             graphics.drawString(font, heading, (width - font.width(heading)) / 2, (ScreenFit.TITLE_SPACE - font.lineHeight) / 2 + 1, 0xFFFFFFFF, true);
         }
@@ -222,18 +223,18 @@ public final class ServerScreen extends Screen {
         int left = fit.left();
         int top = fit.top() - scroll;
 
-        graphics.enableScissor(left, fit.top(), left + open.width(), fit.top() + fit.viewHeight());
+        graphics.raw().enableScissor(left, fit.top(), left + open.width(), fit.top() + fit.viewHeight());
         try {
             painter.paint(graphics, minecraft, left, top, scroll, scroll + fit.viewHeight());
             highlight(graphics, mouseX, mouseY, left, top);
         } finally {
-            graphics.disableScissor();
+            graphics.raw().disableScissor();
         }
 
         scrollbar(graphics, left + open.width() + 2);
     }
 
-    private void highlight(GuiGraphics graphics, int mouseX, int mouseY, int left, int top) {
+    private void highlight(Frame graphics, int mouseX, int mouseY, int left, int top) {
         int index = fit.hit(open.hotspots(), mouseX, mouseY, scroll);
         if (index < 0) return;
 
@@ -241,24 +242,24 @@ public final class ServerScreen extends Screen {
         if (hotspot.group() >= 0) {
             Box box = open.boxes().get(hotspot.group());
 
-            graphics.fill(left + box.x(), top + box.y(), left + box.x() + box.w(), top + box.y() + box.h(), PackShader.HIGHLIGHT);
+            graphics.raw().fill(left + box.x(), top + box.y(), left + box.x() + box.w(), top + box.y() + box.h(), PackShader.HIGHLIGHT);
         } else {
-            graphics.fill(left + hotspot.x(), top + hotspot.y(), left + hotspot.x() + hotspot.w(), top + hotspot.y() + hotspot.h(), PackShader.HIGHLIGHT);
+            graphics.raw().fill(left + hotspot.x(), top + hotspot.y(), left + hotspot.x() + hotspot.w(), top + hotspot.y() + hotspot.h(), PackShader.HIGHLIGHT);
         }
 
         if (!hotspot.tooltip().isEmpty()) {
-            graphics.setComponentTooltipForNextFrame(font, Tooltips.lines(hotspot.tooltip(), fonts), mouseX, mouseY);
+            graphics.raw().setComponentTooltipForNextFrame(font, Tooltips.lines(hotspot.tooltip(), fonts), mouseX, mouseY);
         }
     }
 
-    private void scrollbar(GuiGraphics graphics, int x) {
+    private void scrollbar(Frame graphics, int x) {
         if (fit.maxScroll() <= 0 || fit.viewHeight() <= 0) return;
 
         int thumb = Math.max(8, fit.viewHeight() * fit.viewHeight() / open.height());
         int travel = fit.viewHeight() - thumb;
         int y = fit.top() + (int) ((long) travel * scroll / fit.maxScroll());
 
-        graphics.fill(x, y, x + 2, y + thumb, SCROLLBAR);
+        graphics.raw().fill(x, y, x + 2, y + thumb, SCROLLBAR);
     }
 
     @Override
@@ -295,6 +296,6 @@ public final class ServerScreen extends Screen {
             case COPY -> defaultHandleClickEvent(new ClickEvent.CopyToClipboard(hotspot.value()), minecraft, this);
         }
 
-        if (minecraft.screen != this) child = minecraft.screen;
+        if (ClientApi.current(minecraft) != this) child = ClientApi.current(minecraft);
     }
 }

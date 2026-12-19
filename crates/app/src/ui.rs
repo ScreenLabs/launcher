@@ -1,4 +1,4 @@
-//! The window: the menu on the orange frame, one screen on the dark sheet.
+//! The window: the navigation sidebar, one screen on the dark sheet.
 
 mod logs;
 pub mod model;
@@ -166,7 +166,6 @@ impl App {
         ui.add_space(20.0);
 
         self.nav_item(ui, Tab::Play, Icon::Play);
-        section(ui, "PACK");
         self.nav_item(ui, Tab::Mods, Icon::Blocks);
         section(ui, "LAUNCHER");
         self.nav_item(ui, Tab::Logs, Icon::Lines);
@@ -230,16 +229,17 @@ impl App {
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tab.title()));
 
         let fill = match (selected, response.hovered()) {
-            (true, _) => theme::white(0x3a),
+            (true, _) => theme::faded(theme::PRIMARY, 42),
             (false, true) => theme::white(0x1c),
             (false, false) => Color32::TRANSPARENT,
         };
         let painter = ui.painter();
         painter.rect_filled(rect, 11.0, fill);
         let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Vec2::splat(18.0));
-        icon.paint(painter, icon_rect, Color32::WHITE);
+        let ink = if selected { theme::PRIMARY } else { theme::INK };
+        icon.paint(painter, icon_rect, ink);
         let font = if selected { theme::bold_font(15.0) } else { egui::FontId::proportional(15.0) };
-        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, tab.title(), font, Color32::WHITE);
+        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, tab.title(), font, ink);
 
         if response.clicked() {
             self.tab = tab;
@@ -261,11 +261,11 @@ impl App {
                         ui.label(theme::bold("sem resposta", 13.5).color(theme::BAD));
                     },
                     ServerStatus::Online(ping) => {
-                        theme::dot(ui, theme::PRIMARY);
-                        ui.label(theme::bold("ao vivo", 13.5).color(theme::PRIMARY));
+                        theme::dot(ui, theme::GOOD);
+                        ui.label(theme::bold("online", 13.5).color(theme::GOOD));
                         divider(ui);
                         ui.label(theme::bold(ping.online.to_string(), 13.5));
-                        ui.label(theme::muted("online", 13.5));
+                        ui.label(theme::muted("jogando", 13.5));
                         divider(ui);
                         ui.label(theme::muted(format!("{} ms", ping.latency_ms), 13.5));
                     },

@@ -82,8 +82,10 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: The pack this build would publish
+        shell: bash
         run: |
-          eval "$(bash .github/scripts/versions.sh)"
+          versions="$(bash .github/scripts/versions.sh)"
+          eval "$versions"
           cargo run -p xtask -- pack \
             --base pack/screen.json \
             --jar "mod/build/libs/screen-$mod_version.jar" \

@@ -5,7 +5,11 @@
 //! the newest release, and when that is ahead of itself downloads its own
 //! platform's file and puts it where the running executable is.
 
-use std::{collections::BTreeMap, io, path::PathBuf};
+use std::{
+    collections::BTreeMap,
+    io,
+    path::{Path, PathBuf},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -155,6 +159,119 @@ pub async fn check(
     Ok(Found::Asset { version: manifest.version, name: asset.name.clone(), sha256: asset.sha256.clone() })
 }
 
+/// How an attempt to update ended, when it did not fail.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    UpToDate,
+    /// The new executable is in place; the next start runs it.
+    Installed { version: String },
+    /// There is a newer version, but it could not be put in place here. The
+    /// player can take it from `page`.
+    Manual { version: String, page: String },
+}
+
+/// `path` with `suffix` after its whole name: `launcher.exe` gives `launcher.exe.new`.
+fn sibling(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+
+/// Puts `new` where `exe` is. The executable that was there stays next to
+/// it as `<exe>.old`: a running program can be renamed but not removed. If
+/// the new one can't take the place, the old one gets its name back, so
+/// there is always a whole executable under `exe`.
+pub fn swap(exe: &Path, new: &Path) -> io::Result<()> {
+    let old = sibling(exe, ".old");
+    match std::fs::remove_file(&old) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {},
+    }
+    std::fs::rename(exe, &old)?;
+    if let Err(error) = std::fs::rename(new, exe) {
+        if let Err(undo) = std::fs::rename(&old, exe) {
+            log::error!("não consegui devolver {} ao lugar: {undo}", exe.display());
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// A downloaded file is not a program until the system is told so.
+fn make_executable(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Removes what an earlier update left next to the executable. Meant for
+/// the start of the program, when the `.old` one is no longer running.
+pub fn cleanup(exe: &Path) {
+    for suffix in [".old", ".new", ".new.part"] {
+        let _ = std::fs::remove_file(sibling(exe, suffix));
+    }
+}
+
+/// Downloads the executable at `url` to next to `exe`, and swaps it in only
+/// if its sha256 is the one expected.
+pub async fn install(client: &reqwest::Client, url: &str, sha256: &str, exe: &Path) -> Result<(), UpdateError> {
+    let new = sibling(exe, ".new");
+    let io_error = |path: &Path| {
+        let path = path.to_path_buf();
+        move |source| UpdateError::Io { path, source }
+    };
+
+    http::download(client, url, &new, None).await.map_err(|error| match error {
+        // A disk that refuses the file is not a network problem: the player
+        // can still take the update by hand.
+        DownloadError::Io { path, source } => UpdateError::Io { path, source },
+        other => UpdateError::Download(other),
+    })?;
+
+    let checked = http::sha256_file(&new).map_err(io_error(&new)).and_then(|actual| {
+        if actual.eq_ignore_ascii_case(sha256) {
+            Ok(())
+        } else {
+            Err(UpdateError::HashMismatch { expected: sha256.to_string(), actual })
+        }
+    });
+    let swapped = checked
+        .and_then(|()| make_executable(&new).map_err(io_error(&new)))
+        .and_then(|()| swap(exe, &new).map_err(io_error(exe)));
+    if swapped.is_err() {
+        let _ = std::fs::remove_file(&new);
+    }
+    swapped
+}
+
+/// The whole update: look for a newer version and put it in place.
+pub async fn run(
+    client: &reqwest::Client,
+    base: &str,
+    current: &str,
+    platform: Option<&str>,
+    exe: &Path,
+) -> Result<Outcome, UpdateError> {
+    let (version, name, sha256) = match check(client, base, current, platform).await? {
+        Found::UpToDate => return Ok(Outcome::UpToDate),
+        Found::NoBuild { version } => return Ok(Outcome::Manual { page: page_url(base, &version), version }),
+        Found::Asset { version, name, sha256 } => (version, name, sha256),
+    };
+    match install(client, &asset_url(base, &version, &name), &sha256, exe).await {
+        Ok(()) => Ok(Outcome::Installed { version }),
+        Err(UpdateError::Io { path, source }) => {
+            log::warn!("não consegui trocar o executável ({}: {source}); a versão {version} fica para baixar à mão", path.display());
+            Ok(Outcome::Manual { page: page_url(base, &version), version })
+        },
+        Err(error) => Err(error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,5 +396,197 @@ mod tests {
     fn a_development_build_does_not_update_itself_unless_asked() {
         // Tests are development builds, and nothing here sets the variable.
         assert_eq!(source(), None);
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+    use crate::http::{self, test_server::*};
+
+    const ASSET: &str = "screen-launcher-linux-x64";
+    const NEW_BUILD: &[u8] = b"new build";
+    const NEW_BUILD_SHA256: &str = "b0a2e35f3f1a9e35a8d5d8d0d5e3a3c1d0f6b2e4c9a7f1e2d3c4b5a697887766";
+
+    fn sha256_of(bytes: &[u8]) -> String {
+        use sha2::Digest;
+        hex::encode(sha2::Sha256::digest(bytes))
+    }
+
+    /// A folder with an "executable" whose content is `old`.
+    fn installed() -> (tempfile::TempDir, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let exe = temp.path().join("launcher.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        (temp, exe)
+    }
+
+    fn read(path: &Path) -> String {
+        String::from_utf8(std::fs::read(path).unwrap()).unwrap()
+    }
+
+    /// Serves a release `0.2.0` whose executable answers with `asset`.
+    async fn release(sha256: &str, asset: Vec<u8>) -> String {
+        let manifest = serde_json::json!({ "version": "0.2.0", "assets": { "linux-x64": { "name": ASSET, "sha256": sha256 } } });
+        serve_paths(vec![
+            ("/latest/download/latest.json", ok(manifest.to_string().as_bytes())),
+            ("/download/v0.2.0/screen-launcher-linux-x64", asset),
+        ])
+        .await
+    }
+
+    #[test]
+    fn swap_puts_the_new_file_in_place_and_keeps_the_old_aside() {
+        let (_temp, exe) = installed();
+        let new = sibling(&exe, ".new");
+        std::fs::write(&new, b"new").unwrap();
+
+        swap(&exe, &new).unwrap();
+
+        assert_eq!(read(&exe), "new");
+        assert_eq!(read(&sibling(&exe, ".old")), "old");
+        assert!(!new.exists());
+    }
+
+    #[test]
+    fn swap_replaces_a_stale_old_file() {
+        let (_temp, exe) = installed();
+        let new = sibling(&exe, ".new");
+        std::fs::write(&new, b"new").unwrap();
+        std::fs::write(sibling(&exe, ".old"), b"older").unwrap();
+
+        swap(&exe, &new).unwrap();
+
+        assert_eq!(read(&exe), "new");
+        assert_eq!(read(&sibling(&exe, ".old")), "old");
+    }
+
+    #[test]
+    fn a_failed_swap_puts_the_old_executable_back() {
+        let (_temp, exe) = installed();
+        let missing = sibling(&exe, ".new");
+
+        assert!(swap(&exe, &missing).is_err());
+
+        assert_eq!(read(&exe), "old");
+        assert!(!sibling(&exe, ".old").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_installed_executable_can_be_run() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_temp, exe) = installed();
+        let base = release(&sha256_of(NEW_BUILD), ok(NEW_BUILD)).await;
+
+        run(&http::client(), &base, "0.1.0", Some("linux-x64"), &exe).await.unwrap();
+
+        assert_eq!(std::fs::metadata(&exe).unwrap().permissions().mode() & 0o777, 0o755);
+    }
+
+    #[test]
+    fn cleanup_removes_what_an_update_left_behind() {
+        let (_temp, exe) = installed();
+        std::fs::write(sibling(&exe, ".old"), b"older").unwrap();
+        std::fs::write(sibling(&exe, ".new"), b"half").unwrap();
+
+        cleanup(&exe);
+        cleanup(&exe);
+
+        assert!(!sibling(&exe, ".old").exists());
+        assert!(!sibling(&exe, ".new").exists());
+        assert_eq!(read(&exe), "old");
+    }
+
+    #[test]
+    fn the_test_hash_is_the_real_one() {
+        assert_ne!(NEW_BUILD_SHA256, sha256_of(NEW_BUILD), "the constant is a wrong hash on purpose");
+    }
+
+    #[tokio::test]
+    async fn run_installs_the_newer_build() {
+        let (_temp, exe) = installed();
+        let base = release(&sha256_of(NEW_BUILD), ok(NEW_BUILD)).await;
+
+        let outcome = run(&http::client(), &base, "0.1.0", Some("linux-x64"), &exe).await.unwrap();
+
+        assert_eq!(outcome, Outcome::Installed { version: "0.2.0".into() });
+        assert_eq!(read(&exe), "new build");
+        assert_eq!(read(&sibling(&exe, ".old")), "old");
+        assert!(!sibling(&exe, ".new").exists());
+    }
+
+    #[tokio::test]
+    async fn a_wrong_hash_leaves_the_executable_alone() {
+        let (_temp, exe) = installed();
+        let base = release(NEW_BUILD_SHA256, ok(NEW_BUILD)).await;
+
+        let result = run(&http::client(), &base, "0.1.0", Some("linux-x64"), &exe).await;
+
+        assert!(matches!(result, Err(UpdateError::HashMismatch { .. })), "{result:?}");
+        assert_eq!(read(&exe), "old");
+        assert!(!sibling(&exe, ".new").exists());
+        assert!(!sibling(&exe, ".old").exists());
+    }
+
+    #[tokio::test]
+    async fn a_cut_download_leaves_the_executable_alone() {
+        let (_temp, exe) = installed();
+        let cut = b"HTTP/1.1 200 OK\r\nContent-Length: 5000\r\nConnection: close\r\n\r\nnew".to_vec();
+        let base = release(&sha256_of(NEW_BUILD), cut).await;
+
+        let result = run(&http::client(), &base, "0.1.0", Some("linux-x64"), &exe).await;
+
+        assert!(matches!(result, Err(UpdateError::Download(_))), "{result:?}");
+        assert_eq!(read(&exe), "old");
+        assert!(!sibling(&exe, ".new").exists());
+    }
+
+    #[tokio::test]
+    async fn a_missing_executable_in_the_release_is_an_error() {
+        let (_temp, exe) = installed();
+        let base = release(&sha256_of(NEW_BUILD), NOT_FOUND.to_vec()).await;
+
+        let result = run(&http::client(), &base, "0.1.0", Some("linux-x64"), &exe).await;
+
+        assert!(matches!(result, Err(UpdateError::Download(_))), "{result:?}");
+        assert_eq!(read(&exe), "old");
+    }
+
+    #[tokio::test]
+    async fn a_folder_that_cannot_be_written_asks_for_a_manual_download() {
+        let temp = tempfile::tempdir().unwrap();
+        // A file where the folder should be: nothing can be written "inside" it.
+        let blocker = temp.path().join("not-a-folder");
+        std::fs::write(&blocker, b"").unwrap();
+        let exe = blocker.join("launcher.exe");
+        let base = release(&sha256_of(NEW_BUILD), ok(NEW_BUILD)).await;
+
+        let outcome = run(&http::client(), &base, "0.1.0", Some("linux-x64"), &exe).await.unwrap();
+
+        assert_eq!(outcome, Outcome::Manual { version: "0.2.0".into(), page: page_url(&base, "0.2.0") });
+    }
+
+    #[tokio::test]
+    async fn no_build_for_the_platform_asks_for_a_manual_download() {
+        let (_temp, exe) = installed();
+        let base = release(&sha256_of(NEW_BUILD), ok(NEW_BUILD)).await;
+
+        let outcome = run(&http::client(), &base, "0.1.0", None, &exe).await.unwrap();
+
+        assert_eq!(outcome, Outcome::Manual { version: "0.2.0".into(), page: page_url(&base, "0.2.0") });
+        assert_eq!(read(&exe), "old");
+    }
+
+    #[tokio::test]
+    async fn run_is_quiet_when_there_is_nothing_newer() {
+        let (_temp, exe) = installed();
+        let base = release(&sha256_of(NEW_BUILD), ok(NEW_BUILD)).await;
+
+        let outcome = run(&http::client(), &base, "0.2.0", Some("linux-x64"), &exe).await.unwrap();
+
+        assert_eq!(outcome, Outcome::UpToDate);
+        assert_eq!(read(&exe), "old");
+        assert!(!sibling(&exe, ".old").exists());
     }
 }

@@ -2,6 +2,8 @@ name: build
 
 on:
   push:
+    # Branches only: a release tag is not a new thing to build.
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -55,3 +57,35 @@ jobs:
           name: screen-launcher-${{ matrix.name }}
           path: target/release/${{ matrix.binary }}
           if-no-files-found: error
+
+  # The mod, and the pack a release of it would publish (printed, not published).
+  mod:
+    name: mod
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Gradle itself needs a JDK 25; the mod is compiled for Java 21.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 25
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Build and test
+        working-directory: mod
+        run: ./gradlew build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: The pack this build would publish
+        run: |
+          eval "$(bash .github/scripts/versions.sh)"
+          cargo run -p xtask -- pack \
+            --base pack/screen.json \
+            --jar "mod/build/libs/screen-$mod_version.jar" \
+            --mod-version "$mod_version" \
+            --minecraft "$minecraft_version"

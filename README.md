@@ -250,7 +250,14 @@ Nenhuma dessas falhas impede de abrir ou de jogar: vão para a tela Logs. Só as
 releases `v…` são marcadas como "latest" no GitHub, o que também dá um endereço
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
-(e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`).
+(e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esse endereço e
+a atualização só passam a valer na primeira release `v…`: até lá o "latest" do
+repositório é a `mod-0.1.0`, e o launcher só registra que não achou o
+`latest.json`. Uma release criada à mão e marcada como "latest" corta a
+atualização do mesmo jeito, até a próxima `v…`.
+
+Só o commit na ponta do `main` publica. Rodar o workflow à mão em outro branch,
+ou rodar de novo uma execução antiga, faz o primeiro job, avisa e para.
 
 Esses endereços e o formato dos dois arquivos são um contrato com os launchers
 que já estão com os jogadores. Se o formato do pack mudar, o novo vai em outro
@@ -298,7 +305,8 @@ e pedir a liberação no formulário da Mojang
 No GitHub, o ID entra como o segredo `SCREEN_MSA_CLIENT_ID` do repositório. Com
 ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de release
 como artefatos e o [`release.yml`](.github/workflows/release.yml) publica o
-launcher. Sem ele, os dois só rodam os testes.
+launcher. Sem ele, o `build.yml` só roda os testes, e o `release.yml` publica o
+mod e o pack e avisa que o launcher ficou de fora.
 
 ## O que ainda falta
 

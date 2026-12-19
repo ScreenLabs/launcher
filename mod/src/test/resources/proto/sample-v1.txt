@@ -1,0 +1,63 @@
+open token=7 escape=true size=200x84
+title #FFFF9F1A "Loja"
+font 0 t:img0
+font 1 t:item
+font 2 t:txt0
+glyphs 0,0 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E80C
+glyphs 2,0 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E815
+glyphs 130,0 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E814
+glyphs 194,0 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E810
+glyphs 198,0 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E80D
+glyphs 0,2 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E864
+glyphs 2,2 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E86D
+glyphs 130,2 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E86C
+glyphs 194,2 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E868
+glyphs 198,2 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E865
+glyphs 0,66 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E843
+glyphs 2,66 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E84C
+glyphs 130,66 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E84B
+glyphs 194,66 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E847
+glyphs 198,66 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E844
+glyphs 0,74 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E838
+glyphs 2,74 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E841
+glyphs 130,74 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E840
+glyphs 194,74 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E83C
+glyphs 198,74 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E839
+glyphs 0,78 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E82D
+glyphs 2,78 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E836
+glyphs 130,78 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E835
+glyphs 194,78 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E831
+glyphs 198,78 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E82E
+glyphs 0,80 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E817
+glyphs 2,80 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E820
+glyphs 130,80 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E81F
+glyphs 194,80 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E81B
+glyphs 198,80 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+E818
+glyphs 6,6 font=2 color=FFFF9F1A bold=1 shadow=1 text=U+004C U+006F U+006A U+0061
+glyphs 34,6 font=2 color=FFFF9F1A bold=0 shadow=1 text=U+0020
+glyphs 40,6 font=2 color=FFCED4DA bold=0 shadow=1 text=U+0064 U+0061 U+0020 U+0053 U+0063 U+0072 U+0065 U+0065 U+006E
+head 6,18 size=16 name=Steve id=00000000-0000-1234-0000-000000005678 skin=0a3c0dbb signed=1
+sprite 66,18 atlas=minecraft:items sprite=minecraft:item/apple
+item 26,18 id=stone model=- glint=0 tint=- fallback=1:U+0053:FFFFFFFF
+item 46,18 id=nada model=screen:espada glint=1 tint=- fallback=-
+glyphs 6,37 font=0 color=FFFFFFFF bold=0 shadow=0 text=U+0042
+glyphs 50,37 font=0 color=FFFF5555 bold=0 shadow=0 text=U+0042
+glyphs 19,41 font=2 color=FF141414 bold=0 shadow=0 text=U+0053 U+0069 U+006D
+glyphs 61,41 font=2 color=FFFFFFFF bold=0 shadow=1 text=U+004E U+00E3 U+006F
+rect 6,56 16x10 color=FFFFFFFF
+rect 10,58 2x2 color=FFFFA500
+rect 14,58 2x2 color=FFFFA500
+rect 10,60 4x2 color=FFFFA500
+glyphs 6,69 font=2 color=FFFFFFFF bold=0 shadow=1 text=U+0056 U+006F U+006C U+0074 U+0061 U+0072 U+0020 U+0061 U+006F U+0020 U+0073 U+0070 U+0061 U+0077 U+006E
+box 0 6,37 40x16
+hotspot 0 6,37 40x16 kind=callback value="" group=0 tooltip=6
+  line #FFFF9F1A "Kit Lendário"
+  line #FF868E96 "Libera o kit por 7 dias."
+  line -
+  line #FF868E96 "Preço: " | #FFFFD54F "500 moedas"
+  line -
+  line #FFFF9F1A "ᴄʟɪǫᴜᴇ ᴘᴀʀᴀ ᴄᴏᴍᴘʀᴀʀ."
+hotspot 1 50,37 40x16 kind=callback value="" group=- tooltip=1
+  line T "gui.cancel"
+hotspot 2 6,69 188x9 kind=run_command value="/spawn" group=- tooltip=1
+  line T#FF5555FF "attribute.modifier.plus.0"("7"; T "attribute.name.attack_damage")

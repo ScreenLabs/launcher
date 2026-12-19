@@ -22,6 +22,7 @@ concurrency:
 
 env:
   GH_REPO: ${{ github.repository }}
+  LAUNCHER_DRAFT: launcher-build-${{ github.run_id }}
 
 jobs:
   plan:
@@ -156,10 +157,31 @@ jobs:
             gh release upload pack dist/screen.json --clobber
           fi
 
-  launcher-build:
-    name: launcher ${{ needs.plan.outputs.launcher_version }} (${{ matrix.name }})
+  launcher-draft:
+    name: Stage launcher release
     needs: [plan, pack]
     if: ${{ !cancelled() && needs.pack.result == 'success' && needs.plan.outputs.release_launcher == 'true' && needs.plan.outputs.has_msa == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create or resume this run's draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.plan.outputs.launcher_version }}
+        run: |
+          if gh release view "$LAUNCHER_DRAFT" --json isDraft --jq .isDraft > draft-state; then
+            test "$(cat draft-state)" = true
+          else
+            gh release create "$LAUNCHER_DRAFT" --draft --target "$GITHUB_SHA" \
+              --title "Screen Launcher $VERSION" --generate-notes
+          fi
+
+  launcher-build:
+    name: launcher ${{ needs.plan.outputs.launcher_version }} (${{ matrix.name }})
+    needs: [plan, launcher-draft]
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -209,11 +231,11 @@ jobs:
           mkdir -p dist
           cp "target/release/${{ matrix.binary }}" "dist/${{ matrix.asset }}"
 
-      - uses: actions/upload-artifact@v4
-        with:
-          name: launcher-${{ matrix.name }}
-          path: dist/${{ matrix.asset }}
-          if-no-files-found: error
+      - name: Upload to the unpublished draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$LAUNCHER_DRAFT" "dist/${{ matrix.asset }}" --clobber
 
   # All three executables or none: launchers of every system update from the
   # same latest.json.
@@ -235,11 +257,10 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: launcher-*
-          merge-multiple: true
-          path: dist
+      - name: Retrieve all three binaries for hashing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release download "$LAUNCHER_DRAFT" --pattern 'screen-launcher-*' --dir dist
 
       - name: Write latest.json
         shell: bash
@@ -255,11 +276,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "v$VERSION" dist/* \
-            --title "Screen Launcher $VERSION" \
-            --target "$GITHUB_SHA" \
-            --latest \
-            --generate-notes
+          gh release upload "$LAUNCHER_DRAFT" dist/latest.json --clobber
+          gh release edit "$LAUNCHER_DRAFT" --tag "v$VERSION" --target "$GITHUB_SHA" --draft=false --latest
 
   launcher-skipped:
     name: launcher ${{ needs.plan.outputs.launcher_version }} (sem o ID da Microsoft)

@@ -188,9 +188,9 @@ Use o **JDK 25** para rodar o Gradle. Cada comando compila e testa uma versão.
 
 | Minecraft | Java do jogo | Comando dentro de `mod/` | Saída |
 |---|---|---|---|
-| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.3.0.jar` |
-| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.3.0.jar` |
-| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.3.0.jar` |
+| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.3.1.jar` |
+| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.3.1.jar` |
+| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.3.1.jar` |
 
 No PowerShell, use `.\gradlew.bat` e mantenha as aspas em volta de `-Pmodern=...`.
 Troque `build` por `runClient` para abrir um cliente de desenvolvimento com o mod

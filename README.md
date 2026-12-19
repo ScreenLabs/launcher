@@ -130,6 +130,44 @@ O endereço e o nome do servidor ficam em
 [`mod/src/main/resources/screen.json`](mod/src/main/resources/screen.json),
 dentro do jar. Nada da Mojang vai no jar: só o código do mod, as fontes e o logo.
 
+### Telas do servidor
+
+Desde a 0.2.0 o mod também desenha as telas que o servidor abre (loja, kits,
+confirmações), no lugar da dialog do jogo. O plugin `resourcepack` da rede já
+calcula onde fica cada peça da tela; para quem entra com o mod ele manda essa
+lista pronta e o mod pinta com as fontes do pack de texturas do servidor:
+
+- Ao entrar, o mod se apresenta no canal `screen:hello` (protocolo 1 e a versão
+  do mod), e só para servidor que anuncia esse canal. Nos outros nada é
+  enviado e tudo segue como no jogo sem mod. (O jogo avisa a todo servidor
+  quais canais o cliente escuta, e `screen:ui` está na lista; uma tela mandada
+  por qualquer servidor passa pelas mesmas checagens.)
+- A tela chega pelo canal `screen:ui`: peças (texto do pack, retângulos,
+  cabeça de jogador, item, sprite), áreas clicáveis com tooltip e o título. O
+  mod centraliza, rola com a roda do mouse quando a tela é mais alta que a
+  janela, destaca a área sob o mouse e mostra o tooltip.
+- Clique em botão do servidor volta pelo mesmo canal (token da tela + número
+  da área); comando, link e copiar são feitos pelo próprio jogo, com as mesmas
+  confirmações de um clique no chat. Sugestão de comando não faz nada fora do
+  chat (na dialog também não).
+- Esc fecha e avisa o servidor. Quando o servidor marca a tela como "não fecha
+  com Esc", o Esc abre o mesmo aviso das dialogs do jogo, com Sair do servidor
+  e Voltar: o jogador nunca fica preso numa tela.
+- Se outra tela entra por cima (uma dialog de outro plugin) e depois devolve a
+  do mod, ela sai sozinha: o servidor já foi avisado de que fechou, e os botões
+  não responderiam mais.
+- Mensagem fora do formato (cortada, com sobra, acima dos limites, índice que
+  não existe) é recusada inteira e fica no log com "Mensagem de tela
+  recusada"; o jogo segue. Erro ao pintar fecha a tela e também vai para o log.
+- Tela com campos de texto, com item do jogo no corpo ou com botões no rodapé
+  continua na dialog: o servidor decide isso a cada envio.
+
+O formato é o mesmo dos dois lados e tem uma amostra compartilhada
+(`mod/src/test/resources/proto/sample-v1.bin` e `.txt`, copiada do repositório
+do plugin): o servidor testa que escreve esses bytes e o mod testa que os lê
+no mesmo texto. No servidor, o envio fica atrás da chave `ui.mod` do plugin,
+desligada por padrão.
+
 ### Compilar
 
 Precisa de um JDK **25** para rodar o Gradle (o plugin do Fabric exige); o mod
@@ -137,12 +175,13 @@ em si é compilado para Java 21, que é o que o Minecraft 1.21.11 usa.
 
 ```sh
 cd mod
-./gradlew build      # roda os testes e gera build/libs/screen-0.1.0.jar
+./gradlew build      # roda os testes e gera build/libs/screen-0.2.0.jar
 ```
 
-As contas (posições, textos do status, pintura do fundo e dos botões) ficam em
+As contas (posições, textos do status, pintura do fundo e dos botões, a leitura
+das mensagens do servidor e o encaixe da tela na janela) ficam em
 `com.redescreen.mod.core`, sem nenhuma classe do jogo, e têm testes. O que
-encosta no Minecraft fica em `menu`, `mixin` e `dev`.
+encosta no Minecraft fica em `menu`, `ui`, `net`, `mixin` e `dev`.
 
 ### Testar no jogo
 
@@ -154,8 +193,9 @@ deixa como está e avisa na tela Mods. O mod precisa do Fabric API, que o pack
 já instala nessa versão.
 
 Para olhar o menu sem clicar em nada, o mod lê estas variáveis de ambiente. As
-quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; as duas últimas valem
-sozinhas, em qualquer jogo aberto com elas:
+quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; `SCREEN_MOD_SERVER` e
+`SCREEN_MOD_BREAK` valem sozinhas, em qualquer jogo aberto com elas; as quatro
+últimas abrem uma tela do servidor sem servidor nenhum:
 
 | Variável | O que faz |
 |---|---|
@@ -165,6 +205,10 @@ sozinhas, em qualquer jogo aberto com elas:
 | `SCREEN_MOD_RETURNING=1` | antes do primeiro clique, finge que o jogador acabou de sair do servidor do Screen |
 | `SCREEN_MOD_SERVER=<endereço>` | troca o servidor do `screen.json`, para testar sem tocar no de verdade |
 | `SCREEN_MOD_BREAK=1` | o menu falha de propósito, para ver a volta ao menu do jogo |
+| `SCREEN_MOD_PREVIEW=<arquivo.bin>` | depois do menu, abre a mensagem "abrir" gravada nesse arquivo como se o servidor a tivesse mandado; cliques e fechamento vão para o log ("prévia: clique", "prévia: fechou"). Sem `SCREEN_MOD_SHOT` a tela fica aberta para você mexer |
+| `SCREEN_MOD_SCROLL=<pixels>` | rola a prévia antes da captura |
+| `SCREEN_MOD_HOVER=<x>,<y>` | pinta a prévia como se o mouse estivesse nesse ponto (em pixels de GUI), para ver destaque e tooltip na captura |
+| `SCREEN_MOD_ACT=<passos>` | passos dados na prévia antes dos cliques, separados por vírgula: `esc` aperta Esc, `cover` põe outra tela por cima, `back` devolve a prévia (como uma dialog faz ao fechar), `replace` redesenha com o token seguinte |
 
 No build de desenvolvimento do launcher, `SCREEN_FAKE_NAME=<nick>` troca o nome
 da sessão de `--fake-session`. Exemplo, com o servidor apontado para um
@@ -174,6 +218,12 @@ endereço morto:
 SCREEN_MOD_SHOT=/tmp/menu.png SCREEN_MOD_WINDOW=1280x720@2 SCREEN_MOD_SERVER=127.0.0.1:1 \
   cargo run -- launch 1.21.11 --fake-session --no-connect
 ```
+
+Os arquivos `.bin` de prévia saem do repositório do plugin
+(`./gradlew :resourcepack-preview:modSample -Pout=<pasta>`), junto com o pack de
+texturas montado (`screen-preview.zip`, que vai na pasta `resourcepacks` da
+instância e precisa estar ligado para as peças aparecerem) e a imagem da mesma
+tela na dialog, para comparar.
 
 ### Como ele entra no pack
 
@@ -205,8 +255,23 @@ com a saída fingida); mouse e teclado de uma pessoa (os cliques dos testes são
 simulados, e o Enter em Jogar não foi testado); conta sem multiplayer ou banida. Em
 escala de GUI 1 as letras pequenas ficam difíceis de ler.
 
-A segunda etapa (as telas do servidor desenhadas pelo mod, por um canal de
-plugin) está desenhada, mas não foi começada.
+Das telas do servidor, provado no jogo com o pack de verdade e sem servidor
+(`SCREEN_MOD_PREVIEW`, janela 1280x720, escala 2): três telas de exemplo
+comparadas a olho com a imagem que a ferramenta de prévia do plugin gera para
+a dialog (painéis, botões, cabeça com skin, itens, QR code); rolagem e clique
+na área certa depois de rolar; clique fora da parte visível ignorado; destaque
+e tooltip no hover; tooltip traduzido com argumentos; redesenho no lugar
+(mantém a rolagem e o clique seguinte usa o token novo); Esc numa tela que não
+fecha abre o aviso de sair ou voltar, e Voltar devolve a tela; a tela coberta
+por outra avisa o fechamento uma vez e sai sozinha ao voltar. Em escala 1 só
+a primeira tela foi vista. A comparação com a dialog dentro do jogo, lado a
+lado, não foi feita.
+
+Não provado: a conversa ao vivo com um servidor (olá, abrir, clique, fechou,
+fechar). O leitor do mod e o escritor do plugin são testados contra a mesma
+amostra, e o plugin compila com o envio ligado, mas nenhum servidor rodou com
+a chave `ui.mod` ainda. Também não: clique em comando com um jogador de
+verdade no mundo, e a HUD e as notificações pelo mod, que são a próxima parte.
 
 ## Releases e atualização
 

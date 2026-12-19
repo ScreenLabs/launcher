@@ -13,3 +13,4 @@ pub mod ping;
 pub mod launch;
 pub mod account;
 pub mod backend;
+pub mod update;

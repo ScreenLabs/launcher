@@ -1,0 +1,212 @@
+//! What the release workflow runs. Uses the launcher's own types, so what is
+//! published is what the launcher reads.
+
+use std::{collections::BTreeMap, path::Path, process::ExitCode};
+
+use launcher::{
+    http,
+    pack::Pack,
+    update::{self, Asset, Manifest},
+};
+
+const HELP: &str = "\
+Uso: cargo run -p xtask -- <comando>
+
+  pack --base <pack.json> --jar <arquivo> --mod-version <v> --minecraft <versão>
+      imprime o pack com a entrada do mod Screen apontando para esse jar
+  manifest --version <v> --dir <pasta>
+      grava <pasta>/latest.json com os executáveis do launcher que estão nela
+";
+
+/// The platforms a launcher release can carry.
+const PLATFORMS: [&str; 3] = ["windows-x64", "linux-x64", "macos-arm64"];
+
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match run(&arguments) {
+        Ok(output) => {
+            print!("{output}");
+            ExitCode::SUCCESS
+        },
+        Err(message) => {
+            eprintln!("erro: {message}");
+            ExitCode::FAILURE
+        },
+    }
+}
+
+/// Runs one command and returns what goes to the standard output.
+fn run(arguments: &[String]) -> Result<String, String> {
+    let (command, rest) = arguments.split_first().ok_or(HELP)?;
+    let options = options(rest)?;
+    let option = |name: &str| options.get(name).map(String::as_str).ok_or_else(|| format!("falta --{name}\n\n{HELP}"));
+
+    match command.as_str() {
+        "pack" => pack(Path::new(option("base")?), Path::new(option("jar")?), option("mod-version")?, option("minecraft")?),
+        "manifest" => manifest(option("version")?, Path::new(option("dir")?)).map(|()| String::new()),
+        other => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
+    }
+}
+
+/// `--name value` pairs.
+fn options(arguments: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut options = BTreeMap::new();
+    for pair in arguments.chunks(2) {
+        match pair {
+            [name, value] if name.starts_with("--") => options.insert(name[2..].to_string(), value.clone()),
+            _ => return Err(format!("esperava pares --nome valor, achei: {}", pair.join(" "))),
+        };
+    }
+    Ok(options)
+}
+
+fn pack(base: &Path, jar: &Path, mod_version: &str, minecraft: &str) -> Result<String, String> {
+    let base_text = std::fs::read_to_string(base).map_err(|error| format!("{}: {error}", base.display()))?;
+    let base_pack = Pack::parse(&base_text).map_err(|error| format!("{}: {error}", base.display()))?;
+    let sha1 = http::sha1_file(jar).map_err(|error| format!("{}: {error}", jar.display()))?;
+    let pack = base_pack.with_screen_mod(mod_version, &sha1, minecraft).map_err(|error| error.to_string())?;
+    Ok(pack.to_json())
+}
+
+fn manifest(version: &str, dir: &Path) -> Result<(), String> {
+    if !update::is_version(version) {
+        return Err(format!("'{version}' não é uma versão que o launcher saiba comparar (três números)"));
+    }
+
+    let mut assets = BTreeMap::new();
+    for platform in PLATFORMS {
+        let name = update::asset_name(platform);
+        let path = dir.join(&name);
+        if !path.is_file() {
+            continue;
+        }
+        let sha256 = http::sha256_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        assets.insert(platform.to_string(), Asset { name, sha256 });
+    }
+    if assets.is_empty() {
+        return Err(format!("nenhum executável do launcher em {}", dir.display()));
+    }
+
+    let manifest = Manifest { version: version.to_string(), assets };
+    let mut json = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
+    json.push('\n');
+    let path = dir.join("latest.json");
+    std::fs::write(&path, json).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use launcher::pack::Pack;
+
+    use super::*;
+
+    fn arguments(words: &[&str]) -> Vec<String> {
+        words.iter().map(|word| word.to_string()).collect()
+    }
+
+    fn text(path: &std::path::Path) -> &str {
+        path.to_str().unwrap()
+    }
+
+    /// A folder with a copy of the repository's pack and a jar that says "hello".
+    fn pack_inputs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let base = temp.path().join("screen.json");
+        let jar = temp.path().join("screen-0.2.0.jar");
+        std::fs::write(&base, include_str!("../../../pack/screen.json")).unwrap();
+        std::fs::write(&jar, b"hello").unwrap();
+        (temp, base, jar)
+    }
+
+    #[test]
+    fn pack_prints_the_pack_with_the_jar_that_was_built() {
+        let (_temp, base, jar) = pack_inputs();
+
+        let printed = run(&arguments(&[
+            "pack", "--base", text(&base), "--jar", text(&jar), "--mod-version", "0.2.0", "--minecraft", "1.21.11",
+        ]))
+        .unwrap();
+
+        let expected = Pack::embedded()
+            .with_screen_mod("0.2.0", "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", "1.21.11")
+            .unwrap();
+        assert_eq!(Pack::parse(&printed).unwrap(), expected);
+        assert_eq!(printed, expected.to_json());
+    }
+
+    #[test]
+    fn pack_refuses_a_base_that_is_not_a_pack() {
+        let (_temp, base, jar) = pack_inputs();
+        std::fs::write(&base, "{}").unwrap();
+
+        let result = run(&arguments(&[
+            "pack", "--base", text(&base), "--jar", text(&jar), "--mod-version", "0.2.0", "--minecraft", "1.21.11",
+        ]));
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn pack_refuses_a_jar_that_is_not_there() {
+        let (temp, base, _jar) = pack_inputs();
+        let missing = temp.path().join("nope.jar");
+
+        let result = run(&arguments(&[
+            "pack", "--base", text(&base), "--jar", text(&missing), "--mod-version", "0.2.0", "--minecraft", "1.21.11",
+        ]));
+
+        assert!(result.unwrap_err().contains("nope.jar"));
+    }
+
+    #[test]
+    fn manifest_lists_the_builds_that_are_there() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("screen-launcher-windows-x64.exe"), b"hello").unwrap();
+        std::fs::write(temp.path().join("screen-launcher-linux-x64"), b"world").unwrap();
+        std::fs::write(temp.path().join("notes.txt"), b"not a build").unwrap();
+
+        run(&arguments(&["manifest", "--version", "0.2.0", "--dir", text(temp.path())])).unwrap();
+
+        let written = std::fs::read_to_string(temp.path().join("latest.json")).unwrap();
+        let manifest: launcher::update::Manifest = serde_json::from_str(&written).unwrap();
+        assert_eq!(manifest.version, "0.2.0");
+        assert_eq!(manifest.assets.keys().collect::<Vec<_>>(), ["linux-x64", "windows-x64"]);
+        let windows = &manifest.assets["windows-x64"];
+        assert_eq!(windows.name, "screen-launcher-windows-x64.exe");
+        assert_eq!(windows.sha256, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
+        assert_eq!(
+            manifest.assets["linux-x64"].sha256,
+            "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7"
+        );
+    }
+
+    #[test]
+    fn manifest_with_no_builds_is_an_error() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("notes.txt"), b"not a build").unwrap();
+
+        let result = run(&arguments(&["manifest", "--version", "0.2.0", "--dir", text(temp.path())]));
+
+        assert!(result.is_err());
+        assert!(!temp.path().join("latest.json").exists());
+    }
+
+    #[test]
+    fn manifest_refuses_a_version_launchers_cannot_compare() {
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::write(temp.path().join("screen-launcher-linux-x64"), b"world").unwrap();
+
+        for version in ["v0.2.0", "0.2", "0.2.0-beta"] {
+            let result = run(&arguments(&["manifest", "--version", version, "--dir", text(temp.path())]));
+            assert!(result.is_err(), "{version}");
+        }
+        assert!(!temp.path().join("latest.json").exists());
+    }
+
+    #[test]
+    fn a_missing_option_or_an_unknown_command_is_an_error() {
+        assert!(run(&arguments(&["pack", "--base", "x"])).unwrap_err().contains("--jar"));
+        assert!(run(&arguments(&["publish"])).is_err());
+        assert!(run(&arguments(&[])).is_err());
+    }
+}

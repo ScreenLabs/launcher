@@ -16,6 +16,9 @@ pub const SUPPORTED_FORMAT: u32 = 1;
 /// hands read it, so the address and its format 1 are a contract.
 pub const PACK_URL: &str = "https://github.com/ScreenLabs/launcher/releases/download/pack/screen.json";
 
+/// The name, in the pack, of the entry that is Screen's own mod.
+pub const SCREEN_MOD_NAME: &str = "Screen";
+
 /// Reads the pack from another address. Development builds only.
 pub const PACK_URL_ENV: &str = "SCREEN_PACK_URL";
 
@@ -217,6 +220,36 @@ impl Pack {
             }
         }
         Ok(pack)
+    }
+
+    /// The pack as the file that gets published: the same text for the same pack.
+    pub fn to_json(&self) -> String {
+        let mut json = serde_json::to_string_pretty(self).expect("um pack sempre vira JSON");
+        json.push('\n');
+        json
+    }
+
+    /// This pack shipping build `version` of Screen's own mod, the jar with
+    /// that `sha1` in the release `mod-<version>`, for one Minecraft version.
+    /// What every release of the mod does to the published pack.
+    pub fn with_screen_mod(mut self, version: &str, sha1: &str, minecraft: &str) -> Result<Pack, PackError> {
+        let is_screen = |source: &PackModSource| matches!(source, PackModSource::Url { name: Some(name), .. } if name == SCREEN_MOD_NAME);
+        let Some(entry) = self.mods.iter_mut().find(|entry| is_screen(&entry.source)) else {
+            return Err(PackError::BadMod { which: SCREEN_MOD_NAME.into(), why: "o pack base não tem a entrada do mod Screen" });
+        };
+
+        let filename = format!("screen-{version}.jar");
+        entry.source = PackModSource::Url {
+            url: format!("https://github.com/ScreenLabs/launcher/releases/download/mod-{version}/{filename}"),
+            sha1: sha1.to_string(),
+            filename,
+            name: Some(SCREEN_MOD_NAME.into()),
+            version: Some(version.to_string()),
+        };
+        entry.minecraft = vec![minecraft.to_string()];
+
+        // Through the same door as any pack a launcher reads.
+        Pack::parse(&self.to_json())
     }
 
     /// The version to play: the one asked for when the pack lists it,
@@ -452,5 +485,76 @@ mod published_tests {
 
         assert!(Published::configured(&dirs).is_none());
         assert_eq!(local(&dirs), Pack::embedded());
+    }
+}
+
+#[cfg(test)]
+mod screen_mod_tests {
+    use super::*;
+
+    const SHA1: &str = "0123456789abcdef0123456789abcdef01234567";
+
+    #[test]
+    fn the_screen_mod_entry_is_rewritten_for_a_new_build() {
+        let before = Pack::embedded();
+
+        let after = before.clone().with_screen_mod("0.2.0", SHA1, "1.21.11").unwrap();
+
+        let screen = after.mods.iter().find(|m| m.label() == "Screen").unwrap();
+        assert_eq!(
+            screen.source,
+            PackModSource::Url {
+                url: "https://github.com/ScreenLabs/launcher/releases/download/mod-0.2.0/screen-0.2.0.jar".into(),
+                sha1: SHA1.into(),
+                filename: "screen-0.2.0.jar".into(),
+                name: Some("Screen".into()),
+                version: Some("0.2.0".into()),
+            }
+        );
+        assert_eq!(screen.minecraft, ["1.21.11"]);
+
+        let others = |pack: &Pack| pack.mods.iter().filter(|m| m.label() != "Screen").cloned().collect::<Vec<_>>();
+        assert_eq!(others(&after), others(&before));
+        assert_eq!((&after.server, &after.versions, &after.default_version), (&before.server, &before.versions, &before.default_version));
+
+        // What gets published is what a launcher reads back.
+        assert_eq!(Pack::parse(&after.to_json()).unwrap(), after);
+    }
+
+    #[test]
+    fn the_same_inputs_give_the_same_bytes() {
+        let once = Pack::embedded().with_screen_mod("0.2.0", SHA1, "1.21.11").unwrap().to_json();
+        let again = Pack::embedded().with_screen_mod("0.2.0", SHA1, "1.21.11").unwrap().to_json();
+        assert_eq!(once, again);
+        assert!(once.ends_with("}\n"));
+    }
+
+    #[test]
+    fn rewriting_with_what_is_already_there_changes_nothing() {
+        let pack = Pack::embedded();
+        let same = pack.clone().with_screen_mod("0.1.0", "4cb82c608eccaead9152efefe06d6726574c5644", "1.21.11").unwrap();
+        assert_eq!(same, pack);
+    }
+
+    #[test]
+    fn a_base_without_the_screen_mod_is_refused() {
+        let mut pack = Pack::embedded();
+        pack.mods.retain(|m| m.label() != "Screen");
+
+        let result = pack.with_screen_mod("0.2.0", SHA1, "1.21.11");
+
+        assert!(matches!(result, Err(PackError::BadMod { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn a_minecraft_version_the_pack_does_not_list_is_refused() {
+        let result = Pack::embedded().with_screen_mod("0.2.0", SHA1, "1.8.9");
+        assert!(matches!(result, Err(PackError::BadMod { .. })), "{result:?}");
+    }
+
+    #[test]
+    fn a_bad_sha1_or_version_is_refused() {
+        assert!(Pack::embedded().with_screen_mod("0.2.0", "abc", "1.21.11").is_err());
+        assert!(Pack::embedded().with_screen_mod("../0.2.0", SHA1, "1.21.11").is_err());
     }
 }

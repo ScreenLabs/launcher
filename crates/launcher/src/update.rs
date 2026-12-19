@@ -115,6 +115,11 @@ fn parse_version(text: &str) -> Option<[u64; 3]> {
     parts.next().is_none().then_some(numbers)
 }
 
+/// Whether a version is one launchers can compare.
+pub fn is_version(text: &str) -> bool {
+    parse_version(text).is_some()
+}
+
 /// A version that can't be read is never newer, and nothing is newer than
 /// one: the launcher stays where it is instead of guessing.
 pub fn is_newer(candidate: &str, current: &str) -> bool {
@@ -141,7 +146,7 @@ pub async fn check(
     let text = http::get_text(client, &url).await?;
     let manifest: Manifest = serde_json::from_str(&text).map_err(|source| DownloadError::Json { url, source })?;
 
-    if parse_version(&manifest.version).is_none() {
+    if !is_version(&manifest.version) {
         return Err(UpdateError::BadManifest("a versão não são três números"));
     }
     if !is_newer(&manifest.version, current) {

@@ -198,9 +198,15 @@ pub struct Backend {
 }
 
 impl Backend {
-    /// Starts the backend thread. `wake` is called after every event so the
-    /// interface knows there is something new to draw.
-    pub fn start(dirs: Dirs, pack: Pack, wake: impl Fn() + Send + Sync + 'static) -> Backend {
+    /// Starts the backend thread with `pack` in effect. `published` is where
+    /// a newer pack may show up, if this build reads one. `wake` is called
+    /// after every event so the interface knows there is something new to draw.
+    pub fn start(
+        dirs: Dirs,
+        pack: Pack,
+        published: Option<Published>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Backend {
         let (commands, mut command_receiver) = tokio::sync::mpsc::unbounded_channel();
         let (event_sender, events) = std::sync::mpsc::channel();
 
@@ -218,6 +224,7 @@ impl Backend {
                         client: http::client(),
                         dirs,
                         pack: Mutex::new(pack),
+                        published,
                         config: Mutex::new(config.clone()),
                         state: Mutex::new(RunState::Idle),
                         kill: Notify::new(),
@@ -252,6 +259,7 @@ struct Shared {
     client: reqwest::Client,
     dirs: Dirs,
     pack: Mutex<Pack>,
+    published: Option<Published>,
     config: Mutex<Config>,
     state: Mutex<RunState>,
     kill: Notify,
@@ -298,7 +306,7 @@ impl Shared {
     /// Reads the published pack and, when it is not the one in effect, puts
     /// it in effect and tells the interface. Without it nothing changes.
     async fn refresh_pack(&self) {
-        let Some(published) = Published::configured(&self.dirs) else {
+        let Some(published) = &self.published else {
             return;
         };
         match published.fetch(&self.client).await {
@@ -567,7 +575,7 @@ mod tests {
     fn backend_reports_initial_state_and_answers_load_mods() {
         let (_temp, dirs) = dirs();
         let (woke, waker) = std::sync::mpsc::channel();
-        let backend = Backend::start(dirs, Pack::embedded(), move || {
+        let backend = Backend::start(dirs, Pack::embedded(), None, move || {
             let _ = woke.send(());
         });
         let next = || {
@@ -588,8 +596,12 @@ mod tests {
 
     /// Starts a backend and returns it with a way to wait for its next event.
     fn started(dirs: Dirs) -> (Backend, impl Fn(&Backend) -> Event) {
+        started_with(dirs, None)
+    }
+
+    fn started_with(dirs: Dirs, published: Option<Published>) -> (Backend, impl Fn(&Backend) -> Event) {
         let (woke, waker) = std::sync::mpsc::channel();
-        let backend = Backend::start(dirs, Pack::embedded(), move || {
+        let backend = Backend::start(dirs, Pack::embedded(), published, move || {
             let _ = woke.send(());
         });
         let next = move |backend: &Backend| {
@@ -612,6 +624,70 @@ mod tests {
         backend.send(Command::LoadMods);
 
         assert!(matches!(next(&backend), Event::Mods(None)));
+    }
+
+    /// The embedded pack with one more version, to tell the two apart.
+    fn newer_pack_json() -> String {
+        let mut value: serde_json::Value = serde_json::from_str(&Pack::embedded().to_json()).unwrap();
+        value["versions"].as_array_mut().unwrap().push("26.5".into());
+        value.to_string()
+    }
+
+    /// A server answering every request with `response`, and the published
+    /// pack that points at it. The runtime has to outlive the test.
+    fn published_at(
+        dirs: &Dirs,
+        response: Vec<u8>,
+    ) -> (tokio::runtime::Runtime, Published, Arc<std::sync::atomic::AtomicUsize>) {
+        let server = tokio::runtime::Builder::new_multi_thread().worker_threads(1).enable_all().build().unwrap();
+        let (url, hits) = server.block_on(http::test_server::serve(response));
+        (server, Published { url, cache: dirs.pack_file() }, hits)
+    }
+
+    /// Waits for the server to have answered `count` requests and for the
+    /// backend to have had time to act on the last answer.
+    fn answered(hits: &std::sync::atomic::AtomicUsize, count: usize) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while hits.load(std::sync::atomic::Ordering::SeqCst) < count {
+            assert!(std::time::Instant::now() < deadline, "o backend não buscou o pack");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+
+    #[test]
+    fn a_newer_published_pack_takes_effect_once() {
+        let (_temp, dirs) = dirs();
+        let (_server, published, hits) = published_at(&dirs, http::test_server::ok(newer_pack_json().as_bytes()));
+        let (backend, next) = started_with(dirs.clone(), Some(published.clone()));
+
+        backend.send(Command::RefreshPack);
+        let Event::Pack(pack) = next(&backend) else { panic!("esperava o pack novo") };
+        assert!(pack.versions.iter().any(|version| version == "26.5"));
+        assert_eq!(published.cached(), Some(pack), "kept for a start without network");
+
+        // The same pack again is not news.
+        backend.send(Command::RefreshPack);
+        answered(&hits, 2);
+        assert!(backend.poll().is_none());
+    }
+
+    #[test]
+    fn a_published_pack_that_cannot_be_had_changes_nothing() {
+        for response in [http::test_server::NOT_FOUND.to_vec(), http::test_server::ok(b"<html>oops</html>")] {
+            let (_temp, dirs) = dirs();
+            let (_server, published, hits) = published_at(&dirs, response);
+            let (backend, next) = started_with(dirs.clone(), Some(published));
+
+            backend.send(Command::RefreshPack);
+            answered(&hits, 1);
+            assert!(backend.poll().is_none());
+
+            // The launcher goes on with the pack it had.
+            backend.send(Command::LoadMods);
+            assert!(matches!(next(&backend), Event::Mods(None)));
+            assert!(!dirs.pack_file().exists());
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ use launcher::{
     account::IS_DEV_CLIENT_ID,
     backend::{Backend, Command, Event, RunState},
     dirs::Dirs,
-    pack::Pack,
+    pack::{Pack, Published},
     update::Outcome,
 };
 
@@ -99,7 +99,8 @@ impl App {
             let ctx = ctx.clone();
             move || ctx.request_repaint()
         };
-        let backend = Backend::start(dirs.clone(), pack.clone(), wake);
+        let published = Published::configured(&dirs);
+        let backend = Backend::start(dirs.clone(), pack.clone(), published, wake);
         backend.send(Command::Ping);
         backend.send(Command::LoadMods);
         backend.send(Command::RefreshPack);

@@ -22,6 +22,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         account(app, ui);
         ui.add_space(8.0);
         ui.label(theme::muted("Feito com partes do Pandora Launcher, de Moulberry (licença MIT).", 12.5));
+        ui.label(theme::muted(
+            "Não é um produto oficial do Minecraft. Não é aprovado nem associado à Mojang ou à Microsoft.",
+            12.5,
+        ));
         ui.add_space(14.0);
     });
 }

@@ -75,9 +75,9 @@ fn tile(ui: &mut egui::Ui, value: &str, label: &str) {
 }
 
 fn hero(app: &mut App, ui: &mut egui::Ui) {
-    let (online, max, latency) = match &app.model.server {
-        ServerStatus::Online(ping) => (ping.online.to_string(), ping.max.to_string(), format!("{} ms", ping.latency_ms)),
-        _ => ("–".to_string(), "–".to_string(), "–".to_string()),
+    let (online, latency) = match &app.model.server {
+        ServerStatus::Online(ping) => (ping.online.to_string(), format!("{} ms", ping.latency_ms)),
+        _ => ("–".to_string(), "–".to_string()),
     };
     let mods = app.model.lock.as_ref().map_or(app.pack.mods.len(), |lock| lock.entries.len());
     let version = app.mc_version();
@@ -91,7 +91,6 @@ fn hero(app: &mut App, ui: &mut egui::Ui) {
         ui.allocate_ui_with_layout(row, Layout::left_to_right(Align::BOTTOM), |ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
             stat(ui, &online, 58.0, "agora");
-            stat(ui, &max, 30.0, "vagas");
             ui.with_layout(Layout::right_to_left(Align::BOTTOM), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 tile(ui, &version, "versão");

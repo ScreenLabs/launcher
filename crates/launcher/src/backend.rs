@@ -26,6 +26,7 @@ use crate::{
     pack::{Pack, Published},
     ping::{self, PingResult},
     servers::{self, ServerListChange},
+    update::{self, Outcome},
 };
 
 #[derive(Clone, Debug)]
@@ -46,6 +47,9 @@ pub enum Command {
     SaveConfig(Config),
     /// Read the published pack again; answers with [`Event::Pack`] if it changed.
     RefreshPack,
+    /// Look for a newer launcher and put it where `exe`, the running
+    /// executable, is. Answers with [`Event::Update`] when there is one.
+    CheckUpdate { exe: PathBuf },
 }
 
 #[derive(Clone, Debug)]
@@ -64,6 +68,8 @@ pub enum Event {
     SearchResults { query: String, offset: usize, result: ModrinthSearchResult },
     /// The pack in effect changed: a newer one was published.
     Pack(Pack),
+    /// There is a newer launcher: already in place, or to be downloaded by hand.
+    Update(Outcome),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,6 +410,19 @@ impl Shared {
             Command::RefreshPack => {
                 tokio::spawn(async move { self.refresh_pack().await });
             },
+            Command::CheckUpdate { exe } => {
+                let Some(base) = update::source() else {
+                    return;
+                };
+                tokio::spawn(async move {
+                    match update::run(&self.client, &base, update::CURRENT_VERSION, update::platform(), &exe).await {
+                        Ok(Outcome::UpToDate) => {},
+                        Ok(outcome) => self.emit(Event::Update(outcome)),
+                        // Never the player's problem: the launcher they have still works.
+                        Err(error) => log::warn!("não consegui conferir atualização: {error}"),
+                    }
+                });
+            },
         }
     }
 
@@ -593,5 +612,20 @@ mod tests {
         backend.send(Command::LoadMods);
 
         assert!(matches!(next(&backend), Event::Mods(None)));
+    }
+
+    #[test]
+    fn check_update_without_a_source_emits_nothing() {
+        // Tests are development builds: they don't update themselves.
+        let (temp, dirs) = dirs();
+        let exe = temp.path().join("launcher.exe");
+        std::fs::write(&exe, b"old").unwrap();
+        let (backend, next) = started(dirs);
+
+        backend.send(Command::CheckUpdate { exe: exe.clone() });
+        backend.send(Command::LoadMods);
+
+        assert!(matches!(next(&backend), Event::Mods(None)));
+        assert_eq!(std::fs::read(&exe).unwrap(), b"old");
     }
 }

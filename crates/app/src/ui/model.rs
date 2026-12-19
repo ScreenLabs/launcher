@@ -7,6 +7,7 @@ use launcher::{
     config::{Account, Config},
     mods::Lock,
     ping::PingResult,
+    update::Outcome,
 };
 use schema::modrinth::ModrinthHit;
 
@@ -48,6 +49,8 @@ pub struct Model {
     /// Set while the Microsoft page is open and the launcher waits for it.
     pub login_url: Option<String>,
     pub search: Search,
+    /// A newer launcher: in place and waiting for a restart, or to download.
+    pub update: Option<Outcome>,
 }
 
 impl Default for Model {
@@ -63,6 +66,7 @@ impl Default for Model {
             error: None,
             login_url: None,
             search: Search::default(),
+            update: None,
         }
     }
 }
@@ -99,6 +103,7 @@ impl Model {
             Event::Mods(lock) => self.lock = lock,
             // The window keeps the pack itself; nothing here depends on it.
             Event::Pack(_) => {},
+            Event::Update(outcome) => self.update = Some(outcome),
             Event::SearchResults { query, offset, result } => {
                 if self.search.submitted.as_deref() != Some(&query) {
                     return;
@@ -251,6 +256,21 @@ mod tests {
         model.apply(Event::Account(Some(Account { uuid: Default::default(), name: "Jogador".into() })));
         assert_eq!(model.login_url, None);
         assert_eq!(model.account.map(|account| account.name).as_deref(), Some("Jogador"));
+    }
+
+    #[test]
+    fn an_installed_update_is_remembered() {
+        use launcher::update::Outcome;
+        let mut model = Model::default();
+        assert_eq!(model.update, None);
+
+        model.apply(Event::Update(Outcome::Installed { version: "0.2.0".into() }));
+        assert_eq!(model.update, Some(Outcome::Installed { version: "0.2.0".into() }));
+
+        // Other news from the backend doesn't make the notice go away.
+        model.apply(Event::State(RunState::Preparing));
+        model.apply(Event::State(RunState::Idle));
+        assert!(model.update.is_some());
     }
 
     #[test]

@@ -54,6 +54,11 @@ impl Dirs {
         self.root.join("config.json")
     }
 
+    /// The copy of the published pack kept for a start without network.
+    pub fn pack_file(&self) -> PathBuf {
+        self.root.join("pack.json")
+    }
+
     pub fn account_file(&self) -> PathBuf {
         self.root.join("account.json")
     }

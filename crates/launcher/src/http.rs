@@ -184,6 +184,8 @@ pub(crate) mod test_server {
         (url, hits)
     }
 
+    pub const NOT_FOUND: &[u8] = b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+
     pub fn ok(body: &[u8]) -> Vec<u8> {
         let mut response =
             format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).into_bytes();

@@ -8,9 +8,7 @@ use launcher::{
     dirs::Dirs,
     http,
     install::{Progress, ProgressUpdate},
-    launch, mods,
-    pack::Pack,
-    ping, servers,
+    launch, mods, pack, ping, servers,
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
@@ -45,9 +43,9 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
     let command = words.next();
     let version = words.next();
 
-    let pack = Pack::embedded();
     let dirs = Dirs::resolve().map_err(text)?;
     let client = http::client();
+    let pack = pack::load(&client, &dirs).await;
     let mut config = Config::load(&dirs);
     if let Some(version) = version {
         if !pack.versions.iter().any(|listed| listed == version) {

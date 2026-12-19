@@ -96,6 +96,7 @@ impl App {
         let backend = Backend::start(dirs.clone(), pack.clone(), wake);
         backend.send(Command::Ping);
         backend.send(Command::LoadMods);
+        backend.send(Command::RefreshPack);
 
         App {
             backend,
@@ -133,6 +134,12 @@ impl App {
                 },
                 Event::Config(config) => {
                     self.java_text = config.java_path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
+                },
+                Event::Pack(pack) => {
+                    // The server or the version in effect may have changed with it.
+                    self.pack = pack.clone();
+                    self.backend.send(Command::Ping);
+                    self.backend.send(Command::LoadMods);
                 },
                 _ => {},
             }

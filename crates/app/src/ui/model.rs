@@ -97,6 +97,8 @@ impl Model {
             Event::Server(Some(ping)) => self.server = ServerStatus::Online(ping),
             Event::Server(None) => self.server = ServerStatus::Offline,
             Event::Mods(lock) => self.lock = lock,
+            // The window keeps the pack itself; nothing here depends on it.
+            Event::Pack(_) => {},
             Event::SearchResults { query, offset, result } => {
                 if self.search.submitted.as_deref() != Some(&query) {
                     return;

@@ -119,7 +119,7 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         Component blocked = multiplayerDisabledReason();
         Tooltip blockedTip = blocked == null ? null : Tooltip.create(blocked);
 
-        play = new MenuButton(this, layout.play(), Component.literal("Jogar na Screen"), Chrome.Look.PLAY, this::play);
+        play = new MenuButton(this, layout.play(), Component.literal("Jogar no Screen"), Chrome.Look.PLAY, this::play);
         play.active = blocked == null;
         play.setTooltip(blockedTip);
         addRenderableWidget(play);
@@ -149,7 +149,7 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         // O aviso de copyright do jogo continua no menu, clicável como no original.
         Rect footer = layout.footer();
         Component copyright = copyright();
-        int copyrightWidth = Math.min(font.width(copyright), footer.w());
+        int copyrightWidth = Math.min(width(Fonts.Face.SMALL, copyright.getString()), footer.w());
         addRenderableWidget(new TextLink(this, new Rect(footer.right() - copyrightWidth, footer.y(), copyrightWidth, footer.h()), copyright,
                 () -> ClientApi.open(minecraft, new CreditsAndAttributionScreen(this))));
     }
@@ -182,13 +182,10 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         Rect card = layout.skin();
         if (card == null) return null;
 
-        Rect model = new Rect(card.x() + 8, card.y() + 10, card.w() - 16, card.h() - 10 - NICK_BAND);
+        Rect model = new Rect(card.x() + 8, card.y() + 18, card.w() - 16, card.h() - 36);
 
         return model.h() < 48 ? null : model;
     }
-
-    /** A faixa de baixo do cartão da skin, onde vai o nick. */
-    private static final int NICK_BAND = 26;
 
     /** A mesma regra do menu do jogo: conta sem multiplayer, nome banido ou banimento. */
     private Component multiplayerDisabledReason() {
@@ -268,10 +265,7 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         draw(graphics, background(), layout.screen());
         draw(graphics, logo(), layout.logo());
 
-        ServerState state = probe.state();
-        paintStatus(graphics, state);
-        paintHero(graphics, state);
-        paintSkinName(graphics);
+        paintHero(graphics, probe.state());
         paintFooter(graphics);
     }
 
@@ -308,31 +302,6 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         }
     }
 
-    private void paintStatus(Frame graphics, ServerState state) {
-        Rect area = layout.status();
-        int height = Math.min(area.h(), 16);
-        int dot = 5;
-        int pad = 7;
-        int gap = 5;
-
-        // Uma textura para todos os estados, carregada antes de medir os glifos.
-        var pill = TEXTURES.get("pill/" + height + "@" + scale,
-                () -> Chrome.button(150, height, scale, Chrome.Look.PILL, false));
-        int color = StatusText.dot(state);
-        var indicator = TEXTURES.get("dot/" + Integer.toHexString(color) + "@" + scale,
-                () -> Chrome.dot(dot, scale, color));
-
-        String text = fit(Fonts.Face.BODY, StatusText.pill(state, config.serverName()), area.w() - pad * 2 - dot - gap);
-        int width = pad * 2 + dot + gap + width(Fonts.Face.BODY, text);
-        int x = area.right() - width;
-        int y = area.y() + (area.h() - height) / 2;
-
-        draw(graphics, pill, new Rect(x, y, width, height));
-        draw(graphics, indicator, new Rect(x + pad, y + (height - dot) / 2, dot, dot));
-
-        text(graphics, Fonts.Face.BODY, text, x + pad + dot + gap, Fonts.centred(Fonts.Face.BODY, y, height), Paint.INK);
-    }
-
     private void paintHero(Frame graphics, ServerState state) {
         Rect title = layout.title();
         String hello = fit(Fonts.Face.TITLE, "Olá, " + minecraft.getUser().getName() + "!", title.w());
@@ -345,23 +314,14 @@ public final class ScreenMenu extends ClientApi.GameScreen {
             text(graphics, Fonts.Face.BODY, address, title.x(), Fonts.below(Fonts.Face.BODY, addressTop), SOFT_WHITE);
         }
 
-        text(graphics, Fonts.Face.NUMBER, StatusText.players(state), stats.x(), Fonts.below(Fonts.Face.NUMBER, stats.y()), Paint.PRIMARY);
-        text(graphics, Fonts.Face.SMALL, "jogando agora", stats.x(), Fonts.above(stats.bottom() - 1), SOFT_WHITE);
-    }
-
-    private void paintSkinName(Frame graphics) {
-        Rect card = layout.skin();
-        if (card == null) return;
-
-        String nick = fit(Fonts.Face.BOLD, minecraft.getUser().getName(), card.w() - 16);
-        int x = card.x() + (card.w() - width(Fonts.Face.BOLD, nick)) / 2;
-
-        text(graphics, Fonts.Face.BOLD, nick, x, Fonts.centred(Fonts.Face.BOLD, card.bottom() - NICK_BAND, NICK_BAND), Paint.INK);
+        String count = StatusText.players(state);
+        int x = stats.x() + (stats.w() - width(Fonts.Face.BOLD, count)) / 2;
+        text(graphics, Fonts.Face.BOLD, count, x, Fonts.centred(Fonts.Face.BOLD, stats.y(), stats.h()), WHITE);
     }
 
     private void paintFooter(Frame graphics) {
         Rect footer = layout.footer();
-        int room = footer.w() - font.width(copyright()) - 8;
+        int room = footer.w() - width(Fonts.Face.SMALL, copyright().getString()) - 8;
 
         String versions = fit(Fonts.Face.SMALL, "Minecraft " + SharedConstants.getCurrentVersion().name() + " · Screen " + ScreenMod.version(), room);
         text(graphics, Fonts.Face.SMALL, versions, footer.x(), footer.y(), SOFT_WHITE);
@@ -374,7 +334,7 @@ public final class ScreenMenu extends ClientApi.GameScreen {
     private void text(Frame graphics, Fonts.Face face, String text, int x, int y, int color) {
         if (text.isEmpty()) return;
 
-        graphics.drawString(font, Fonts.text(face, scale, text), x, y, color, false);
+        Fonts.draw(graphics, TEXTURES, font, face, scale, text, x, y, color);
     }
 
     private int width(Fonts.Face face, String text) {

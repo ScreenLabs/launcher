@@ -8,8 +8,6 @@ public final class Chrome {
         PLAY,
         /** Botão discreto sobre a folha escura. */
         QUIET,
-        /** A pílula do status. */
-        PILL,
     }
 
     static final int BUTTON_RADIUS = 5;
@@ -60,7 +58,7 @@ public final class Chrome {
         int width = w * s;
         int height = h * s;
         Surface surface = new Surface(width, height);
-        double radius = look == Look.PILL ? height / 2.0 : BUTTON_RADIUS * s;
+        double radius = BUTTON_RADIUS * s;
 
         switch (look) {
             case PLAY -> surface.roundedRect(0, 0, width, height, radius, Shader.solid(hover ? PLAY_HOVER : Paint.PRIMARY));
@@ -68,20 +66,7 @@ public final class Chrome {
                 surface.roundedRect(0, 0, width, height, radius, Shader.solid(hover ? QUIET_HOVER : 0xDD14151C));
                 surface.outline(0, 0, width, height, radius, 1, hover ? Paint.HAIRLINE_2 : Paint.HAIRLINE);
             }
-            case PILL -> {
-                surface.roundedRect(0, 0, width, height, radius, Shader.solid(0xDC101117));
-                surface.outline(0, 0, width, height, radius, 1, Paint.HAIRLINE);
-            }
         }
-
-        return surface;
-    }
-
-    /** O ponto do status: um círculo de {@code size} pixels de GUI. */
-    public static Surface dot(int size, int scale, int argb) {
-        int side = size * fittingScale(size, size, scale);
-        Surface surface = new Surface(side, side);
-        surface.roundedRect(0, 0, side, side, side / 2.0, Shader.solid(argb));
 
         return surface;
     }

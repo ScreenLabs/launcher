@@ -11,7 +11,6 @@ public record MenuLayout(
         Rect screen,
         Rect sheet,
         Rect logo,
-        Rect status,
         Rect hero,
         Rect title,
         Rect stats,
@@ -43,16 +42,16 @@ public record MenuLayout(
         int gap = compact ? 6 : 10;
         Rect inner = sheet.inset(pad);
 
-        Rect logo = compact ? new Rect(inner.x(), inner.y(), 52, 16) : new Rect(inner.x(), inner.y(), 72, 22);
-        Rect status = new Rect(logo.right() + 8, logo.y(), inner.right() - logo.right() - 8, logo.h());
+        int logoHeight = compact ? 16 : 22;
         Rect footer = new Rect(inner.x(), inner.bottom() - 10, inner.w(), 10);
 
-        int top = logo.bottom() + gap;
+        int top = inner.y() + logoHeight + gap;
         int available = footer.y() - gap - top;
         int middleWidth = Math.min(inner.w(), MAX_MIDDLE_WIDTH);
         int middleHeight = Math.min(available, MAX_MIDDLE_HEIGHT);
         int left = inner.x() + (inner.w() - middleWidth) / 2;
         int middleTop = top + (available - middleHeight) / 2;
+        Rect logo = new Rect(left, middleTop - gap - logoHeight, compact ? 52 : 72, logoHeight);
 
         List<Rect> buttons = compact
                 ? grid(left, middleTop + middleHeight - 40, middleWidth, 2, 18, 4)
@@ -68,26 +67,27 @@ public record MenuLayout(
         }
         Rect hero = new Rect(left, middleTop, heroWidth, heroHeight);
 
-        int heroPad = compact ? 8 : 12;
-        Rect body = hero.inset(heroPad);
         int playHeight = compact ? 20 : 22;
-        Rect title = new Rect(body.x(), body.y(), body.w(), compact ? 12 : 14);
-        Rect play = new Rect(body.x(), body.bottom() - playHeight, Math.min(body.w(), compact ? 160 : 200), playHeight);
-        int statsHeight = compact ? 26 : 30;
-        Rect stats = new Rect(body.x(), play.y() - (compact ? 6 : 8) - statsHeight, body.w(), statsHeight);
+        Rect title = new Rect(hero.x(), hero.y(), hero.w(), compact ? 12 : 14);
+        Rect singleplayer = buttons.get(0);
+        Rect play = new Rect(singleplayer.x(), hero.bottom() - playHeight, singleplayer.w(), playHeight);
+        Rect stats = new Rect(play.x(), play.y() - 16, play.w(), 11);
 
-        return new MenuLayout(screen, sheet, logo, status, hero, title, stats, play, skin, buttons, footer, compact);
+        return new MenuLayout(screen, sheet, logo, hero, title, stats, play, skin, buttons, footer, compact);
     }
 
-    /** Quatro botões iguais em {@code columns} colunas, a partir de {@code (x, y)}. */
+    /** Quatro botões em {@code columns} colunas, a partir de {@code (x, y)}. */
     private static List<Rect> grid(int x, int y, int width, int columns, int height, int gap) {
         int room = width - gap * (columns - 1);
+        // A primeira coluna também precisa acomodar o texto de jogar.
+        int first = Math.max(110, room / columns);
         Rect[] out = new Rect[4];
 
         for (int i = 0; i < 4; i++) {
             int column = i % columns;
-            int cellX = x + room * column / columns + gap * column;
-            int cellWidth = room * (column + 1) / columns - room * column / columns;
+            int start = column == 0 ? 0 : first + (room - first) * (column - 1) / (columns - 1);
+            int cellX = x + start + gap * column;
+            int cellWidth = first + (room - first) * column / (columns - 1) - start;
 
             out[i] = new Rect(cellX, y + (i / columns) * (height + gap), cellWidth, height);
         }

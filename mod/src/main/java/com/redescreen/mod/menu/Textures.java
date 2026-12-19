@@ -14,7 +14,7 @@ import net.minecraft.resources.Identifier;
 
 /**
  * As imagens pintadas em Java, já como texturas do jogo. As pequenas (botões,
- * pílula, logo) ficam numa lista limitada, a mais antiga sai primeiro. As
+ * textos, logo) ficam numa lista limitada, a mais antiga sai primeiro. As
  * grandes (o fundo) têm um lugar com nome: pôr outra no lugar solta a anterior.
  * Só a thread do jogo usa esta classe.
  */

@@ -57,8 +57,8 @@ final class MenuButton extends com.redescreen.mod.ClientApi.GameButton {
         String label = Ellipsis.fit(getMessage().getString(), text -> Fonts.width(font, face, scale, text), width - SIDE_PADDING * 2);
         int labelWidth = Fonts.width(font, face, scale, label);
 
-        graphics.drawString(font, Fonts.text(face, scale, label), getX() + (width - labelWidth) / 2,
-                Fonts.centred(face, getY(), height), fade | ink & 0xFFFFFF, false);
+        Fonts.draw(graphics, menu.textures(), font, face, scale, label, getX() + (width - labelWidth) / 2,
+                Fonts.centred(face, getY(), height), fade | ink & 0xFFFFFF);
     }
 
     @Override

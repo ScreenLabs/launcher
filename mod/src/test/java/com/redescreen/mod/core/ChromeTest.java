@@ -41,20 +41,9 @@ class ChromeTest {
     }
 
     @Test
-    void quiet_buttons_and_pills_shade_the_scenery() {
-        for (Chrome.Look look : new Chrome.Look[] { Chrome.Look.QUIET, Chrome.Look.PILL }) {
-            int middle = Chrome.button(100, 20, 2, look, false).get(100, 20);
-            assertTrue(middle >>> 24 > 0xC0 && middle >>> 24 < 255, look + " " + Integer.toHexString(middle));
-        }
-    }
-
-    @Test
-    void the_status_dot_is_a_filled_circle() {
-        Surface dot = Chrome.dot(5, 2, Paint.GOOD);
-        assertEquals(10, dot.width);
-        assertEquals(10, dot.height);
-        assertEquals(Paint.GOOD, dot.get(5, 5));
-        assertEquals(0, dot.get(0, 0) >>> 24, "o canto fica fora do círculo");
+    void quiet_buttons_shade_the_scenery() {
+        int middle = Chrome.button(100, 20, 2, Chrome.Look.QUIET, false).get(100, 20);
+        assertTrue(middle >>> 24 > 0xC0 && middle >>> 24 < 255);
     }
 
     @Test

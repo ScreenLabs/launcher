@@ -18,7 +18,7 @@ o pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualizaç
 Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
 [26.4.1](docs/capturas/menu-26.4.1.png).
 
-![Menu da Rede Screen com skin e status do servidor](docs/capturas/mod-menu-640.png)
+![Menu da Rede Screen com skin e contagem de jogadores](docs/capturas/mod-menu-640.png)
 
 <details>
 <summary>Ver o menu compacto</summary>
@@ -128,11 +128,9 @@ usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
 A pasta [`mod/`](mod) tem um mod de Fabric para **1.21.11, 26.4 e 26.4.1** que
 troca o menu principal por uma vista do portal da Rede Screen em tela cheia.
 
-- **Jogar na Screen** conecta direto no servidor, com o pack de texturas do
+- **Jogar no Screen** conecta direto no servidor, com o pack de texturas do
   servidor já aceito.
-- A pílula no canto mostra o status ao vivo (quantos online e a latência, ou
-  "fora do ar"), atualizado a cada 30 s com o mesmo ping da lista de servidores
-  do jogo.
+- A contagem de jogadores acima do botão de jogar é atualizada a cada 30 s.
 - Um jogador, Multijogador, Opções e Sair abrem as telas normais do jogo. O
   aviso de copyright da Mojang continua no rodapé e abre os créditos.
 - Ao sair do servidor do Screen, o jogo volta para este menu, e não para a
@@ -267,7 +265,7 @@ erro de download e o jogo não abre.
 ### O que foi e o que não foi provado
 
 Na versão 0.3.0, o menu abriu no Windows com `runClient` nas três versões do
-Minecraft. As capturas mostram o status ao vivo, a skin e os controles. O teste
+Minecraft. As capturas mostram o número de jogadores, a skin e os controles. O teste
 do porte não incluiu uma partida nem as telas enviadas pelo servidor.
 
 Testes anteriores no Windows, abrindo a 1.21.11 pelo launcher, cobriram o menu nos quatro tamanhos

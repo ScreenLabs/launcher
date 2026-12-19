@@ -13,7 +13,7 @@ import org.junit.jupiter.api.Test;
 class MenuLayoutTest {
 
     static final int[][] SIZES = {
-        {320, 240}, {426, 240}, {480, 270}, {640, 360}, {854, 480}, {960, 540}, {1280, 720}, {1920, 1080}, {3840, 2160}
+        {320, 240}, {426, 240}, {420, 260}, {480, 270}, {640, 360}, {854, 480}, {960, 540}, {1280, 720}, {1920, 1080}, {3840, 2160}
     };
 
     @Test
@@ -23,7 +23,7 @@ class MenuLayoutTest {
             String at = size[0] + "x" + size[1];
             assertTrue(layout.screen().contains(layout.sheet()), at);
 
-            List<Rect> blocks = new ArrayList<>(List.of(layout.logo(), layout.status(), layout.hero(), layout.footer()));
+            List<Rect> blocks = new ArrayList<>(List.of(layout.logo(), layout.hero(), layout.footer()));
             blocks.addAll(layout.buttons());
             if (layout.skin() != null) blocks.add(layout.skin());
             for (Rect block : blocks) {
@@ -38,6 +38,10 @@ class MenuLayoutTest {
                 assertTrue(layout.hero().contains(inner), at + " " + inner);
             assertFalse(layout.title().intersects(layout.stats()), at);
             assertFalse(layout.stats().intersects(layout.play()), at);
+            assertEquals(layout.logo().x(), layout.title().x(), at);
+            assertEquals(layout.play().x(), layout.stats().x(), at);
+            assertEquals(layout.play().w(), layout.stats().w(), at);
+            assertEquals(5, layout.play().y() - layout.stats().bottom(), at);
         }
     }
 
@@ -65,6 +69,9 @@ class MenuLayoutTest {
             assertEquals(4, layout.buttons().size());
             for (Rect button : layout.buttons())
                 assertTrue(button.w() >= 60 && button.h() >= 16, size[0] + "x" + size[1] + " " + button);
+            Rect singleplayer = layout.buttons().get(0);
+            assertEquals(singleplayer.x(), layout.play().x());
+            assertEquals(singleplayer.right(), layout.play().right());
             assertTrue(layout.play().w() >= 110 && layout.play().h() >= 18);
         }
     }

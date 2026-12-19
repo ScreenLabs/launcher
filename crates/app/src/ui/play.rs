@@ -108,7 +108,7 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
             }
         },
         RunState::Idle => {
-            if ui.add(theme::hero_button(if app.model.config.connect_on_launch { "Jogar na Screen" } else { "Abrir Minecraft" }, 200.0)).clicked() {
+            if ui.add(theme::hero_button(if app.model.config.connect_on_launch { "Jogar no Screen" } else { "Abrir Minecraft" }, 200.0)).clicked() {
                 app.backend.send(Command::Play { connect: app.model.config.connect_on_launch });
             }
             let hint = if app.model.config.connect_on_launch {

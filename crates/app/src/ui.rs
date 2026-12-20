@@ -254,11 +254,11 @@ impl App {
         ui.horizontal(|ui| {
             pill(ui, |ui| match &self.model.server {
                 ServerStatus::Checking => {
-                    ui.label(theme::muted("conferindo…", 13.5));
+                    ui.label(theme::muted("conferindo o servidor…", 13.5));
                 },
                 ServerStatus::Offline => {
                     theme::dot(ui, theme::BAD);
-                    ui.label(theme::bold("sem resposta", 13.5).color(theme::BAD));
+                    ui.label(theme::bold("servidor sem resposta", 13.5).color(theme::BAD));
                 },
                 ServerStatus::Online(ping) => {
                     ui.label(theme::bold(ping.online.to_string(), 13.5));

@@ -393,7 +393,7 @@ pub(crate) fn retry_conflicts(lock: &mut Lock) {
 /// What was asked for in `mc_version`, as a list that changes whenever the
 /// answer could.
 pub(crate) fn inputs(pack: &Pack, extras: Extras, mc_version: &str) -> Vec<String> {
-    let pack_mods = pack.mods.iter().filter(|m| m.applies_to(mc_version)).map(|m| match &m.source {
+    let pack_mods = pack.mods_for(mc_version).map(|m| match &m.source {
         PackModSource::Modrinth { modrinth, version: Some(version) } => format!("pack:{modrinth}@{version}"),
         PackModSource::Modrinth { modrinth, version: None } => format!("pack:{modrinth}"),
         PackModSource::Url { filename, sha1, .. } => format!("pack-url:{filename}@{sha1}"),
@@ -418,7 +418,7 @@ pub(crate) struct Request {
 /// are for this version, then the player's extras. Shaders do nothing
 /// without Iris, so one shader in the list asks for Iris as well.
 pub(crate) fn requests(pack: &Pack, extras: Extras, mc_version: &str) -> Vec<Request> {
-    let pack_mods = pack.mods.iter().filter(|m| m.applies_to(mc_version)).filter_map(|m| match &m.source {
+    let pack_mods = pack.mods_for(mc_version).filter_map(|m| match &m.source {
         PackModSource::Modrinth { modrinth, version } => {
             Some(Request { project: modrinth.clone(), pin: version.clone(), from_pack: true, kind: Kind::Mod })
         },
@@ -447,7 +447,7 @@ pub(crate) fn direct_entries(pack: &Pack, mc_version: &str) -> Vec<LockEntry> {
         }),
         PackModSource::Modrinth { .. } => None,
     };
-    pack.mods.iter().filter(|m| m.applies_to(mc_version)).filter_map(entry).collect()
+    pack.mods_for(mc_version).filter_map(entry).collect()
 }
 
 /// Adds the fixed-address mods to a lock. Two mods writing the same file in
@@ -613,6 +613,17 @@ pub async fn search(
 mod tests {
     use super::*;
     use crate::{http::sha1_bytes, install::no_progress};
+
+    #[test]
+    fn a_version_outside_the_pack_gets_only_what_the_player_added() {
+        let pack = Pack::embedded();
+        let (mods, shaders) = (vec!["sodium".to_string()], vec!["bsl".to_string()]);
+        let extras = Extras { mods: &mods, resourcepacks: &[], shaders: &shaders };
+        let asked: Vec<(String, bool)> = requests(&pack, extras, "1.20.1").into_iter().map(|r| (r.project, r.from_pack)).collect();
+        assert_eq!(asked, [("sodium".to_string(), false), (IRIS_PROJECT.to_string(), false), ("bsl".to_string(), false)]);
+        assert!(direct_entries(&pack, "1.20.1").is_empty());
+        assert_eq!(inputs(&pack, extras, "1.20.1"), ["extra:sodium", "shader:bsl"]);
+    }
 
     fn version(number: &str, kind: &str) -> ModrinthProjectVersion {
         serde_json::from_value(serde_json::json!({

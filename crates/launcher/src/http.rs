@@ -22,6 +22,9 @@ pub enum DownloadError {
     Json { url: String, source: serde_json::Error },
 }
 
+/// What [`client`] makes, for code outside this crate to name.
+pub use reqwest::Client;
+
 pub fn client() -> reqwest::Client {
     reqwest::Client::builder()
         .user_agent(schema::USER_AGENT.as_str())

@@ -8,28 +8,35 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{
-    dirs::Dirs,
-    mods::{Extras, Kind},
-};
+use crate::dirs::Dirs;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Config {
-    /// Minecraft version picked on the play screen. `None` means the pack's default.
+    /// From before instances: the Minecraft version picked on the play
+    /// screen. Read to select the instance its folder became, never written.
+    #[serde(skip_serializing)]
     pub version: Option<String>,
+    /// Memory for the game of an instance that asks for none of its own.
     pub memory_mb: u32,
     /// Java executable to use instead of the one downloaded from Mojang.
     pub java_path: Option<PathBuf>,
-    /// Modrinth projects installed on top of the pack.
+    /// From before instances: what the player had put on top of the pack,
+    /// for every version. Read to give it to the instances the old folders
+    /// became, never written: each instance keeps its own now.
+    #[serde(skip_serializing)]
     pub extra_mods: Vec<String>,
-    /// Resource packs from Modrinth, downloaded to `resourcepacks/`.
+    #[serde(skip_serializing)]
     pub extra_resourcepacks: Vec<String>,
-    /// Shader packs from Modrinth, downloaded to `shaderpacks/`.
+    #[serde(skip_serializing)]
     pub extra_shaders: Vec<String>,
-    /// Version of the last launch, the source of `options.txt` for a new one.
+    /// From before instances: the version of the last launch. Never written.
+    #[serde(skip_serializing)]
     pub last_version: Option<String>,
     pub connect_on_launch: bool,
+    /// The instance the launcher works on: the name of its folder. `None`, or
+    /// one that is gone, means the first of the list.
+    pub selected_instance: Option<String>,
 }
 
 impl Default for Config {
@@ -43,6 +50,7 @@ impl Default for Config {
             extra_shaders: Vec::new(),
             last_version: None,
             connect_on_launch: true,
+            selected_instance: None,
         }
     }
 }
@@ -67,20 +75,6 @@ impl Config {
 
     pub fn save(&self, dirs: &Dirs) -> io::Result<()> {
         write_json_atomic(&dirs.config_file(), self)
-    }
-
-    /// Everything the player put on top of the pack.
-    pub fn extras(&self) -> Extras<'_> {
-        Extras { mods: &self.extra_mods, resourcepacks: &self.extra_resourcepacks, shaders: &self.extra_shaders }
-    }
-
-    /// The player's list of one kind, to add to or take from.
-    pub fn extras_mut(&mut self, kind: Kind) -> &mut Vec<String> {
-        match kind {
-            Kind::Mod => &mut self.extra_mods,
-            Kind::Resourcepack => &mut self.extra_resourcepacks,
-            Kind::Shader => &mut self.extra_shaders,
-        }
     }
 }
 
@@ -123,11 +117,9 @@ mod tests {
     fn roundtrip() {
         let (_temp, dirs) = temp_dirs();
         let config = Config {
-            version: Some("1.21.11".into()),
             memory_mb: 6144,
-            extra_mods: vec!["sodium".into()],
-            extra_resourcepacks: vec!["faithful".into()],
-            extra_shaders: vec!["bsl".into()],
+            java_path: Some("C:/java/bin/javaw.exe".into()),
+            selected_instance: Some("rede-screen".into()),
             connect_on_launch: false,
             ..Config::default()
         };
@@ -136,16 +128,24 @@ mod tests {
     }
 
     #[test]
-    fn each_kind_has_its_own_list() {
-        let mut config = Config::default();
-        config.extras_mut(Kind::Mod).push("sodium".into());
-        config.extras_mut(Kind::Resourcepack).push("faithful".into());
-        config.extras_mut(Kind::Shader).push("bsl".into());
-        assert_eq!((config.extra_mods.as_slice(), config.extra_resourcepacks.as_slice()), (&["sodium".to_string()][..], &["faithful".to_string()][..]));
-        for kind in Kind::ALL {
-            assert_eq!(config.extras().of(kind), &config.clone().extras_mut(kind)[..]);
+    fn the_old_fields_are_read_and_never_written_again() {
+        let (_temp, dirs) = temp_dirs();
+        std::fs::create_dir_all(&dirs.root).unwrap();
+        let old = r#"{"version":"26.4","memory_mb":6144,"extra_mods":["sodium"],"extra_resourcepacks":["faithful"],
+            "extra_shaders":["bsl"],"last_version":"1.21.11","connect_on_launch":false}"#;
+        std::fs::write(dirs.config_file(), old).unwrap();
+
+        let config = Config::load(&dirs);
+        assert_eq!((config.version.as_deref(), config.last_version.as_deref()), (Some("26.4"), Some("1.21.11")));
+        assert_eq!((&config.extra_mods[..], &config.extra_resourcepacks[..], &config.extra_shaders[..]), (&["sodium".to_string()][..], &["faithful".to_string()][..], &["bsl".to_string()][..]));
+
+        config.save(&dirs).unwrap();
+        let written = std::fs::read_to_string(dirs.config_file()).unwrap();
+        for gone in ["\"version\"", "extra_mods", "extra_resourcepacks", "extra_shaders", "last_version"] {
+            assert!(!written.contains(gone), "{gone} is still written: {written}");
         }
-        assert_eq!(config.extras().of(Kind::Shader), ["bsl"]);
+        let again = Config::load(&dirs);
+        assert_eq!((again.memory_mb, again.connect_on_launch, again.version), (6144, false, None));
     }
 
     #[test]

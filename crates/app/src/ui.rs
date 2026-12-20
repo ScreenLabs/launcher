@@ -1,6 +1,7 @@
 //! The window: the navigation sidebar, one screen on the dark sheet.
 
 mod accounts;
+mod instances;
 mod logs;
 pub mod model;
 mod mods;
@@ -26,6 +27,7 @@ use launcher::{
     pack::{Pack, PackModSource, Published},
     skins::SIDE as HEAD_SIDE,
     update::Outcome,
+    versions,
 };
 use uuid::Uuid;
 
@@ -41,6 +43,7 @@ const STORE_URL: &str = "https://loja.redescreen.com";
 enum Tab {
     Play,
     Content(Kind),
+    Instances,
     Logs,
     Settings,
 }
@@ -52,6 +55,7 @@ impl Tab {
             Tab::Content(Kind::Mod) => "Mods",
             Tab::Content(Kind::Resourcepack) => "Texturas",
             Tab::Content(Kind::Shader) => "Shaders",
+            Tab::Instances => "Instâncias",
             Tab::Logs => "Logs",
             Tab::Settings => "Ajustes",
         }
@@ -79,7 +83,7 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// Development builds can open on another screen, to take pictures of each
-/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|logs|ajustes`.
+/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|logs|ajustes`.
 fn first_screen() -> (Tab, mods::View) {
     let wanted = if cfg!(debug_assertions) { std::env::var("SCREEN_LAUNCHER_TAB").unwrap_or_default() } else { String::new() };
     match wanted.as_str() {
@@ -87,6 +91,7 @@ fn first_screen() -> (Tab, mods::View) {
         "texturas" => (Tab::Content(Kind::Resourcepack), mods::View::Installed),
         "shaders" => (Tab::Content(Kind::Shader), mods::View::Installed),
         "buscar" => (Tab::Content(Kind::Mod), mods::View::Modrinth),
+        "instancias" => (Tab::Instances, mods::View::Installed),
         "logs" => (Tab::Logs, mods::View::Installed),
         "ajustes" => (Tab::Settings, mods::View::Installed),
         _ => (Tab::Play, mods::View::Installed),
@@ -103,6 +108,14 @@ struct App {
     model: Model,
     tab: Tab,
     mods_view: mods::View,
+    /// The list of instances, or the inside of the selected one.
+    instances_view: instances::View,
+    /// The window that makes an instance, while it is open.
+    new_instance: Option<instances::NewInstance>,
+    /// The instance the window that asks before deleting is about, while it is open.
+    deleting: Option<String>,
+    /// The name being typed in an instance's settings.
+    rename: instances::Rename,
     /// Whose log the Logs screen shows.
     log_view: LogView,
     last_ping: Instant,
@@ -131,9 +144,9 @@ struct App {
     icons: HashMap<String, egui::TextureHandle>,
     /// Projects whose icon was already asked for, so each is asked for once.
     icons_asked: HashSet<String>,
-    /// Whether heads and icons are asked for at all: asking reaches Mojang and
-    /// Modrinth, so a test's window does not.
-    pictures: bool,
+    /// Whether anything outside this machine is asked for at all: heads and
+    /// icons reach Mojang and Modrinth, so a test's window asks for none.
+    network: bool,
 }
 
 impl App {
@@ -147,21 +160,28 @@ impl App {
             backend.send(Command::CheckUpdate { exe: exe.clone() });
         }
         let mut app = App::with_backend(ctx, backend, dirs, pack, exe);
-        app.pictures = true;
+        app.network = true;
         app
     }
 
     /// The window's state around a backend that is already running. Sends nothing.
     fn with_backend(ctx: &egui::Context, backend: Backend, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
+        // What an instance can be made for, as far as this machine knows
+        // without asking: the pack's versions, and the list kept from the last time.
+        let model = Model { versions: versions::kept(&dirs, &pack), ..Model::default() };
         App {
             backend,
             dirs,
             pack,
             exe,
             art: Art::load(ctx),
-            model: Model::default(),
+            model,
             tab: first_screen().0,
             mods_view: first_screen().1,
+            instances_view: instances::View::List,
+            new_instance: None,
+            deleting: None,
+            rename: instances::Rename::default(),
             log_view: LogView::Launcher,
             last_ping: Instant::now(),
             search_text: String::new(),
@@ -177,7 +197,7 @@ impl App {
             heads_asked: HashSet::new(),
             icons: HashMap::new(),
             icons_asked: HashSet::new(),
-            pictures: false,
+            network: false,
         }
     }
 
@@ -188,9 +208,16 @@ impl App {
         self.modal_nick.clear();
     }
 
-    /// The Minecraft version the play button would open right now.
+    /// The Minecraft version the play button would open right now: the
+    /// selected instance's. Before there is one, the pack's own.
     fn mc_version(&self) -> String {
-        self.pack.version_or_default(self.model.config.version.as_deref()).to_string()
+        self.model.current().map_or_else(|| self.pack.default_version.clone(), |instance| instance.minecraft.clone())
+    }
+
+    /// The pack applies to the selected instance: its mods go in, and its
+    /// server is there to be joined.
+    fn covered(&self) -> bool {
+        self.pack.covers(&self.mc_version())
     }
 
     fn save_config(&self) {
@@ -208,7 +235,7 @@ impl App {
 
     fn on_event(&mut self, event: Event) {
         // Each of these can put a project on screen that was not there before.
-        let lists_changed = matches!(event, Event::Mods(_) | Event::Pack(_) | Event::Config(_) | Event::SearchResults { .. });
+        let lists_changed = matches!(event, Event::Mods(_) | Event::Pack(_) | Event::Instances { .. } | Event::SearchResults { .. });
         match &event {
             Event::LoginUrl(Some(url)) => {
                 if let Err(error) = open::that(url) {
@@ -237,6 +264,13 @@ impl App {
                 let icon = self.ctx.load_texture(format!("icon-{project}"), image, egui::TextureOptions::LINEAR);
                 self.icons.insert(project.clone(), icon);
             },
+            Event::Instances { selected, .. } => {
+                // Inside an instance, another one taking its place starts at its
+                // first part: the worlds on screen were asked for the old one.
+                if *selected != self.model.selected && matches!(self.instances_view, instances::View::Inside(_)) {
+                    self.instances_view = instances::View::Inside(instances::Part::Content(Kind::Mod));
+                }
+            },
             Event::Pack(pack) => {
                 // The server or the version in effect may have changed with it.
                 self.pack = pack.clone();
@@ -262,7 +296,7 @@ impl App {
         let listed: HashSet<Uuid> = list.accounts.iter().map(|account| account.uuid).collect();
         self.heads.retain(|uuid, _| listed.contains(uuid));
         self.heads_asked.retain(|uuid| listed.contains(uuid));
-        if !self.pictures {
+        if !self.network {
             return Vec::new();
         }
         list.accounts.iter().map(|account| account.uuid).filter(|uuid| self.heads_asked.insert(*uuid)).collect()
@@ -273,18 +307,18 @@ impl App {
     /// player added, and the search hits on screen. A hit comes with the
     /// address of its icon; a hit without one has no icon to ask for.
     fn icons_wanted(&self) -> Vec<IconRequest> {
+        let version = self.mc_version();
         let mut projects: Vec<&str> = match &self.model.lock {
             Some(lock) => lock.entries.iter().chain(&lock.conflicts).map(|entry| entry.project_id.as_str()).collect(),
             None => {
-                let version = self.mc_version();
-                let slugs = self.pack.mods.iter().filter(|wanted| wanted.applies_to(&version)).filter_map(|wanted| match &wanted.source {
+                let slugs = self.pack.mods_for(&version).filter_map(|wanted| match &wanted.source {
                     PackModSource::Modrinth { modrinth, .. } => Some(modrinth.as_str()),
                     PackModSource::Url { .. } => None,
                 });
                 slugs.collect()
             },
         };
-        let extras = self.model.config.extras();
+        let extras = self.model.extras();
         projects.extend(Kind::ALL.iter().flat_map(|kind| extras.of(*kind)).map(String::as_str));
 
         let installed = projects.into_iter().filter(|project| !hosted_by_the_pack(project)).map(|project| (project, None));
@@ -302,7 +336,7 @@ impl App {
 
     /// Those of `wanted` not asked for yet, each handed out once.
     fn icons_to_ask(&mut self, wanted: Vec<IconRequest>) -> Vec<IconRequest> {
-        if !self.pictures {
+        if !self.network {
             return Vec::new();
         }
         wanted.into_iter().filter(|request| self.icons_asked.insert(request.project.clone())).collect()
@@ -330,6 +364,7 @@ impl App {
         self.nav_item(ui, Tab::Content(Kind::Shader), Icon::Sun);
         link_item(ui, "Loja", Icon::Bag, STORE_URL);
         section(ui, "LAUNCHER");
+        self.nav_item(ui, Tab::Instances, Icon::Folder);
         self.nav_item(ui, Tab::Logs, Icon::Lines);
         self.nav_item(ui, Tab::Settings, Icon::Sliders);
 
@@ -404,8 +439,18 @@ impl App {
         painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, tab.title(), font, ink);
 
         if response.clicked() {
-            self.tab = tab;
+            self.open_tab(tab);
         }
+    }
+
+    /// Goes to a screen of the menu.
+    fn open_tab(&mut self, tab: Tab) {
+        if tab == Tab::Instances {
+            // The list is what is on disk, where folders come and go by hand too.
+            self.instances_view = instances::View::List;
+            self.backend.send(Command::LoadInstances);
+        }
+        self.tab = tab;
     }
 
     /// The line at the top of the sheet: who is playing on the left, the account on the right.
@@ -487,11 +532,14 @@ impl App {
             match self.tab {
                 Tab::Play => play::show(self, ui),
                 Tab::Content(kind) => mods::show(self, ui, kind),
+                Tab::Instances => instances::show(self, ui),
                 Tab::Logs => logs::show(self, ui),
                 Tab::Settings => settings::show(self, ui),
             }
         });
         accounts::offline_modal(self, ui);
+        instances::new_modal(self, ui);
+        instances::delete_modal(self, ui);
     }
 }
 
@@ -650,6 +698,16 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(
         });
 }
 
+/// How wide [`segmented`] draws these choices, at the most: each label is
+/// measured as the picked one, which is the bold one.
+fn segmented_width<T>(ui: &egui::Ui, options: &[(T, &str)]) -> f32 {
+    let padding = ui.spacing().button_padding.x * 2.0;
+    let label = |text: &str| ui.painter().layout_no_wrap(text.to_string(), theme::bold_font(13.5), theme::INK).size().x;
+    let buttons: f32 = options.iter().map(|(_, text)| label(text) + padding).sum();
+    // Between the buttons, and the frame around them: its margin and its line.
+    buttons + 2.0 * options.len().saturating_sub(1) as f32 + 2.0 * (4.0 + 1.0)
+}
+
 /// What the launcher is busy with on the dark sheet, as a bar when it can be counted.
 fn progress(ui: &mut egui::Ui, model: &Model) {
     theme::card().show(ui, |ui| {
@@ -683,6 +741,7 @@ enum Icon {
     Sun,
     Bag,
     Lines,
+    Folder,
     Sliders,
     /// An arrow pointing up and out, for what opens in the browser.
     Outward,
@@ -736,6 +795,10 @@ impl Icon {
                 line((6.0, 18.0), (18.0, 6.0));
                 line((9.0, 6.0), (18.0, 6.0));
                 line((18.0, 6.0), (18.0, 15.0));
+            },
+            Icon::Folder => {
+                let outline = vec![at(3.0, 5.5), at(9.5, 5.5), at(12.0, 8.5), at(21.0, 8.5), at(21.0, 19.0), at(3.0, 19.0)];
+                painter.add(egui::Shape::closed_line(outline, stroke));
             },
             Icon::Lines => {
                 line((4.0, 6.0), (20.0, 6.0));

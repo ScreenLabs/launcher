@@ -10,6 +10,7 @@ use egui_kittest::{
 use launcher::{
     accounts::{Account, AccountKind, offline_uuid},
     games::{GameId, GameInfo},
+    instances::{Instance, Listed},
 };
 use uuid::Uuid;
 
@@ -38,8 +39,11 @@ impl TestApp {
         app.mods_view = mods::View::Installed;
         // A ping would reach the network: this one is always just done.
         app.last_ping = Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
-        // What the backend says at start-up, so it can't undo what a test sets.
-        app.wait_for(|event| matches!(event, Event::Accounts { .. }));
+        // Without a published pack this reaches no one: it only makes the
+        // network's instance, as every start does. Everything the backend
+        // says by itself is taken here, so it can't undo what a test sets.
+        app.backend.send(Command::RefreshPack);
+        app.wait_for(|event| matches!(event, Event::Mods(_)));
         TestApp { app, _folder: folder }
     }
 }
@@ -115,13 +119,37 @@ pub fn microsoft(n: u128, name: &str) -> Account {
 }
 
 pub fn game(id: GameId, account: &Account) -> GameInfo {
-    GameInfo { id, account: account.clone(), mc_version: "1.21.11".into(), started: Instant::now() }
+    GameInfo {
+        id,
+        account: account.clone(),
+        instance: "1.21.11".into(),
+        instance_name: "Minecraft 1.21.11".into(),
+        mc_version: "1.21.11".into(),
+        started: Instant::now(),
+    }
 }
 
 /// Puts `accounts` in the model as if the backend had sent them, the first one selected.
 pub fn with_accounts(app: &mut App, accounts: &[Account]) {
     app.model.accounts.accounts = accounts.to_vec();
     app.model.accounts.selected = accounts.first().map(|account| account.uuid);
+}
+
+/// Puts `list` in the model as if the backend had sent it, the first one
+/// selected. Nothing of it is on disk: the backend does not know these.
+pub fn with_instances(app: &mut App, list: &[Instance]) {
+    app.model.instances = list.iter().map(|instance| Listed { instance: instance.clone(), mods: None, worlds: 0 }).collect();
+    app.model.selected = list.first().map(|instance| instance.id.clone());
+    app.model.lock = None;
+}
+
+pub fn instance(id: &str, name: &str, minecraft: &str) -> Instance {
+    Instance::new(id.into(), name.into(), minecraft.into())
+}
+
+/// The selected instance as the model holds it, to change what a test needs in it.
+pub fn current(app: &mut App) -> &mut Instance {
+    app.model.current_mut().expect("an instance is selected and listed")
 }
 
 /// Draws frames until `done` holds, giving the backend time to answer in between.

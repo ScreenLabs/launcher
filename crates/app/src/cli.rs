@@ -10,8 +10,12 @@ use launcher::{
     dirs::Dirs,
     http,
     install::{Progress, ProgressUpdate},
-    launch, mods, pack, ping, servers,
+    instances::{self, Instance},
+    launch, mods,
+    pack::{self, Pack},
+    ping, servers,
     update::{self, Outcome},
+    versions::{self, Offered, Sources},
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
@@ -22,13 +26,18 @@ Sem comando abre a janela.
 
   ping                         mostra o status do servidor do pack
   update                       procura um launcher mais novo e instala
-  mods [versão]                mostra quais mods o pack instala
-  prepare [versão]             baixa jogo, Java e mods, sem abrir
-  launch [versão] [opções]     baixa o que falta e abre o jogo
+  instances                    lista as instâncias (* marca a selecionada)
+  mods [instância]             mostra quais mods a instância recebe
+  prepare [instância]          baixa jogo, Java e mods, sem abrir
+  launch [instância] [opções]  baixa o que falta e abre o jogo
       --no-connect             abre no menu, sem entrar no servidor
       --fake-session           (só build de desenvolvimento) sem conta:
                                o jogo abre mas não entra em servidor
       --account <nome>     abre com essa conta guardada (padrão: a selecionada)
+
+A instância vale pelo nome da pasta ou pelo nome dela; sem ela, a selecionada.
+Uma versão do Minecraft no lugar (1.20.1, por exemplo) usa a instância dessa
+versão; prepare e launch criam uma quando ainda não há.
 ";
 
 pub fn run(arguments: &[String]) -> ExitCode {
@@ -49,7 +58,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
     let flags: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| a.starts_with("--")).collect();
     let mut words = arguments.iter().map(String::as_str).filter(|a| !a.starts_with("--"));
     let command = words.next();
-    let version = words.next();
+    let word = words.next();
 
     if command == Some("update") {
         return self_update().await;
@@ -59,13 +68,6 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
     let client = http::client();
     let pack = pack::load(&client, &dirs).await;
     let mut config = Config::load(&dirs);
-    if let Some(version) = version {
-        if !pack.versions.iter().any(|listed| listed == version) {
-            return Err(format!("o pack não lista a versão {version}; versões: {}", pack.versions.join(", ")));
-        }
-        config.version = Some(version.to_string());
-    }
-    let mc_version = pack.version_or_default(config.version.as_deref()).to_string();
 
     match command {
         Some("ping") => {
@@ -77,21 +79,32 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             println!("  mensagem:  {}", status.motd.replace('\n', " | "));
             Ok(())
         },
+        Some("instances") => {
+            let list = settle(&dirs, &pack, &mut config)?;
+            let selected = instances::selected(&list, config.selected_instance.as_deref()).map(|instance| instance.id.as_str());
+            for line in instance_lines(&list, selected, &pack) {
+                println!("{line}");
+            }
+            Ok(())
+        },
         Some("mods") => {
-            let lock = mods::resolve(&client, &pack, config.extras(), &mc_version, None).await.map_err(text)?;
+            let (instance, _) = choose_instance(&client, &dirs, &pack, &mut config, word, false).await?;
+            let lock = mods::resolve(&client, &pack, instance.extras(), &instance.minecraft, None).await.map_err(text)?;
             print_lock(&lock);
             Ok(())
         },
         Some("prepare") => {
-            let prepared = backend::prepare(&client, &dirs, &pack, &config, false, &progress_printer()).await.map_err(text)?;
-            println!("pronto: Minecraft {} em {}", prepared.mc_version, prepared.instance.display());
+            let (instance, options_from) = choose_instance(&client, &dirs, &pack, &mut config, word, true).await?;
+            let prepared =
+                backend::prepare(&client, &dirs, &pack, &config, &instance, options_from.as_deref(), false, &progress_printer())
+                    .await
+                    .map_err(text)?;
+            println!("pronto: {} (Minecraft {}) em {}", prepared.instance.name, prepared.instance.minecraft, prepared.folder.display());
             println!("  java:        {}", prepared.files.java.display());
             println!("  bibliotecas: {}", prepared.files.classpath.len());
             print_lock(&prepared.lock);
-            match servers::list_servers(&prepared.instance.join("servers.dat")) {
-                Some(list) => println!("  servidores:  {}", list.iter().map(|(n, ip)| format!("{n} ({ip})")).collect::<Vec<_>>().join(", ")),
-                None => println!("  servidores:  (lista ilegível)"),
-            }
+            let listed = servers::list_servers(&prepared.folder.join("servers.dat"));
+            println!("{}", servers_line(pack.covers(&prepared.instance.minecraft), listed));
             Ok(())
         },
         Some("launch") => {
@@ -109,11 +122,22 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
                 account::session(&client, account).await.map_err(text)?
             };
             let connect = !flags.contains(&"--no-connect");
-            let mut launched =
-                backend::prepare_and_launch(&client, &dirs, &pack, &config, &session, connect, false, &progress_printer())
-                    .await
-                    .map_err(text)?;
-            println!("jogo iniciado (Minecraft {})", launched.mc_version);
+            let (instance, options_from) = choose_instance(&client, &dirs, &pack, &mut config, word, true).await?;
+            let mut launched = backend::prepare_and_launch(
+                &client,
+                &dirs,
+                &pack,
+                &config,
+                &instance,
+                options_from.as_deref(),
+                &session,
+                connect,
+                false,
+                &progress_printer(),
+            )
+            .await
+            .map_err(text)?;
+            println!("jogo iniciado: {} (Minecraft {})", launched.instance.name, launched.instance.minecraft);
 
             let token: Arc<str> = session.secret().into();
             let stdout = launched.child.stdout.take().map(|out| tokio::spawn(echo(out, Arc::clone(&token))));
@@ -131,6 +155,106 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
         },
         Some(other) => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
     }
+}
+
+/// Leaves the data folder as the window leaves it when it opens (old
+/// version folders adopted, an instance there for the network) and lists
+/// the instances.
+fn settle(dirs: &Dirs, pack: &Pack, config: &mut Config) -> Result<Vec<Instance>, String> {
+    let selected = config.selected_instance.clone();
+    instances::adopt(dirs, config, pack);
+    instances::ensure_network(dirs, config, pack).map_err(text)?;
+    if config.selected_instance != selected {
+        config.save(dirs).map_err(text)?;
+    }
+    Ok(instances::list(dirs))
+}
+
+/// What a word after a command turned out to be.
+#[derive(Debug, PartialEq, Eq)]
+enum Resolved {
+    Existing(Instance),
+    /// A Minecraft version nobody has an instance of: one to be made.
+    Create { name: String, minecraft: String },
+    Unknown,
+}
+
+/// `word` is an instance (its folder, its name, or its Minecraft version)
+/// or, failing that, one of the versions an instance can be made for.
+fn resolve(list: &[Instance], offered: &[Offered], word: &str) -> Resolved {
+    if let Some(found) = instances::find(list, word) {
+        return Resolved::Existing(found.clone());
+    }
+    match offered.iter().any(|offered| offered.minecraft == word) {
+        true => Resolved::Create { name: instances::free_name(&format!("Minecraft {word}"), list), minecraft: word.to_string() },
+        false => Resolved::Unknown,
+    }
+}
+
+/// The instance a command works on: the one `word` names, or the selected
+/// one. A Minecraft version with no instance gets one made, when `create`;
+/// otherwise it is only described, with nothing put on disk. The word never
+/// changes which instance is the selected one. The second value is the
+/// instance whose `options.txt` a new one starts with.
+async fn choose_instance(
+    client: &http::Client,
+    dirs: &Dirs,
+    pack: &Pack,
+    config: &mut Config,
+    word: Option<&str>,
+    create: bool,
+) -> Result<(Instance, Option<String>), String> {
+    let list = settle(dirs, pack, config)?;
+    let instance = match word {
+        None => instances::selected(&list, config.selected_instance.as_deref()).cloned().ok_or("não há instância nenhuma")?,
+        Some(word) => {
+            // The versions are only asked for when no instance answers to the word.
+            let offered = match instances::find(&list, word) {
+                Some(_) => Vec::new(),
+                None => versions::fetch(client, dirs, &Sources::official(), pack).await,
+            };
+            match resolve(&list, &offered, word) {
+                Resolved::Existing(instance) => instance,
+                Resolved::Create { name, minecraft } if create => {
+                    let made = instances::create(dirs, &name, &minecraft).map_err(text)?;
+                    println!("instância nova: {} (pasta {})", made.name, made.id);
+                    made
+                },
+                Resolved::Create { name, minecraft } => Instance::new(String::new(), name, minecraft),
+                Resolved::Unknown => {
+                    let ids: Vec<&str> = list.iter().map(|instance| instance.id.as_str()).collect();
+                    return Err(format!("não achei instância nem versão \"{word}\"; instâncias: {}", ids.join(", ")));
+                },
+            }
+        },
+    };
+    let options_from = instances::played_last(&list, &instance.id).map(|played| played.id.clone());
+    Ok((instance, options_from))
+}
+
+/// The line of `prepare` about the game's server list. Only an instance the
+/// pack covers has one written by the launcher.
+fn servers_line(covered: bool, listed: Option<Vec<(String, String)>>) -> String {
+    let said = match (covered, listed) {
+        (false, _) => "(o pack não vale nesta versão: a lista do jogo não é mexida)".to_string(),
+        (true, Some(list)) => list.iter().map(|(name, address)| format!("{name} ({address})")).collect::<Vec<_>>().join(", "),
+        (true, None) => "(lista ilegível)".to_string(),
+    };
+    format!("  servidores:  {said}")
+}
+
+/// One line per instance for the `instances` command: `*` on the selected
+/// one, its folder, its name, its Minecraft version, and whether the pack
+/// goes into it.
+fn instance_lines(list: &[Instance], selected: Option<&str>, pack: &Pack) -> Vec<String> {
+    let width = |of: fn(&Instance) -> &str| list.iter().map(|instance| of(instance).chars().count()).max().unwrap_or(0);
+    let (ids, names, versions) = (width(|instance| &instance.id), width(|instance| &instance.name), width(|instance| &instance.minecraft));
+    let line = |instance: &Instance| {
+        let mark = if Some(instance.id.as_str()) == selected { '*' } else { ' ' };
+        let network = if pack.covers(&instance.minecraft) { format!("({})", instances::NETWORK_NAME) } else { String::new() };
+        format!("{mark} {:ids$}  {:names$}  {:versions$}  {network}", instance.id, instance.name, instance.minecraft).trim_end().to_string()
+    };
+    list.iter().map(line).collect()
 }
 
 /// The same update the window does when it opens, with the answer in words.
@@ -196,6 +320,47 @@ mod tests {
 
         let mut arguments = strings(&["launch", "--account"]);
         assert_eq!(take_option(&mut arguments, "--account"), Err("--account precisa de um nome".to_string()));
+    }
+
+    fn new(id: &str, name: &str, minecraft: &str) -> Instance {
+        Instance::new(id.into(), name.into(), minecraft.into())
+    }
+
+    #[test]
+    fn a_word_is_an_instance_or_a_version_to_make_one_for() {
+        let list = [new("rede-screen", "Rede Screen", "1.21.11"), new("minecraft-1-20-1", "Minecraft 1.20.1", "1.19.4")];
+        let offered: Vec<Offered> = ["1.21.11", "1.20.1", "1.19.4"].iter().map(|version| Offered { minecraft: version.to_string(), in_pack: false }).collect();
+
+        assert_eq!(resolve(&list, &offered, "rede screen"), Resolved::Existing(list[0].clone()));
+        assert_eq!(resolve(&list, &offered, "1.21.11"), Resolved::Existing(list[0].clone()), "the instance of that version");
+        // No instance of 1.20.1: one is made, under a name nobody has.
+        let made = Resolved::Create { name: "Minecraft 1.20.1 2".into(), minecraft: "1.20.1".into() };
+        assert_eq!(resolve(&list, &offered, "1.20.1"), made);
+        assert_eq!(resolve(&list[..1], &offered, "1.20.1"), Resolved::Create { name: "Minecraft 1.20.1".into(), minecraft: "1.20.1".into() });
+        assert_eq!(resolve(&list, &offered, "1.8.9"), Resolved::Unknown, "a version the launcher does not offer");
+        assert_eq!(resolve(&list, &offered, "nada"), Resolved::Unknown);
+        assert_eq!(resolve(&list, &[], "1.20.1"), Resolved::Unknown);
+    }
+
+    #[test]
+    fn the_list_marks_the_selected_and_the_networks_instances() {
+        let list = [new("rede-screen", "Rede Screen", "1.21.11"), new("criativo", "Criativo", "1.20.1")];
+        let pack = Pack::embedded();
+        assert_eq!(
+            instance_lines(&list, Some("criativo"), &pack),
+            ["  rede-screen  Rede Screen  1.21.11  (Rede Screen)", "* criativo     Criativo     1.20.1"]
+        );
+        assert!(instance_lines(&[], None, &pack).is_empty());
+    }
+
+    #[test]
+    fn the_servers_line_tells_an_untouched_list_from_a_broken_one() {
+        let list = vec![("Rede Screen".to_string(), "redescreen.com".to_string()), ("Outro".to_string(), "exemplo.com".to_string())];
+        assert_eq!(servers_line(true, Some(list.clone())), "  servidores:  Rede Screen (redescreen.com), Outro (exemplo.com)");
+        assert_eq!(servers_line(true, None), "  servidores:  (lista ilegível)");
+        // Outside the pack the launcher writes no list: there being none is not a fault.
+        assert_eq!(servers_line(false, None), "  servidores:  (o pack não vale nesta versão: a lista do jogo não é mexida)");
+        assert_eq!(servers_line(false, Some(list)), "  servidores:  (o pack não vale nesta versão: a lista do jogo não é mexida)");
     }
 }
 

@@ -44,10 +44,15 @@ impl Dirs {
         self.root.join("runtimes")
     }
 
-    /// Game folder of one Minecraft version. Each version has its own so a
-    /// newer world or `options.txt` is never opened by an older game.
-    pub fn instance(&self, mc_version: &str) -> PathBuf {
-        self.root.join("instances").join(mc_version)
+    /// Where every instance has its folder.
+    pub fn instances(&self) -> PathBuf {
+        self.root.join("instances")
+    }
+
+    /// Game folder of one instance, named by its id. Each instance has its
+    /// own so a world or `options.txt` is never opened by another game.
+    pub fn instance(&self, id: &str) -> PathBuf {
+        self.instances().join(id)
     }
 
     pub fn config_file(&self) -> PathBuf {

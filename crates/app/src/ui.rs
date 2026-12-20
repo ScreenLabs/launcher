@@ -16,7 +16,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke, StrokeKind};
+use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke};
 use launcher::{
     account::{IS_DEV_CLIENT_ID, MICROSOFT_LOGIN},
     accounts::Accounts,
@@ -42,7 +42,6 @@ const STORE_URL: &str = "https://loja.redescreen.com";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Play,
-    Content(Kind),
     Instances,
     Logs,
     Settings,
@@ -52,9 +51,6 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Tab::Play => "Jogar",
-            Tab::Content(Kind::Mod) => "Mods",
-            Tab::Content(Kind::Resourcepack) => "Texturas",
-            Tab::Content(Kind::Shader) => "Shaders",
             Tab::Instances => "Instâncias",
             Tab::Logs => "Logs",
             Tab::Settings => "Ajustes",
@@ -84,17 +80,18 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
 
 /// Development builds can open on another screen, to take pictures of each
 /// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|logs|ajustes`.
-fn first_screen() -> (Tab, mods::View) {
+fn first_screen() -> (Tab, mods::View, instances::View) {
+    use instances::{Part::Content, View::{Inside, List}};
     let wanted = if cfg!(debug_assertions) { std::env::var("SCREEN_LAUNCHER_TAB").unwrap_or_default() } else { String::new() };
     match wanted.as_str() {
-        "mods" => (Tab::Content(Kind::Mod), mods::View::Installed),
-        "texturas" => (Tab::Content(Kind::Resourcepack), mods::View::Installed),
-        "shaders" => (Tab::Content(Kind::Shader), mods::View::Installed),
-        "buscar" => (Tab::Content(Kind::Mod), mods::View::Modrinth),
-        "instancias" => (Tab::Instances, mods::View::Installed),
-        "logs" => (Tab::Logs, mods::View::Installed),
-        "ajustes" => (Tab::Settings, mods::View::Installed),
-        _ => (Tab::Play, mods::View::Installed),
+        "mods" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Mod))),
+        "texturas" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Resourcepack))),
+        "shaders" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Shader))),
+        "buscar" => (Tab::Instances, mods::View::Modrinth, Inside(Content(Kind::Mod))),
+        "instancias" => (Tab::Instances, mods::View::Installed, List),
+        "logs" => (Tab::Logs, mods::View::Installed, List),
+        "ajustes" => (Tab::Settings, mods::View::Installed, List),
+        _ => (Tab::Play, mods::View::Installed, List),
     }
 }
 
@@ -169,6 +166,7 @@ impl App {
         // What an instance can be made for, as far as this machine knows
         // without asking: the pack's versions, and the list kept from the last time.
         let model = Model { versions: versions::kept(&dirs, &pack), ..Model::default() };
+        let (tab, mods_view, _) = first_screen();
         App {
             backend,
             dirs,
@@ -176,8 +174,8 @@ impl App {
             exe,
             art: Art::load(ctx),
             model,
-            tab: first_screen().0,
-            mods_view: first_screen().1,
+            tab,
+            mods_view,
             instances_view: instances::View::List,
             new_instance: None,
             deleting: None,
@@ -267,7 +265,10 @@ impl App {
             Event::Instances { selected, .. } => {
                 // Inside an instance, another one taking its place starts at its
                 // first part: the worlds on screen were asked for the old one.
-                if *selected != self.model.selected && matches!(self.instances_view, instances::View::Inside(_)) {
+                if self.model.selected.is_none() && self.tab == Tab::Instances && selected.is_some() {
+                    // Development shortcuts need the first instance before opening its content.
+                    self.instances_view = first_screen().2;
+                } else if *selected != self.model.selected && matches!(self.instances_view, instances::View::Inside(_)) {
                     self.instances_view = instances::View::Inside(instances::Part::Content(Kind::Mod));
                 }
             },
@@ -359,12 +360,9 @@ impl App {
         ui.add_space(20.0);
 
         self.nav_item(ui, Tab::Play, Icon::Play);
-        self.nav_item(ui, Tab::Content(Kind::Mod), Icon::Blocks);
-        self.nav_item(ui, Tab::Content(Kind::Resourcepack), Icon::Layers);
-        self.nav_item(ui, Tab::Content(Kind::Shader), Icon::Sun);
+        self.nav_item(ui, Tab::Instances, Icon::Folder);
         link_item(ui, "Loja", Icon::Bag, STORE_URL);
         section(ui, "LAUNCHER");
-        self.nav_item(ui, Tab::Instances, Icon::Folder);
         self.nav_item(ui, Tab::Logs, Icon::Lines);
         self.nav_item(ui, Tab::Settings, Icon::Sliders);
 
@@ -531,7 +529,6 @@ impl App {
             self.error_banner(ui);
             match self.tab {
                 Tab::Play => play::show(self, ui),
-                Tab::Content(kind) => mods::show(self, ui, kind),
                 Tab::Instances => instances::show(self, ui),
                 Tab::Logs => logs::show(self, ui),
                 Tab::Settings => settings::show(self, ui),
@@ -736,9 +733,6 @@ fn progress(ui: &mut egui::Ui, model: &Model) {
 #[derive(Clone, Copy)]
 enum Icon {
     Play,
-    Blocks,
-    Layers,
-    Sun,
     Bag,
     Lines,
     Folder,
@@ -760,26 +754,6 @@ impl Icon {
         match self {
             Icon::Play => {
                 painter.add(egui::Shape::closed_line(vec![at(7.0, 4.0), at(20.0, 12.0), at(7.0, 20.0)], stroke));
-            },
-            Icon::Blocks => {
-                for (x, y) in [(3.5, 3.5), (13.5, 3.5), (3.5, 13.5), (13.5, 13.5)] {
-                    let square = egui::Rect::from_min_size(at(x, y), egui::Vec2::splat(7.0 * unit));
-                    painter.rect_stroke(square, 1.5, stroke, StrokeKind::Middle);
-                }
-            },
-            Icon::Layers => {
-                painter.add(egui::Shape::closed_line(vec![at(2.0, 7.0), at(12.0, 2.0), at(22.0, 7.0), at(12.0, 12.0)], stroke));
-                for y in [12.0, 17.0] {
-                    line((2.0, y), (12.0, y + 5.0));
-                    line((12.0, y + 5.0), (22.0, y));
-                }
-            },
-            Icon::Sun => {
-                painter.circle_stroke(rect.center(), 5.0 * unit, stroke);
-                for i in 0..8 {
-                    let ray = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4) * unit;
-                    painter.line_segment([rect.center() + ray * 8.0, rect.center() + ray * 11.0], stroke);
-                }
             },
             Icon::Bag => {
                 painter.add(egui::Shape::closed_line(

@@ -37,7 +37,16 @@ fn screen(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
         ui.add_space(6.0);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
-            asked = ui.horizontal(|ui| action(app, ui)).inner;
+            let state = situation(&app.model, app.microsoft_login, app.offline_form);
+            let has_play_button = matches!(state, Situation::Playing(_) | Situation::Ready(_));
+            asked = ui.horizontal(|ui| action(app, ui, &state)).inner;
+            if has_play_button {
+                if let Some(line) = line(&state, connects(app), &app.pack.server.address) {
+                    hint(ui, &line);
+                }
+            } else if app.model.current().is_some() && let Some(select) = chooser(app, ui) {
+                asked = Some(select);
+            }
         });
         if !app.model.games.is_empty() {
             ui.add_space(6.0);
@@ -46,9 +55,7 @@ fn screen(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
             }
         }
         ui.add_space(6.0);
-        if let Some(select) = options(app, ui) {
-            asked = Some(select);
-        }
+        options(app, ui);
         ui.add_space(14.0);
     });
     asked
@@ -149,10 +156,8 @@ pub fn play_command(app: &App) -> Option<Command> {
 }
 
 /// The button's card. What its buttons ask the backend for is returned.
-fn action(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
+fn action(app: &mut App, ui: &mut egui::Ui, situation: &Situation) -> Option<Command> {
     let connect = connects(app);
-    let situation = situation(&app.model, app.microsoft_login, app.offline_form);
-    let line = line(&situation, connect, &app.pack.server.address).unwrap_or_default();
     match situation {
         Situation::Preparing => {
             preparing(ui, app.model.progress.as_ref());
@@ -162,24 +167,19 @@ fn action(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
             preparing(ui, None);
             None
         },
-        Situation::SignIn(kind) => sign_in(app, ui, kind),
+        Situation::SignIn(kind) => sign_in(app, ui, *kind),
         Situation::LoginAgain(_) => {
             let asked = ui.add(theme::hero_button("Entrar de novo", 200.0)).clicked().then_some(Command::Login);
             match &app.model.login_url {
                 Some(url) => accounts::login_link(ui, url),
-                None => hint(ui, &line),
+                None => hint(ui, &line(situation, connect, &app.pack.server.address).unwrap_or_default()),
             }
             asked
         },
-        Situation::Playing(_) => {
-            ui.add_enabled(false, play_button(connect));
-            hint(ui, &line);
-            None
-        },
-        Situation::Ready(account) => {
-            let asked = ui.add(play_button(connect)).clicked().then_some(Command::Play { account: account.uuid, connect });
-            hint(ui, &line);
-            asked
+        Situation::Playing(account) | Situation::Ready(account) => {
+            let ready = matches!(situation, Situation::Ready(_));
+            let play = ui.add_enabled(ready, play_button(connect)).clicked().then_some(Command::Play { account: account.uuid, connect });
+            chooser(app, ui).or(play)
         },
     }
 }
@@ -305,14 +305,28 @@ fn option(ui: &mut egui::Ui, title: &str, detail: &str, control: impl FnOnce(&mu
     });
 }
 
-/// The two choices under the button. Picking another instance is asked of
-/// the backend, and comes back; the switch is saved right here.
-fn options(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
-    let unlocked = !app.model.preparing;
-    let covered = app.covered();
+fn chooser(app: &App, ui: &mut egui::Ui) -> Option<Command> {
     let current = app.model.current().map(|instance| instance.id.clone());
     let label = app.model.current().map(|instance| instance_label(&instance.name, &instance.minecraft)).unwrap_or_default();
     let mut chosen = current.clone();
+    ui.vertical(|ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.label(theme::muted("Instância", 13.0));
+        ui.add_enabled_ui(!app.model.preparing && current.is_some(), |ui| {
+            egui::ComboBox::from_id_salt("instancia").width(250.0).truncate().selected_text(label).show_ui(ui, |ui| {
+                for listed in &app.model.instances {
+                    let instance = &listed.instance;
+                    ui.selectable_value(&mut chosen, Some(instance.id.clone()), instance_label(&instance.name, &instance.minecraft));
+                }
+            });
+        });
+    });
+    chosen.filter(|chosen| Some(chosen) != current.as_ref()).map(Command::SelectInstance)
+}
+
+fn options(app: &mut App, ui: &mut egui::Ui) {
+    let unlocked = !app.model.preparing;
+    let covered = app.covered();
     let mut connect = connects(app);
     let straight_in = match covered {
         true => format!("O jogo abre e já conecta em {}.", app.pack.server.address),
@@ -321,17 +335,6 @@ fn options(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
 
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        option(ui, "Instância", "Cada instância tem a própria pasta, com mundos, mods e opções.", |ui| {
-            ui.add_enabled_ui(unlocked && current.is_some(), |ui| {
-                egui::ComboBox::from_id_salt("instancia").width(220.0).truncate().selected_text(label).show_ui(ui, |ui| {
-                    for listed in &app.model.instances {
-                        let instance = &listed.instance;
-                        ui.selectable_value(&mut chosen, Some(instance.id.clone()), instance_label(&instance.name, &instance.minecraft));
-                    }
-                });
-            });
-        });
-        ui.separator();
         option(ui, "Entrar direto no servidor", &straight_in, |ui| {
             ui.add_enabled_ui(unlocked && covered, |ui| toggle(ui, &mut connect, "Entrar direto no servidor"));
         });
@@ -342,7 +345,6 @@ fn options(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
         app.model.config.connect_on_launch = connect;
         app.save_config();
     }
-    chosen.filter(|chosen| Some(chosen) != current.as_ref()).map(Command::SelectInstance)
 }
 
 /// An on/off switch.
@@ -503,7 +505,9 @@ mod tests {
         harness.run_steps(2);
         assert_eq!(count(&harness, "Versão do Minecraft"), 0);
         assert_eq!(count(&harness, "Instância"), 1);
-        assert_eq!(count(&harness, "Cada instância tem a própria pasta, com mundos, mods e opções."), 1);
+        let play = button(&harness, "Jogar no Screen").rect();
+        let chooser = harness.get_by_role(Role::ComboBox).rect();
+        assert!(chooser.left() > play.right() && chooser.top() < play.bottom());
         assert_eq!(harness.get_by_role(Role::ComboBox).value().as_deref(), Some("Rede Screen · 1.21.11"));
 
         harness.get_by_role(Role::ComboBox).click();

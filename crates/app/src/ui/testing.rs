@@ -37,6 +37,7 @@ impl TestApp {
         // `SCREEN_LAUNCHER_TAB` must not decide where a test starts.
         app.tab = Tab::Play;
         app.mods_view = mods::View::Installed;
+        app.instances_view = instances::View::List;
         // A ping would reach the network: this one is always just done.
         app.last_ping = Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
         // Without a published pack this reaches no one: it only makes the

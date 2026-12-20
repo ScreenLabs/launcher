@@ -74,7 +74,7 @@ pub fn delete_modal(app: &mut App, ui: &egui::Ui) {
 
 /// Draws the screen. What the player asked for comes back instead of being
 /// sent, so the screen can be drawn with nothing behind it.
-fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
+pub(super) fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
     let mut asked = Vec::new();
     match app.instances_view {
         View::List => list(app, ui, &mut asked),
@@ -103,7 +103,9 @@ fn list(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
             }
             for (index, listed) in app.model.instances.iter().enumerate() {
                 if index > 0 {
+                    ui.add_space(6.0);
                     ui.separator();
+                    ui.add_space(6.0);
                 }
                 if row(app, ui, listed, now) {
                     open = Some(listed.instance.id.clone());
@@ -126,6 +128,7 @@ fn list(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
             app.model.selected = Some(id.clone());
             asked.push(Command::SelectInstance(id));
         }
+        app.mods_view = mods::View::Installed;
         app.instances_view = View::Inside(Part::Content(Kind::Mod));
     }
 }
@@ -208,13 +211,13 @@ const PARTS: [(Part, &str); 5] = [
 /// beside it, and one of its parts.
 fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>) {
     let Some(instance) = app.model.current().cloned() else {
-        // Nothing to be inside of: the instance went away.
         app.instances_view = View::List;
         return list(app, ui, asked);
     };
     if ui.add(egui::Button::new(theme::muted("‹ Instâncias", 13.5)).frame(false)).clicked() {
         app.instances_view = View::List;
     }
+    ui.add_space(6.0);
     let mut play = false;
     heading(ui, &instance.name, &format!("Fabric {}", instance.minecraft), |ui| {
         play = ui.add(theme::primary_button("Jogar")).clicked();
@@ -242,9 +245,10 @@ fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>
         }
     });
     if let Some(kind) = switch.filter(|_| !one_line) {
+        ui.add_space(6.0);
         ui.horizontal(|ui| mods::view_switch(app, ui, kind));
     }
-    ui.add_space(10.0);
+    ui.add_space(16.0);
     if chosen != part {
         app.instances_view = View::Inside(chosen);
         if chosen == Part::Worlds {

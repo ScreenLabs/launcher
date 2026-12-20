@@ -1,0 +1,511 @@
+//! The accounts: the menu behind the pill at the top right, the Settings
+//! card, and the nick field that creates an offline account.
+
+use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, RectAlign, Sense, UiBuilder};
+use launcher::{
+    accounts::{AccountKind, Accounts},
+    backend::Command,
+};
+use uuid::Uuid;
+
+use super::{App, Icon, Tab, model::Model, pill_frame, settings, tag};
+use crate::theme;
+
+const MENU_WIDTH: f32 = 250.0;
+pub(super) const NICK_HINT: &str = "Nick, de 3 a 16 caracteres";
+
+/// The pill at the top right and the menu it opens. Laid out from the right.
+pub fn menu(app: &mut App, ui: &mut egui::Ui) {
+    let label = pill_label(&app.model);
+    let mut pill = pill_frame().begin(ui);
+    pill.content_ui.spacing_mut().item_spacing.x = 7.0;
+    pill.content_ui.horizontal(|ui| match &label {
+        // Laid out from the right: the name goes in first so it ends up after the square.
+        PillLabel::Account { initial, name } => {
+            ui.label(theme::bold(name, 13.5));
+            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), Sense::hover());
+            ui.painter().rect_filled(rect, 6.0, theme::PRIMARY);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(12.0), theme::ON_INK);
+        },
+        PillLabel::NoAccount => {
+            ui.label(theme::muted("Sem conta", 13.5));
+        },
+    });
+    let response = pill.allocate_space(ui).interact(Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label.text()));
+    if response.hovered() {
+        pill.frame.fill = theme::FILL_2;
+    }
+    pill.paint(ui);
+
+    egui::Popup::menu(&response).align(RectAlign::BOTTOM_END).gap(6.0).show(|ui| menu_items(app, ui));
+}
+
+/// What the menu lists, top to bottom. Every choice closes it.
+fn menu_items(app: &mut App, ui: &mut egui::Ui) {
+    ui.set_width(MENU_WIDTH);
+    for row in rows(&app.model) {
+        if menu_row(ui, &row).clicked() {
+            app.backend.send(Command::SelectAccount(row.uuid));
+            ui.close();
+        }
+    }
+    ui.separator();
+    if app.microsoft_login && ui.button("+ Conta Microsoft").clicked() {
+        app.backend.send(Command::Login);
+        ui.close();
+    }
+    if ui.button("+ Conta offline").clicked() {
+        app.tab = Tab::Settings;
+        ui.close();
+    }
+    if ui.button("Gerenciar contas").clicked() {
+        app.tab = Tab::Settings;
+        ui.close();
+    }
+}
+
+/// One account in the menu: the mark, the name, a dot while its game is
+/// open, and its tag on the right. The whole line is the button.
+fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.selected, &row.name));
+    if response.hovered() {
+        ui.painter().rect_filled(rect, 8.0, theme::FILL_2);
+    }
+    let inside = rect.shrink2(egui::vec2(10.0, 0.0));
+    let mut line = ui.new_child(UiBuilder::new().max_rect(inside).layout(Layout::left_to_right(Align::Center)));
+    line.spacing_mut().item_spacing.x = 7.0;
+    check_mark(&mut line, row.selected);
+    line.label(theme::bold(&row.name, 14.0));
+    if row.playing {
+        theme::dot(&mut line, theme::GOOD);
+    }
+    if let Some(tag) = row.tag {
+        line.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.label(theme::bold(tag.text(), 12.5).color(tag.color()));
+        });
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// `✓` beside the selected account; the same room left empty beside the others,
+/// so the names line up.
+fn check_mark(ui: &mut egui::Ui, selected: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
+    if selected {
+        Icon::Check.paint(ui.painter(), rect, theme::PRIMARY);
+    }
+}
+
+/// The "Contas" card of the Settings screen.
+pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
+    let rows = rows(&app.model);
+    let mut remove = None;
+    let mut login = false;
+    settings::section(ui, "Contas", "A conta marcada é a que o botão Jogar usa.", |_| {}, |ui| {
+        ui.add_space(4.0);
+        if rows.is_empty() {
+            ui.label(theme::muted("Nenhuma conta ainda.", 13.5));
+        }
+        for row in &rows {
+            ui.horizontal(|ui| {
+                check_mark(ui, row.selected);
+                ui.label(theme::bold(&row.name, 14.5));
+                if let Some(kind) = row.tag {
+                    tag(ui, kind.text(), kind.color());
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let button = ui
+                        .add_enabled(!row.playing, egui::Button::new("Remover"))
+                        .on_disabled_hover_text("Feche o jogo dessa conta primeiro");
+                    if button.clicked() {
+                        remove = Some(row.uuid);
+                    }
+                });
+            });
+        }
+        ui.separator();
+        if app.microsoft_login {
+            login = ui.button("Adicionar conta Microsoft").clicked();
+        }
+        nick_form(app, ui, "Adicionar conta offline");
+    });
+    if let Some(uuid) = remove {
+        app.backend.send(Command::RemoveAccount(uuid));
+    }
+    if login {
+        app.backend.send(Command::Login);
+    }
+}
+
+/// A nick field and a `button` that creates an offline account with it.
+/// Enter in the field counts as the button. True when an account was asked for.
+pub fn nick_form(app: &mut App, ui: &mut egui::Ui, button: &str) -> bool {
+    let mut submitted = false;
+    ui.vertical(|ui| {
+        let check = ui
+            .horizontal(|ui| {
+                let field = egui::TextEdit::singleline(&mut app.nick_text)
+                    .hint_text(NICK_HINT)
+                    .margin(Margin::symmetric(12, 8))
+                    .desired_width(220.0);
+                let field = ui.add(field);
+                let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                let check = nick_check(&app.model.accounts, &app.nick_text);
+                let clicked = ui.add_enabled(check.ready, theme::primary_button(button)).clicked();
+                submitted = check.ready && (clicked || entered);
+                if entered && !check.ready {
+                    // Enter on a nick that can't be used: keep typing.
+                    field.request_focus();
+                }
+                check
+            })
+            .inner;
+        if let Some(message) = check.message {
+            ui.label(theme::text(message, 13.0).color(theme::BAD));
+        }
+    });
+    if !submitted {
+        return false;
+    }
+    let nick = app.nick_text.trim().to_string();
+    app.backend.send(Command::AddOffline(nick));
+    app.nick_text.clear();
+    true
+}
+
+/// What the pill at the top right says.
+#[derive(Debug, PartialEq, Eq)]
+enum PillLabel {
+    Account { initial: String, name: String },
+    NoAccount,
+}
+
+impl PillLabel {
+    fn text(&self) -> &str {
+        match self {
+            PillLabel::Account { name, .. } => name,
+            PillLabel::NoAccount => "Sem conta",
+        }
+    }
+}
+
+fn pill_label(model: &Model) -> PillLabel {
+    match model.selected_account() {
+        Some(account) => PillLabel::Account {
+            initial: account.name.chars().next().unwrap_or('?').to_uppercase().to_string(),
+            name: account.name.clone(),
+        },
+        None => PillLabel::NoAccount,
+    }
+}
+
+/// One account as the menu and the Settings card show it.
+#[derive(Debug, PartialEq, Eq)]
+struct Row {
+    uuid: Uuid,
+    name: String,
+    /// The one the Play button uses.
+    selected: bool,
+    /// It has a game open, so it can't be removed.
+    playing: bool,
+    tag: Option<Tag>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tag {
+    Offline,
+    /// A Microsoft account whose session ended.
+    LoginAgain,
+}
+
+impl Tag {
+    fn text(self) -> &'static str {
+        match self {
+            Tag::Offline => "offline",
+            Tag::LoginAgain => "entre de novo",
+        }
+    }
+
+    fn color(self) -> Color32 {
+        match self {
+            Tag::Offline => theme::MUTED,
+            Tag::LoginAgain => theme::BAD,
+        }
+    }
+}
+
+/// The accounts in the order of the list. Only Microsoft sessions expire,
+/// so an account has one tag at most.
+fn rows(model: &Model) -> Vec<Row> {
+    let selected = model.selected_account().map(|account| account.uuid);
+    model
+        .accounts
+        .accounts
+        .iter()
+        .map(|account| Row {
+            uuid: account.uuid,
+            name: account.name.clone(),
+            selected: selected == Some(account.uuid),
+            playing: model.game_of(account.uuid).is_some(),
+            tag: match account.kind {
+                AccountKind::Offline => Some(Tag::Offline),
+                AccountKind::Microsoft if model.needs_login(account.uuid) => Some(Tag::LoginAgain),
+                AccountKind::Microsoft => None,
+            },
+        })
+        .collect()
+}
+
+/// What the nick form says about what is typed.
+#[derive(Debug, PartialEq, Eq)]
+struct NickCheck {
+    /// Why the nick can't be used; nothing while the field is empty.
+    message: Option<String>,
+    /// The button is enabled.
+    ready: bool,
+}
+
+fn nick_check(accounts: &Accounts, typed: &str) -> NickCheck {
+    let problem = accounts.nick_problem(typed);
+    NickCheck {
+        message: problem.filter(|_| !typed.is_empty()).map(|problem| problem.to_string()),
+        ready: problem.is_none(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use launcher::accounts::Account;
+
+    use super::*;
+    use crate::ui::testing::{app, button, count, game, harness, is_enabled, microsoft, nick_field, offline, step_until, window, with_accounts};
+
+    const LENGTH: &str = "O nick precisa ter de 3 a 16 caracteres.";
+    const CHARACTERS: &str = "Use só letras sem acento, números e _.";
+    const TAKEN: &str = "Já existe uma conta com esse nome.";
+
+    /// An offline account (selected), a Microsoft one whose session ended and
+    /// a Microsoft one with a game open.
+    fn three_accounts(app: &mut App) -> [Account; 3] {
+        let accounts = [offline("Alt_01"), microsoft(1, "Jogador"), microsoft(2, "Outro")];
+        with_accounts(app, &accounts);
+        app.model.expired.insert(accounts[1].uuid);
+        app.model.games = vec![game(1, &accounts[2])];
+        accounts
+    }
+
+    fn check(message: Option<&str>, ready: bool) -> NickCheck {
+        NickCheck { message: message.map(str::to_string), ready }
+    }
+
+    #[test]
+    fn the_nick_form_says_what_is_wrong() {
+        let mut accounts = Accounts::default();
+        accounts.add_offline("Alt_01").unwrap();
+        assert_eq!(nick_check(&accounts, "ab"), check(Some(LENGTH), false));
+        assert_eq!(nick_check(&accounts, "João"), check(Some(CHARACTERS), false));
+        assert_eq!(nick_check(&accounts, "alt_01"), check(Some(TAKEN), false));
+        assert_eq!(nick_check(&accounts, " Alt_02 "), check(None, true));
+        assert_eq!(nick_check(&accounts, ""), check(None, false), "an empty field is not an error yet");
+        assert_eq!(nick_check(&Accounts::default(), " Alt_01 "), check(None, true));
+    }
+
+    #[test]
+    fn the_pill_names_the_selected_account() {
+        let mut model = Model::default();
+        assert_eq!(pill_label(&model), PillLabel::NoAccount);
+        assert_eq!(PillLabel::NoAccount.text(), "Sem conta");
+
+        model.accounts.accounts = vec![offline("alt_01"), offline("Zé_2")];
+        assert_eq!(pill_label(&model), PillLabel::Account { initial: "A".into(), name: "alt_01".into() });
+        model.accounts.selected = Some(model.accounts.accounts[1].uuid);
+        assert_eq!(pill_label(&model), PillLabel::Account { initial: "Z".into(), name: "Zé_2".into() });
+    }
+
+    #[test]
+    fn a_row_shows_the_mark_the_open_game_and_the_tag() {
+        let accounts = [offline("Alt_01"), microsoft(1, "Jogador"), microsoft(2, "Outro"), microsoft(3, "Quieto")];
+        let mut model = Model::default();
+        model.accounts.accounts = accounts.to_vec();
+        model.accounts.selected = Some(accounts[1].uuid);
+        model.expired.insert(accounts[1].uuid);
+        model.games = vec![game(1, &accounts[2])];
+
+        let row = |account: &Account, selected, playing, tag| Row { uuid: account.uuid, name: account.name.clone(), selected, playing, tag };
+        assert_eq!(rows(&model), [
+            row(&accounts[0], false, false, Some(Tag::Offline)),
+            row(&accounts[1], true, false, Some(Tag::LoginAgain)),
+            row(&accounts[2], false, true, None),
+            row(&accounts[3], false, false, None),
+        ]);
+        assert!(rows(&Model::default()).is_empty());
+    }
+
+    #[test]
+    fn menu_lists_the_accounts_and_the_ways_to_add_one() {
+        let mut harness = harness(menu_items, |app| {
+            three_accounts(app);
+        });
+        harness.run_steps(2);
+        let selected = button(&harness, "Alt_01");
+        assert_eq!(selected.accesskit_node().toggled(), Some(Toggled::True));
+        assert_eq!(button(&harness, "Jogador").accesskit_node().toggled(), Some(Toggled::False));
+        button(&harness, "Outro");
+        assert_eq!(count(&harness, "offline"), 1);
+        assert_eq!(count(&harness, "entre de novo"), 1);
+        button(&harness, "+ Conta Microsoft");
+        button(&harness, "+ Conta offline");
+        button(&harness, "Gerenciar contas");
+    }
+
+    #[test]
+    fn menu_without_microsoft_login() {
+        let mut harness = harness(menu_items, |app| {
+            app.microsoft_login = false;
+            three_accounts(app);
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "+ Conta Microsoft"), 0);
+        button(&harness, "+ Conta offline");
+        button(&harness, "Gerenciar contas");
+    }
+
+    #[test]
+    fn menu_with_no_account() {
+        let mut harness = harness(menu_items, |_| {});
+        harness.run_steps(2);
+        assert_eq!(harness.query_all_by_role(Role::Button).count(), 3);
+        button(&harness, "+ Conta Microsoft");
+    }
+
+    #[test]
+    fn the_pill_opens_the_menu() {
+        let mut harness = harness(window, |_| {});
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Gerenciar contas"), 0);
+        button(&harness, "Sem conta").click();
+        harness.run_steps(2);
+        button(&harness, "Gerenciar contas").click();
+        harness.run_steps(3);
+        assert!(app(&mut harness).tab == Tab::Settings);
+        assert_eq!(count(&harness, "Gerenciar contas"), 0, "the menu closed");
+        assert_eq!(count(&harness, "Contas"), 1);
+    }
+
+    #[test]
+    fn plus_offline_account_leads_to_the_settings_field() {
+        let mut harness = harness(window, |_| {});
+        harness.run_steps(2);
+        button(&harness, "Sem conta").click();
+        harness.run_steps(2);
+        button(&harness, "+ Conta offline").click();
+        harness.run_steps(3);
+        assert!(app(&mut harness).tab == Tab::Settings);
+        nick_field(&harness);
+    }
+
+    #[test]
+    fn picking_an_account_in_the_menu_selects_it() {
+        let mut harness = harness(window, |app| {
+            app.backend.send(Command::AddOffline("Alt_01".into()));
+            app.backend.send(Command::AddOffline("Alt_02".into()));
+        });
+        step_until(&mut harness, |app| app.model.accounts.accounts.len() == 2);
+        harness.run_steps(2);
+
+        // The last one added is selected; the pill says so.
+        button(&harness, "Alt_02").click();
+        harness.run_steps(2);
+        button(&harness, "Alt_01").click();
+        step_until(&mut harness, |app| app.model.selected_account().is_some_and(|account| account.name == "Alt_01"));
+
+        let saved = app(&mut harness).saved_accounts();
+        assert_eq!(saved.selected().map(|account| account.name.as_str()), Some("Alt_01"));
+        harness.run_steps(3);
+        assert_eq!(count(&harness, "Gerenciar contas"), 0, "the menu closed");
+    }
+
+    #[test]
+    fn settings_with_no_account() {
+        let mut harness = harness(window, |app| app.tab = Tab::Settings);
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
+        assert_eq!(count(&harness, "A conta marcada é a que o botão Jogar usa."), 1);
+        button(&harness, "Adicionar conta Microsoft");
+        assert!(!is_enabled(&button(&harness, "Adicionar conta offline")));
+        nick_field(&harness);
+        assert_eq!(count(&harness, "Remover"), 0);
+    }
+
+    #[test]
+    fn settings_with_no_account_and_no_microsoft_login() {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Settings;
+            app.microsoft_login = false;
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
+        assert_eq!(count(&harness, "Adicionar conta Microsoft"), 0);
+        button(&harness, "Adicionar conta offline");
+    }
+
+    #[test]
+    fn settings_with_three_accounts() {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Settings;
+            three_accounts(app);
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Nenhuma conta ainda."), 0);
+        assert_eq!(count(&harness, "offline"), 1);
+        assert_eq!(count(&harness, "entre de novo"), 1);
+        // The selected one is also in the pill.
+        for (name, times) in [("Alt_01", 2), ("Jogador", 1), ("Outro", 1)] {
+            assert_eq!(harness.query_all_by_role_and_label(Role::Label, name).count(), times, "{name}");
+        }
+        let removable: Vec<bool> = harness.query_all_by_role_and_label(Role::Button, "Remover").map(|node| is_enabled(&node)).collect();
+        assert_eq!(removable, [true, true, false], "the account with a game open can't be removed");
+        button(&harness, "Adicionar conta Microsoft");
+    }
+
+    #[test]
+    fn settings_with_three_accounts_and_no_microsoft_login() {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Settings;
+            app.microsoft_login = false;
+            three_accounts(app);
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Remover"), 3);
+        assert_eq!(count(&harness, "Adicionar conta Microsoft"), 0);
+    }
+
+    #[test]
+    fn adding_and_removing_an_offline_account_in_settings() {
+        let mut harness = harness(window, |app| app.tab = Tab::Settings);
+        harness.run_steps(2);
+        // The card is at the foot of the screen, under the fold.
+        nick_field(&harness).scroll_to_me();
+        harness.run_steps(3);
+        nick_field(&harness).click();
+        harness.run_steps(2);
+        nick_field(&harness).type_text("Alt_01");
+        harness.run_steps(2);
+        button(&harness, "Adicionar conta offline").click();
+        step_until(&mut harness, |app| app.model.accounts.accounts.len() == 1);
+        let saved = app(&mut harness).saved_accounts();
+        assert_eq!(saved.selected(), Some(&offline("Alt_01")));
+        assert_eq!(app(&mut harness).nick_text, "");
+
+        harness.run_steps(2);
+        button(&harness, "Remover").click();
+        step_until(&mut harness, |app| app.model.accounts.accounts.is_empty());
+        assert_eq!(app(&mut harness).saved_accounts().accounts, []);
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
+    }
+}

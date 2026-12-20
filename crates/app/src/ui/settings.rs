@@ -1,11 +1,10 @@
-//! Memory, Java, the game folder and the account.
+//! Memory, Java, the game folder and the accounts.
 
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Layout, RichText};
-use launcher::backend::Command;
 
-use super::{App, heading};
+use super::{App, accounts, heading};
 use crate::theme;
 
 const MEMORY_MB: std::ops::RangeInclusive<u32> = 1024..=16384;
@@ -19,7 +18,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.add_space(4.0);
         folder(app, ui);
         ui.add_space(4.0);
-        account(app, ui);
+        accounts::settings_card(app, ui);
         ui.add_space(8.0);
         ui.label(theme::muted("Feito com partes do Pandora Launcher, de Moulberry (licença MIT).", 12.5));
         ui.label(theme::muted(
@@ -31,7 +30,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// A card with a title, a line explaining it, and a control on the right of the title.
-fn section(ui: &mut egui::Ui, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui), below: impl FnOnce(&mut egui::Ui)) {
+pub(super) fn section(ui: &mut egui::Ui, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui), below: impl FnOnce(&mut egui::Ui)) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -113,29 +112,5 @@ fn folder(app: &mut App, ui: &mut egui::Ui) {
     );
     if let Some(error) = failure {
         app.model.error = Some(format!("Não consegui abrir a pasta do jogo: {error}"));
-    }
-}
-
-fn account(app: &mut App, ui: &mut egui::Ui) {
-    let idle = app.model.idle();
-    let detail = match app.model.selected_account() {
-        Some(account) => format!("Você entrou como {}.", account.name),
-        None => "Você ainda não entrou. O botão fica na tela Jogar.".to_string(),
-    };
-    let selected = app.model.selected_account().map(|account| account.uuid);
-    let mut logout = false;
-    section(
-        ui,
-        "Conta",
-        &detail,
-        |ui| {
-            if selected.is_some() {
-                logout = ui.add_enabled(idle, egui::Button::new("Sair da conta")).clicked();
-            }
-        },
-        |_| {},
-    );
-    if let (true, Some(uuid)) = (logout, selected) {
-        app.backend.send(Command::RemoveAccount(uuid));
     }
 }

@@ -34,23 +34,37 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   o token fica no cofre de senhas do sistema, nunca em arquivo. Conta offline:
   só um nick, sem skin, e não entra em servidor com autenticação ligada
   (online-mode). Ela não depende de nenhuma conta Microsoft.
+- Mostra a cabeça da skin de cada conta no seletor de contas (canto de cima à
+  direita) e no menu dele. Para conta Microsoft é a skin da própria conta. Conta
+  offline não tem skin, então aparece a da conta paga que tem o mesmo nick, se
+  existir uma; sem skin nenhuma fica a inicial do nome. A skin é pedida à Mojang
+  (o nick ou o uuid da conta vai na pergunta) e a cabeça fica guardada em
+  `heads/` na pasta de dados, para aparecer sem rede.
 - Abre vários jogos ao mesmo tempo, um por conta, na mesma pasta de jogo. Os
   jogos da mesma versão dividem opções, lista de servidores e mundos, e vale o
   que o último gravar. Um segundo jogo numa versão que já está aberta não mexe
-  nos mods. Adicionar, remover e atualizar mods pede todos os jogos fechados.
+  nos mods. Adicionar, remover e atualizar mods, texturas e shaders pede todos
+  os jogos fechados.
 - Baixa o Minecraft, o Java certo para a versão e o Fabric, conferindo o hash
   de cada arquivo.
 - Instala os mods do pack e os que você escolher na busca do Modrinth. Só
   aparecem mods de Fabric com versão para o Minecraft escolhido.
+- Baixa texturas (pacotes de recursos) e shaders do Modrinth, na mesma tela
+  dos mods, a tela Conteúdo. Texturas vão para `resourcepacks/` e shaders para
+  `shaderpacks/` da pasta de jogo daquela versão. Com um shader na lista, o
+  Iris (o mod que desenha shaders) e o que ele precisa entram sozinhos nos
+  mods. O launcher só baixa: ligar a textura ou o shader é dentro do jogo, em
+  Opções.
 - Coloca a Rede Screen na lista de servidores sem mexer nos outros, e pode
   entrar direto nela ao abrir o jogo.
 - Mostra quantos jogadores estão online e os logs do jogo.
 
 Cada versão do Minecraft tem a própria pasta de jogo (mundos, opções, mods). O
-launcher só apaga ou troca um `.jar` da pasta `mods` enquanto ele for, byte a
-byte, o arquivo que o próprio launcher baixou. Um `.jar` que você colocou ou
-trocou à mão fica como está, e a tela Mods avisa quando isso acontece. Seus
-servidores, mundos e opções também não são mexidos.
+launcher só apaga ou troca um arquivo das pastas `mods`, `resourcepacks` e
+`shaderpacks` enquanto ele for, byte a byte, o arquivo que o próprio launcher
+baixou. Um arquivo que você colocou ou trocou à mão fica como está, e a tela
+Conteúdo avisa quando isso acontece. Seus servidores, mundos e opções também
+não são mexidos.
 
 ## Instalar no Windows
 
@@ -250,7 +264,7 @@ O launcher já instala o mod publicado na instância 1.21.11. Para testar um
 build seu, copie o jar por cima do que está na pasta `mods` da instância (no
 Windows, `%APPDATA%\RedeScreen\ScreenLauncher\data\instances\1.21.11\mods`) e
 abra o jogo. O launcher percebe que o arquivo não é mais o que ele baixou,
-deixa como está e avisa na tela Mods. O mod precisa do Fabric API, que o pack
+deixa como está e avisa na tela Conteúdo. O mod precisa do Fabric API, que o pack
 já instala nessa versão.
 
 Para olhar o menu sem clicar em nada, o mod lê estas variáveis de ambiente. As
@@ -492,6 +506,17 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   automática troca o executável e não mexe nela.
 - O SmartScreen avisa ao abrir o instalador também, porque nada é assinado.
 - Só Fabric e só Modrinth. Ícones dos mods na busca também ficaram de fora.
+- Texturas e shaders: o launcher baixa e mantém os arquivos, mas não liga
+  nada no jogo (não mexe em `options.txt` nem na configuração do Iris). A
+  resolução foi rodada de verdade contra o Modrinth só na 1.21.11 (uma textura
+  e um shader, com o Iris e o Sodium vindo junto); nenhum jogo foi aberto com
+  textura ou shader baixado pelo launcher. A tela Conteúdo só foi exercitada
+  pelos testes sem janela; ninguém a olhou na janela.
+- A cabeça da skin só aparece no seletor de contas e no menu dele; a lista de
+  contas em Ajustes segue sem ela. Para conta offline vale a skin da conta paga
+  de mesmo nick, que pode não ser a que o servidor mostra para esse jogador. O
+  recorte da cabeça foi conferido com uma skin real da Mojang, mas o desenho
+  na janela só passou pelos testes sem janela.
 - O launcher só acompanha os jogos que ele mesmo abriu naquela sessão. Feche os
   jogos antes de reabrir o launcher: um jogo aberto por uma sessão anterior não
   aparece em "Abertos agora" e não conta para a trava dos mods.

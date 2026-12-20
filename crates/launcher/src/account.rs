@@ -1,7 +1,7 @@
 //! The Microsoft account: logging in, keeping the session alive, logging out.
 //!
 //! The tokens live in the system credential store (through the `auth` crate).
-//! `account.json` only holds the player's name and id.
+//! `accounts.json` only holds each player's name and id.
 
 use std::time::Duration;
 
@@ -13,7 +13,11 @@ use auth::{
     serve_redirect::{self, ProcessAuthorizationError},
 };
 
-use crate::{config::Account, dirs::Dirs, launch::Session};
+use crate::{
+    accounts::{Account, AccountKind, Accounts},
+    dirs::Dirs,
+    launch::Session,
+};
 
 /// True when this build logs in with the borrowed development id.
 pub use auth::constants::IS_DEV_CLIENT_ID;
@@ -118,8 +122,10 @@ pub async fn login(client: &reqwest::Client, dirs: &Dirs, open_url: impl FnOnce(
     };
 
     PlatformSecretStorage::new().await?.write_credentials(profile.id, &credentials).await?;
-    let account = Account { uuid: profile.id, name: profile.name.to_string() };
-    account.save(dirs)?;
+    let account = Account { uuid: profile.id, name: profile.name.to_string(), kind: AccountKind::Microsoft };
+    let mut accounts = Accounts::load(dirs);
+    accounts.upsert(account.clone());
+    accounts.save(dirs)?;
     Ok(account)
 }
 
@@ -128,7 +134,7 @@ pub async fn session(client: &reqwest::Client, dirs: &Dirs) -> Result<Session, A
     if !MICROSOFT_LOGIN {
         return Err(AccountError::NoMicrosoftLogin);
     }
-    let account = Account::load(dirs).ok_or(AccountError::NotLoggedIn)?;
+    let account = Accounts::load(dirs).selected().cloned().ok_or(AccountError::NotLoggedIn)?;
     let storage = PlatformSecretStorage::new().await?;
     let mut credentials = storage.read_credentials(account.uuid).await?.ok_or(AccountError::SessionExpired)?;
 
@@ -142,10 +148,12 @@ pub async fn session(client: &reqwest::Client, dirs: &Dirs) -> Result<Session, A
 
 /// Forgets the account: tokens out of the credential store, then the file.
 pub async fn logout(dirs: &Dirs) -> Result<(), AccountError> {
-    if let Some(account) = Account::load(dirs) {
+    let mut accounts = Accounts::load(dirs);
+    if let Some(account) = accounts.selected().cloned() {
         PlatformSecretStorage::new().await?.delete_credentials(account.uuid).await?;
+        accounts.remove(account.uuid);
+        accounts.save(dirs)?;
     }
-    Account::delete(dirs)?;
     Ok(())
 }
 

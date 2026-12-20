@@ -2119,6 +2119,7 @@ dependencies = [
  "hex",
  "hickory-resolver",
  "log",
+ "md-5",
  "nbt",
  "reqwest",
  "schema",

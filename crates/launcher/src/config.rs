@@ -1,5 +1,5 @@
-//! What the launcher remembers between runs: `config.json` and `account.json`.
-//! Neither holds a token; tokens live in the system credential store.
+//! What the launcher remembers between runs: `config.json`.
+//! It holds no token; tokens live in the system credential store.
 
 use std::{
     io,
@@ -7,7 +7,6 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use uuid::Uuid;
 
 use crate::dirs::Dirs;
 
@@ -59,29 +58,6 @@ impl Config {
 
     pub fn save(&self, dirs: &Dirs) -> io::Result<()> {
         write_json_atomic(&dirs.config_file(), self)
-    }
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Account {
-    pub uuid: Uuid,
-    pub name: String,
-}
-
-impl Account {
-    pub fn load(dirs: &Dirs) -> Option<Account> {
-        read_json(&dirs.account_file())
-    }
-
-    pub fn save(&self, dirs: &Dirs) -> io::Result<()> {
-        write_json_atomic(&dirs.account_file(), self)
-    }
-
-    pub fn delete(dirs: &Dirs) -> io::Result<()> {
-        match std::fs::remove_file(dirs.account_file()) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-            _ => Ok(()),
-        }
     }
 }
 
@@ -159,17 +135,5 @@ mod tests {
         Config::default().save(&dirs).unwrap();
         let names: Vec<_> = std::fs::read_dir(&dirs.root).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, vec![std::ffi::OsString::from("config.json")]);
-    }
-
-    #[test]
-    fn account_roundtrip_and_delete() {
-        let (_temp, dirs) = temp_dirs();
-        assert_eq!(Account::load(&dirs), None);
-        let account = Account { uuid: Uuid::from_u128(7), name: "Jogador".into() };
-        account.save(&dirs).unwrap();
-        assert_eq!(Account::load(&dirs), Some(account));
-        Account::delete(&dirs).unwrap();
-        assert_eq!(Account::load(&dirs), None);
-        Account::delete(&dirs).unwrap();
     }
 }

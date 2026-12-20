@@ -16,7 +16,8 @@ use tokio::{
 
 use crate::{
     account::{self, AccountError},
-    config::{Account, Config},
+    accounts::{Account, Accounts},
+    config::Config,
     dirs::Dirs,
     http,
     install::{self, InstallError, Progress, ProgressUpdate},
@@ -233,7 +234,7 @@ impl Backend {
                         wake: Box::new(wake),
                     });
                     shared.emit(Event::Config(config));
-                    shared.emit(Event::Account(Account::load(&shared.dirs)));
+                    shared.emit(Event::Account(Accounts::load(&shared.dirs).selected().cloned()));
                     shared.emit(Event::State(RunState::Idle));
 
                     while let Some(command) = command_receiver.recv().await {
@@ -374,7 +375,7 @@ impl Shared {
                     if let Err(error) = account::logout(&self.dirs).await {
                         self.error(error);
                     }
-                    self.emit(Event::Account(Account::load(&self.dirs)));
+                    self.emit(Event::Account(Accounts::load(&self.dirs).selected().cloned()));
                 });
             },
             Command::Play { connect } => {

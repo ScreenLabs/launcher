@@ -4,7 +4,8 @@ use std::collections::VecDeque;
 
 use launcher::{
     backend::{Event, RunState},
-    config::{Account, Config},
+    accounts::Account,
+    config::Config,
     mods::Lock,
     ping::PingResult,
     update::Outcome,
@@ -140,7 +141,7 @@ impl Model {
 
 #[cfg(test)]
 mod tests {
-    use launcher::backend::Event;
+    use launcher::{accounts::AccountKind, backend::Event};
     use schema::modrinth::{ModrinthProjectType, ModrinthSearchResult};
 
     use super::*;
@@ -253,7 +254,7 @@ mod tests {
         model.apply(Event::LoginUrl("https://login.example/abc".into()));
         assert_eq!(model.login_url.as_deref(), Some("https://login.example/abc"));
 
-        model.apply(Event::Account(Some(Account { uuid: Default::default(), name: "Jogador".into() })));
+        model.apply(Event::Account(Some(Account { uuid: Default::default(), name: "Jogador".into(), kind: AccountKind::Microsoft })));
         assert_eq!(model.login_url, None);
         assert_eq!(model.account.map(|account| account.name).as_deref(), Some("Jogador"));
     }

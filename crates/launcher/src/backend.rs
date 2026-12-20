@@ -293,9 +293,12 @@ impl Backend {
     }
 }
 
-/// What the command handlers share. Locks are never held across an `.await`
-/// nor while emitting; when two of `games`, `kills`, `accounts` and `expired`
-/// are needed at once they are taken in that order.
+/// What the command handlers share. Locks are never held across an `.await`.
+/// Events are never sent while holding a lock, except `games`: every change to
+/// it is announced (`Games`, `Busy`) inside the same critical section, so the
+/// window sees the changes in the order they happened. Sending never blocks.
+/// When two of `games`, `kills`, `accounts` and `expired` are needed at once
+/// they are taken in that order.
 struct Shared {
     client: reqwest::Client,
     dirs: Dirs,
@@ -328,28 +331,10 @@ impl Shared {
         self.config.lock().unwrap().clone()
     }
 
-    /// Sends what `read` finds in [`Games`] now. Events are sent outside the
-    /// lock, so two tasks changing the games at once could send their views
-    /// in the wrong order; sending again until the view holds still makes
-    /// the last one the window gets always the current one.
-    fn announce<T: Clone + PartialEq>(&self, read: impl Fn(&Games) -> T, event: impl Fn(T) -> Event) {
-        let mut sent = read(&self.games.lock().unwrap());
-        loop {
-            self.emit(event(sent.clone()));
-            let now = read(&self.games.lock().unwrap());
-            if now == sent {
-                return;
-            }
-            sent = now;
-        }
-    }
-
-    fn emit_games(&self) {
-        self.announce(|games| games.open().to_vec(), Event::Games);
-    }
-
-    fn emit_busy(&self) {
-        self.announce(Games::is_preparing, Event::Busy);
+    /// Sends the open games. Called with the `games` lock held, right after
+    /// the change, so the window gets the lists in the order they happened.
+    fn emit_games(&self, games: &Games) {
+        self.emit(Event::Games(games.open().to_vec()));
     }
 
     fn pack(&self) -> Pack {
@@ -472,24 +457,26 @@ impl Shared {
                 }
             },
             Command::RemoveAccount(uuid) => {
-                let in_game = self
-                    .games
-                    .lock()
-                    .unwrap()
-                    .open()
-                    .iter()
-                    .find(|game| game.account.uuid == uuid)
-                    .map(|game| game.account.name.clone());
-                if let Some(name) = in_game {
-                    self.error(format!("Feche o jogo de {name} antes de remover a conta."));
-                    return;
-                }
+                // Checked and removed under the `games` lock, so no launch for
+                // this account can begin in between (`play` looks the account
+                // up under the same lock).
                 let removed = {
+                    let games = self.games.lock().unwrap();
                     let mut accounts = self.accounts.lock().unwrap();
-                    accounts.remove(uuid).map(|account| (account, accounts.save(&self.dirs)))
+                    if games.has_account(uuid) {
+                        Err(accounts.get(uuid).map(|account| account.name.clone()))
+                    } else {
+                        Ok(accounts.remove(uuid).map(|account| (account, accounts.save(&self.dirs))))
+                    }
                 };
-                let Some((account, saved)) = removed else {
-                    return;
+                let (account, saved) = match removed {
+                    Ok(Some(removed)) => removed,
+                    Err(Some(name)) => {
+                        self.error(format!("Feche o jogo de {name} antes de remover a conta."));
+                        return;
+                    },
+                    // Not listed: nothing to remove, nothing to say.
+                    Ok(None) | Err(None) => return,
                 };
                 // Before the list goes out, so it never names a removed account as expired.
                 self.expired.lock().unwrap().remove(&uuid);
@@ -564,12 +551,18 @@ impl Shared {
 
     /// Installs, removes or updates mods outside of a launch.
     async fn sync_mods(self: Arc<Self>, refresh: bool) {
-        let begun = self.games.lock().unwrap().begin_mods();
+        let begun = {
+            let mut games = self.games.lock().unwrap();
+            let begun = games.begin_mods();
+            if begun.is_ok() {
+                self.emit(Event::Busy(true));
+            }
+            begun
+        };
         if let Err(refusal) = begun {
             self.error(refusal);
             return;
         }
-        self.emit_busy();
         self.refresh_pack().await;
         let pack = self.pack();
         let mc_version = self.mc_version();
@@ -579,8 +572,9 @@ impl Shared {
             Ok(lock) => self.emit(Event::Mods(Some(lock))),
             Err(error) => self.error(error),
         }
-        self.games.lock().unwrap().finish();
-        self.emit_busy();
+        let mut games = self.games.lock().unwrap();
+        games.finish();
+        self.emit(Event::Busy(false));
     }
 
     /// Opens a game for `account` and stays with it until it closes.
@@ -589,17 +583,29 @@ impl Shared {
     /// game) or `opened` and later `closed` (a game), so the books never
     /// keep a preparation or a game that is not there.
     async fn play(self: Arc<Self>, account: Uuid, connect: bool) {
-        let found = self.accounts.lock().unwrap().get(account).cloned();
-        let Some(account) = found else {
-            self.error("Não achei essa conta.");
-            return;
+        // Looked up under the `games` lock, so the account can't be removed
+        // between being found and being marked as in use.
+        let begun = {
+            let mut games = self.games.lock().unwrap();
+            let found = self.accounts.lock().unwrap().get(account).cloned();
+            match found {
+                None => Err("Não achei essa conta.".to_string()),
+                Some(account) => match games.begin_launch(&account) {
+                    Ok(()) => {
+                        self.emit(Event::Busy(true));
+                        Ok(account)
+                    },
+                    Err(refusal) => Err(refusal.to_string()),
+                },
+            }
         };
-        let begun = self.games.lock().unwrap().begin_launch(&account);
-        if let Err(refusal) = begun {
-            self.error(refusal);
-            return;
-        }
-        self.emit_busy();
+        let account = match begun {
+            Ok(account) => account,
+            Err(message) => {
+                self.error(message);
+                return;
+            },
+        };
 
         // Every failure of the preparation comes out of this block.
         let launched = async {
@@ -622,22 +628,32 @@ impl Shared {
         let (mut launched, token, frozen) = match launched {
             Ok(launched) => launched,
             Err(error) => {
-                self.games.lock().unwrap().finish();
+                // The account is still in use here, so it is still listed.
                 if let LaunchError::Account(AccountError::SessionExpired) = &error {
                     self.expired.lock().unwrap().insert(account.uuid);
                     self.emit_accounts();
                 }
+                // The error goes out first: a `Busy(true)` after it can only
+                // be a later attempt, which rightly clears it.
                 self.error(error);
-                self.emit_busy();
+                let mut games = self.games.lock().unwrap();
+                games.finish();
+                self.emit(Event::Busy(false));
                 return;
             },
         };
 
-        let game = self.games.lock().unwrap().opened(account, launched.mc_version.clone());
+        // The game is in `Games` before the launcher shows idle, and the kill
+        // notifier is in place before the window can ask for it.
         let kill = Arc::new(Notify::new());
-        self.kills.lock().unwrap().insert(game.id, Arc::clone(&kill));
-        self.emit_games();
-        self.emit_busy();
+        let game = {
+            let mut games = self.games.lock().unwrap();
+            let game = games.opened(account, launched.mc_version.clone());
+            self.kills.lock().unwrap().insert(game.id, Arc::clone(&kill));
+            self.emit_games(&games);
+            self.emit(Event::Busy(false));
+            game
+        };
         if !frozen {
             self.emit(Event::Mods(Some(launched.lock)));
         }
@@ -666,9 +682,10 @@ impl Shared {
             Err(error) => format!("[launcher] Perdi o contato com o jogo: {error}"),
         };
         self.emit(Event::Log { game: Some(game.id), line });
-        self.games.lock().unwrap().closed(game.id);
+        let mut games = self.games.lock().unwrap();
+        games.closed(game.id);
         self.kills.lock().unwrap().remove(&game.id);
-        self.emit_games();
+        self.emit_games(&games);
     }
 }
 

@@ -168,6 +168,8 @@ impl Model {
 
     /// A game that is new gets a fresh log, replacing the closed one of the
     /// same account; a game that left the list keeps its log, as closed.
+    /// Whether a log is open depends only on this list (ids are never
+    /// reused), so one list arriving out of turn is undone by the next.
     fn set_games(&mut self, list: Vec<GameInfo>) {
         for game in &list {
             if self.game_logs.iter().any(|log| log.id == game.id) {
@@ -183,9 +185,7 @@ impl Model {
             });
         }
         for log in &mut self.game_logs {
-            if log.open && !list.iter().any(|game| game.id == log.id) {
-                log.open = false;
-            }
+            log.open = list.iter().any(|game| game.id == log.id);
         }
         self.games = list;
     }
@@ -318,6 +318,16 @@ mod tests {
         model.apply(Event::Games(vec![game(2, alt()), game(3, miguel())]));
         assert_eq!(log_ids(&model), [2, 3]);
         assert!(model.game_logs.iter().all(|log| log.open));
+    }
+
+    #[test]
+    fn a_game_back_in_the_list_is_open_again() {
+        let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        model.apply(Event::Games(vec![]));
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        assert_eq!(log_ids(&model), [1]);
+        assert!(model.game_logs[0].open);
     }
 
     #[test]

@@ -444,4 +444,29 @@ mod tests {
             assert_eq!(cached(&dirs, "p"), None, "{cut} bytes");
         }
     }
+
+    #[tokio::test]
+    #[ignore = "talks to Modrinth"]
+    async fn live_modrinth_gives_icons() {
+        use crate::mods::{self, Kind};
+
+        let (_temp, dirs) = dirs();
+        let client = http::client();
+        let mut requests = vec![request("simple-voice-chat", None)];
+        for (kind, query) in [(Kind::Mod, "sodium"), (Kind::Resourcepack, "faithful"), (Kind::Shader, "complementary")] {
+            let hits = mods::search(&client, kind, query, "1.21.11", 0).await.unwrap().hits;
+            let hit = hits.first().expect("a hit");
+            println!("{kind:?}: {} -> {:?}", hit.project_id, hit.icon_url);
+            requests.push(request(&hit.project_id, hit.icon_url.as_deref()));
+        }
+        let (got, on_found) = found();
+
+        load(&client, &dirs, &Modrinth::official(), requests.clone(), &on_found).await;
+
+        let got = got.lock().unwrap();
+        for request in &requests {
+            let icon = got.iter().find(|(project, _)| *project == request.project);
+            assert_eq!(icon.map(|(_, pixels)| pixels.len()), Some(SIDE * SIDE * 4), "{}", request.project);
+        }
+    }
 }

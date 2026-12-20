@@ -10,7 +10,7 @@ use crate::theme;
 const MEMORY_MB: std::ops::RangeInclusive<u32> = 1024..=16384;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    heading(ui, "Ajustes", "Memória, Java, pasta do jogo e conta.", |_| {});
+    heading(ui, "Ajustes", "Memória, Java, pasta do jogo e contas.", |_| {});
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         memory(app, ui);
         ui.add_space(4.0);

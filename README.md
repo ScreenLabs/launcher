@@ -4,8 +4,9 @@ Launcher de Minecraft da Rede Screen. Abre o jogo já com o pack da rede (Fabric
 Simple Voice Chat e o servidor `redescreen.com` na lista), deixa escolher a
 versão e somar mods do Modrinth por cima.
 
-É um protótipo: um programa só, sem instalador. Ele se atualiza sozinho e busca
-o pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualização)).
+É um protótipo: um programa só, e no Windows há um instalador (veja
+[Instalar no Windows](#instalar-no-windows)). Ele se atualiza sozinho e busca o
+pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualização)).
 
 ## Demonstração
 
@@ -44,6 +45,32 @@ launcher só apaga ou troca um `.jar` da pasta `mods` enquanto ele for, byte a
 byte, o arquivo que o próprio launcher baixou. Um `.jar` que você colocou ou
 trocou à mão fica como está, e a tela Mods avisa quando isso acontece. Seus
 servidores, mundos e opções também não são mexidos.
+
+## Instalar no Windows
+
+O instalador não pede administrador nem pergunta a pasta:
+
+- Instala em `%LOCALAPPDATA%\Programs\Screen Launcher`, só para o seu usuário.
+- Cria o atalho no Menu Iniciar e, marcado por padrão, na área de trabalho. O
+  launcher também aparece em "Apps instalados".
+- Desinstalar remove o programa e os atalhos, mas mantém seus dados em
+  `%APPDATA%\RedeScreen` (instâncias, mundos, mods).
+- Instalar por cima de uma instalação existente atualiza o executável.
+
+O endereço fixo da última versão (vale a partir da primeira release `v…`):
+`https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-setup-windows-x64.exe`
+
+Para gerar um instalador na mão, precisa do [Inno Setup 6](https://jrsoftware.org/isinfo.php)
+(`winget install -e --id JRSoftware.InnoSetup`):
+
+```powershell
+cargo build --release -p screen-launcher
+powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.1.0 -Exe target/release/screen-launcher.exe -OutDir target/dist
+```
+
+O resultado é `target\dist\screen-launcher-setup-windows-x64.exe`. Sem o
+`SCREEN_MSA_CLIENT_ID` o executável sai sem login Microsoft (veja
+[O ID da Microsoft](#o-id-da-microsoft)).
 
 ## Compilar e rodar
 
@@ -309,7 +336,7 @@ publica o que ainda não tem release. A versão no arquivo é que manda:
 |---|---|---|
 | Mod | `version` em `mod/gradle.properties` | `mod-<versão>`, com um JAR por versão do Minecraft |
 | Pack | não tem versão: sai a cada push | `pack`, sempre a mesma, com o `screen.json` trocado |
-| Launcher | `version` em `Cargo.toml` | `v<versão>`, com os três executáveis e o `latest.json` |
+| Launcher | `version` em `Cargo.toml` | `v<versão>`, com os três executáveis, o instalador do Windows e o `latest.json` |
 
 Nada sai de branch ou de PR. Neles o [`build.yml`](.github/workflows/build.yml)
 roda os testes do launcher nos três sistemas, compila e testa o mod e mostra o
@@ -371,7 +398,11 @@ arquivos como o CI gera:
 ```sh
 cargo run -p xtask -- pack --base pack/screen.json --jar <jar> --mod-version <v> --minecraft <versão> --modern-dir <pasta-dos-jars-26>
 cargo run -p xtask -- manifest --version <v> --dir <pasta com os executáveis>
+cargo run -p xtask -- icon --mark crates/app/assets/screen-mark.png --out crates/app/assets/screen.ico
 ```
+
+O último gera o ícone do executável e do instalador a partir do logo; o
+`screen.ico` já está no repositório, então só precisa rodar se o logo mudar.
 
 ## O ID da Microsoft
 
@@ -380,9 +411,10 @@ aprovado pela Mojang para a API do Minecraft. A Screen ainda não tem o dela.
 
 - Build de desenvolvimento (`cargo run`): usa o ID do Pandora Launcher só para
   dar para testar na sua máquina. A janela avisa com "build de desenvolvimento".
-- Build de release: só compila com o ID da Screen na variável
-  `SCREEN_MSA_CLIENT_ID`. Sem ela a compilação para de propósito, para ninguém
-  distribuir o launcher com o ID de outro projeto.
+- Build de release: usa o ID da Screen na variável `SCREEN_MSA_CLIENT_ID`. Sem
+  ela o build compila mesmo assim, mas sem login Microsoft (nunca com o ID de
+  outro projeto). A publicação ainda espera o segredo, até o launcher ter conta
+  offline.
 
 ```sh
 SCREEN_MSA_CLIENT_ID=<id da Screen> cargo build --release
@@ -395,15 +427,16 @@ e pedir a liberação no formulário da Mojang
 
 No GitHub, o ID entra como o segredo `SCREEN_MSA_CLIENT_ID` do repositório. Com
 ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de release
-como artefatos e o [`release.yml`](.github/workflows/release.yml) publica o
-launcher. Sem ele, o `build.yml` só roda os testes, e o `release.yml` publica o
-mod e o pack e avisa que o launcher ficou de fora.
+(e o instalador do Windows) como artefatos e o
+[`release.yml`](.github/workflows/release.yml) publica o launcher. Sem ele, o
+`build.yml` gera os mesmos artefatos, só que sem login Microsoft, e o
+`release.yml` publica o mod e o pack e avisa que o launcher ficou de fora.
 
 ## O que ainda falta
 
 - Só o Windows foi usado de verdade até agora. No macOS e no Linux o CI compila
   e roda os testes, mas ninguém abriu a janela nem o jogo neles, e o build de
-  release desses sistemas nunca rodou (falta o segredo). Conte com ajustes.
+  release desses sistemas nunca rodou no CI. Conte com ajustes.
 - O `release.yml` ainda não rodou nenhuma vez: ele só dispara no `main`. O que
   foi provado é o que ele chama (o `xtask`, com o jar da release `mod-0.1.0`, dá
   o mesmo pack que está aqui) e, no Windows, a atualização de ponta a ponta
@@ -425,8 +458,15 @@ mod e o pack e avisa que o launcher ficou de fora.
   (GNOME Keyring, KWallet).
 - No Windows, o executável de release não tem console, então os comandos de
   terminal não mostram saída nele. Use o build de desenvolvimento para isso.
-- Sem instalador, uma conta por vez, só Fabric e só Modrinth. Ícones dos mods
-  na busca também ficaram de fora.
+- O instalador só existe para o Windows. Foi provado numa máquina com Windows
+  11: gerar, instalar em silêncio, instalar por cima e desinstalar em silêncio
+  com sobra de atualização (`.exe.old`). As telas do assistente (modo
+  interativo) e os passos do CI que o geram nunca rodaram.
+- A versão que aparece em "Apps instalados" é a do instalador: a atualização
+  automática troca o executável e não mexe nela.
+- O SmartScreen avisa ao abrir o instalador também, porque nada é assinado.
+- Uma conta por vez, só Fabric e só Modrinth. Ícones dos mods na busca também
+  ficaram de fora.
 
 ## De onde vem o código
 

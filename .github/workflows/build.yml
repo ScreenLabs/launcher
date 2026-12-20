@@ -24,10 +24,6 @@ jobs:
             binary: screen-launcher
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    env:
-      # The release build needs Screen's own Microsoft application id. Without
-      # the secret (a fork, for example) only the tests run.
-      HAS_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID != '' }}
     steps:
       - uses: actions/checkout@v4
 
@@ -44,19 +40,37 @@ jobs:
       - name: Tests
         run: cargo test --workspace
 
+      # Screen's own Microsoft application id comes from the secret. Without it
+      # (a fork, for example; an empty secret counts as missing) the build still
+      # succeeds, just without Microsoft login.
       - name: Release build
-        if: env.HAS_MSA_CLIENT_ID == 'true'
         env:
           SCREEN_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID }}
         run: cargo build --release -p screen-launcher
 
+      # Inno Setup is preinstalled or installed by the script itself (CI is set).
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          versions="$(bash .github/scripts/versions.sh)"
+          eval "$versions"
+          mkdir -p dist
+          powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 \
+            -Version "$launcher_version" \
+            -Exe target/release/screen-launcher.exe \
+            -OutDir dist
+
       # On main pushes release.yml handles distribution. Keep manual artifacts available.
+      # On Windows the artifact also carries the installer (empty lines in `path` are ignored).
       - name: Upload
-        if: env.HAS_MSA_CLIENT_ID == 'true' && !(github.event_name == 'push' && github.ref == 'refs/heads/main')
+        if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         uses: actions/upload-artifact@v4
         with:
           name: screen-launcher-${{ matrix.name }}
-          path: target/release/${{ matrix.binary }}
+          path: |
+            target/release/${{ matrix.binary }}
+            ${{ runner.os == 'Windows' && 'dist/screen-launcher-setup-windows-x64.exe' || '' }}
           if-no-files-found: error
 
   # The mod, and the pack a release of it would publish (printed, not published).

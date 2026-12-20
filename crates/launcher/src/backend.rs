@@ -363,8 +363,15 @@ impl Shared {
                 let shared = Arc::clone(&self);
                 let task = tokio::spawn(async move {
                     let announce = |url: &str| shared.emit(Event::LoginUrl(url.to_string()));
-                    match account::login(&shared.client, &shared.dirs, announce).await {
-                        Ok(account) => shared.emit(Event::Account(Some(account))),
+                    match account::login(&shared.client, announce).await {
+                        Ok(account) => {
+                            let mut accounts = Accounts::load(&shared.dirs);
+                            accounts.upsert(account.clone());
+                            if let Err(error) = accounts.save(&shared.dirs) {
+                                shared.error(error);
+                            }
+                            shared.emit(Event::Account(Some(account)));
+                        },
                         Err(error) => shared.error(error),
                     }
                 });
@@ -372,8 +379,15 @@ impl Shared {
             },
             Command::Logout => {
                 tokio::spawn(async move {
-                    if let Err(error) = account::logout(&self.dirs).await {
-                        self.error(error);
+                    let mut accounts = Accounts::load(&self.dirs);
+                    if let Some(account) = accounts.selected().cloned() {
+                        accounts.remove(account.uuid);
+                        if let Err(error) = accounts.save(&self.dirs) {
+                            self.error(error);
+                        }
+                        if let Err(error) = account::forget(&account).await {
+                            self.error(error);
+                        }
                     }
                     self.emit(Event::Account(Accounts::load(&self.dirs).selected().cloned()));
                 });
@@ -463,10 +477,11 @@ impl Shared {
         let config = self.config();
         let launched = async {
             self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
-            let session = account::session(&self.client, &self.dirs).await?;
+            let account = Accounts::load(&self.dirs).selected().cloned().ok_or(AccountError::NotLoggedIn)?;
+            let session = account::session(&self.client, &account).await?;
             let launched =
                 prepare_and_launch(&self.client, &self.dirs, &pack, &config, &session, connect, &self.progress()).await?;
-            Ok::<_, LaunchError>((launched, session.access_token))
+            Ok::<_, LaunchError>((launched, session.secret().to_string()))
         }
         .await;
 

@@ -26,10 +26,16 @@ pub struct GameLog {
     pub id: GameId,
     pub account: Uuid,
     /// "<account name> · <Minecraft version>".
-    #[cfg_attr(not(test), expect(dead_code, reason = "no screen shows the games' logs yet"))]
     pub title: String,
     pub open: bool,
     pub lines: VecDeque<String>,
+}
+
+/// Which log the Logs screen shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogView {
+    Launcher,
+    Game(GameId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -147,6 +153,33 @@ impl Model {
                 self.search.total = result.total_hits;
             },
         }
+    }
+
+    /// The lines of `view`; a game this window no longer keeps shows the launcher's.
+    pub fn log(&self, view: LogView) -> &VecDeque<String> {
+        match view {
+            LogView::Game(id) => self.game_logs.iter().find(|log| log.id == id).map_or(&self.launcher_log, |log| &log.lines),
+            LogView::Launcher => &self.launcher_log,
+        }
+    }
+
+    pub fn log_mut(&mut self, view: LogView) -> &mut VecDeque<String> {
+        match view {
+            LogView::Game(id) => match self.game_logs.iter().position(|log| log.id == id) {
+                Some(index) => &mut self.game_logs[index].lines,
+                None => &mut self.launcher_log,
+            },
+            LogView::Launcher => &mut self.launcher_log,
+        }
+    }
+
+    /// What the Logs selector offers: the launcher, then every game kept.
+    pub fn log_views(&self) -> Vec<(LogView, String)> {
+        let games = self.game_logs.iter().map(|log| {
+            let label = if log.open { log.title.clone() } else { format!("{} · fechado", log.title) };
+            (LogView::Game(log.id), label)
+        });
+        std::iter::once((LogView::Launcher, "Launcher".to_string())).chain(games).collect()
     }
 
     pub fn selected_account(&self) -> Option<&Account> {
@@ -298,6 +331,32 @@ mod tests {
         assert_eq!(model.game_logs[0].title, "Miguel · 1.21.11");
         assert_eq!(model.game_logs[1].account, alt().uuid);
         assert!(model.game_logs.iter().all(|log| log.open));
+    }
+
+    #[test]
+    fn the_log_screen_lists_the_launcher_and_every_game() {
+        let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        model.apply(Event::Games(vec![]));
+        model.apply(Event::Games(vec![game(2, alt())]));
+        model.apply(log(Some(2), "b"));
+        model.apply(log(None, "c"));
+
+        assert_eq!(
+            model.log_views(),
+            [
+                (LogView::Launcher, "Launcher".to_string()),
+                (LogView::Game(1), "Miguel · 1.21.11 · fechado".to_string()),
+                (LogView::Game(2), "Alt_01 · 1.21.11".to_string()),
+            ]
+        );
+        assert_eq!(lines(model.log(LogView::Game(2))), ["b"]);
+        assert_eq!(lines(model.log(LogView::Game(99))), ["c"]);
+        model.log_mut(LogView::Game(2)).clear();
+        assert!(model.log(LogView::Game(2)).is_empty());
+        assert_eq!(lines(&model.launcher_log), ["c"]);
+        model.log_mut(LogView::Game(99)).clear();
+        assert!(model.launcher_log.is_empty());
     }
 
     #[test]

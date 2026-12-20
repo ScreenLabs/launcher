@@ -24,7 +24,7 @@ use launcher::{
 };
 
 use crate::theme::{self, Art};
-use model::{Model, ServerStatus};
+use model::{LogView, Model, ServerStatus};
 
 const WINDOW_TITLE: &str = "Screen Launcher";
 const PING_EVERY: Duration = Duration::from_secs(30);
@@ -93,6 +93,8 @@ struct App {
     model: Model,
     tab: Tab,
     mods_view: mods::View,
+    /// Whose log the Logs screen shows.
+    log_view: LogView,
     last_ping: Instant,
     search_text: String,
     java_text: String,
@@ -131,6 +133,7 @@ impl App {
             model: Model::default(),
             tab: first_screen().0,
             mods_view: first_screen().1,
+            log_view: LogView::Launcher,
             last_ping: Instant::now(),
             search_text: String::new(),
             java_text: String::new(),

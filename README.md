@@ -429,9 +429,12 @@ Microsoft não funciona no jogo.
   ela o build compila mesmo assim, mas sem login Microsoft (nunca com o ID de
   outro projeto). O `release.yml` só publica o launcher quando o
   segredo existe.
-- Um build sem o ID funciona só com contas offline: a tela Jogar pede um nick
-  e avisa que o login com a Microsoft chega numa próxima versão, e os botões
-  de adicionar conta Microsoft não aparecem.
+- Um build sem o ID funciona só com contas offline. Sem nenhuma conta, a tela
+  Jogar pede um nick e avisa que o login com a Microsoft chega numa próxima
+  versão, e os botões de adicionar conta Microsoft não aparecem. Uma conta
+  Microsoft que já estava na lista continua aparecendo, mas não abre o jogo
+  nesse build: o botão Jogar devolve o erro de que essa versão ainda não tem
+  login com a Microsoft. Use uma conta offline.
 
 ```sh
 SCREEN_MSA_CLIENT_ID=<id da Screen> cargo build --release

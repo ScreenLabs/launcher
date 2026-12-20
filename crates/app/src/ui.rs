@@ -25,6 +25,8 @@ use model::{Model, ServerStatus};
 
 const WINDOW_TITLE: &str = "Screen Launcher";
 const PING_EVERY: Duration = Duration::from_secs(30);
+/// The network's store, opened in the player's browser.
+const STORE_URL: &str = "https://loja.redescreen.com";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
@@ -167,6 +169,7 @@ impl App {
 
         self.nav_item(ui, Tab::Play, Icon::Play);
         self.nav_item(ui, Tab::Mods, Icon::Blocks);
+        link_item(ui, "Loja", Icon::Bag, STORE_URL);
         section(ui, "LAUNCHER");
         self.nav_item(ui, Tab::Logs, Icon::Lines);
         self.nav_item(ui, Tab::Settings, Icon::Sliders);
@@ -246,30 +249,23 @@ impl App {
         }
     }
 
-    /// The line at the top of the sheet: the server on the left, the account on the right.
+    /// The line at the top of the sheet: who is playing on the left, the account on the right.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            pill(ui, |ui| {
-                ui.label(theme::bold(&self.pack.server.name, 13.5));
-                match &self.model.server {
-                    ServerStatus::Checking => {
-                        divider(ui);
-                        ui.label(theme::muted("conferindo…", 13.5));
-                    },
-                    ServerStatus::Offline => {
-                        theme::dot(ui, theme::BAD);
-                        ui.label(theme::bold("sem resposta", 13.5).color(theme::BAD));
-                    },
-                    ServerStatus::Online(ping) => {
-                        theme::dot(ui, theme::GOOD);
-                        ui.label(theme::bold("online", 13.5).color(theme::GOOD));
-                        divider(ui);
-                        ui.label(theme::bold(ping.online.to_string(), 13.5));
-                        ui.label(theme::muted("jogando", 13.5));
-                        divider(ui);
-                        ui.label(theme::muted(format!("{} ms", ping.latency_ms), 13.5));
-                    },
-                }
+            pill(ui, |ui| match &self.model.server {
+                ServerStatus::Checking => {
+                    ui.label(theme::muted("conferindo…", 13.5));
+                },
+                ServerStatus::Offline => {
+                    theme::dot(ui, theme::BAD);
+                    ui.label(theme::bold("sem resposta", 13.5).color(theme::BAD));
+                },
+                ServerStatus::Online(ping) => {
+                    ui.label(theme::bold(ping.online.to_string(), 13.5));
+                    ui.label(theme::muted("jogando", 13.5));
+                    divider(ui);
+                    ui.label(theme::muted(format!("{} ms", ping.latency_ms), 13.5));
+                },
             });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -366,6 +362,30 @@ fn heading(ui: &mut egui::Ui, title: &str, subtitle: &str, right: impl FnOnce(&m
     ui.add_space(14.0);
 }
 
+/// A menu entry that leaves the launcher: it opens `url` in the browser.
+/// The arrow at the end tells it apart from the screens.
+fn link_item(ui: &mut egui::Ui, title: &str, icon: Icon, url: &str) {
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, title));
+    let response = response.on_hover_text(url);
+
+    let painter = ui.painter();
+    if response.hovered() {
+        painter.rect_filled(rect, 11.0, theme::white(0x1c));
+    }
+    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Vec2::splat(18.0));
+    icon.paint(painter, icon_rect, theme::INK);
+    painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, title, egui::FontId::proportional(15.0), theme::INK);
+    let arrow_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0, rect.center().y), egui::Vec2::splat(12.0));
+    Icon::Outward.paint(painter, arrow_rect, theme::white(0x90));
+
+    if response.clicked()
+        && let Err(error) = open::that(url)
+    {
+        log::warn!("não consegui abrir o navegador: {error}");
+    }
+}
+
 /// A small label over a group of menu entries.
 fn section(ui: &mut egui::Ui, label: &str) {
     ui.add_space(14.0);
@@ -460,8 +480,11 @@ fn progress(ui: &mut egui::Ui, model: &Model) {
 enum Icon {
     Play,
     Blocks,
+    Bag,
     Lines,
     Sliders,
+    /// An arrow pointing up and out, for what opens in the browser.
+    Outward,
 }
 
 impl Icon {
@@ -481,6 +504,18 @@ impl Icon {
                     let square = egui::Rect::from_min_size(at(x, y), egui::Vec2::splat(7.0 * unit));
                     painter.rect_stroke(square, 1.5, stroke, StrokeKind::Middle);
                 }
+            },
+            Icon::Bag => {
+                painter.add(egui::Shape::closed_line(
+                    vec![at(4.5, 8.0), at(19.5, 8.0), at(20.5, 20.5), at(3.5, 20.5)],
+                    stroke,
+                ));
+                painter.add(egui::Shape::line(vec![at(8.5, 11.0), at(8.5, 6.5), at(10.0, 4.0), at(14.0, 4.0), at(15.5, 6.5), at(15.5, 11.0)], stroke));
+            },
+            Icon::Outward => {
+                line((6.0, 18.0), (18.0, 6.0));
+                line((9.0, 6.0), (18.0, 6.0));
+                line((18.0, 6.0), (18.0, 15.0));
             },
             Icon::Lines => {
                 line((4.0, 6.0), (20.0, 6.0));

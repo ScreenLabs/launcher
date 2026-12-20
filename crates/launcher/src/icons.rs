@@ -13,11 +13,13 @@ use std::{
     path::PathBuf,
 };
 
+use futures::StreamExt;
 use image::{RgbaImage, imageops};
+use serde::Deserialize;
 
 use crate::{
     dirs::Dirs,
-    http::{part_path, sha1_bytes},
+    http::{self, DownloadError, part_path, sha1_bytes},
 };
 
 /// An icon is `SIDE` by `SIDE` pixels, four bytes each (RGBA, not premultiplied).
@@ -25,6 +27,138 @@ pub const SIDE: usize = 64;
 const ICON_BYTES: usize = SIDE * SIDE * 4;
 /// A picture wider or taller than this is not read at all.
 const MAX_PICTURE_SIDE: u32 = 4096;
+/// Modrinth's own icons are far smaller; anything bigger is not one.
+const MAX_FILE_BYTES: usize = 2 << 20;
+/// How many projects one question to Modrinth names.
+const PROJECTS_PER_QUESTION: usize = 100;
+const DOWNLOADS_AT_ONCE: usize = 4;
+
+/// Where Modrinth is asked. `<api>/projects` answers with projects and the
+/// address of each one's icon; pictures are only ever downloaded from an
+/// address that starts with `cdn`.
+pub struct Modrinth {
+    pub api: String,
+    pub cdn: String,
+}
+
+impl Modrinth {
+    pub fn official() -> Modrinth {
+        Modrinth { api: "https://api.modrinth.com/v2".into(), cdn: "https://cdn.modrinth.com/".into() }
+    }
+}
+
+/// One icon to find. `project` is what the icon is kept and answered under:
+/// a project id or a slug. `url` is the address of the picture when whoever
+/// asks already has it (a search hit comes with it); without it Modrinth is
+/// asked first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IconRequest {
+    pub project: String,
+    pub url: Option<String>,
+}
+
+/// The little of a project this needs.
+#[derive(Deserialize)]
+struct Project {
+    id: String,
+    #[serde(default)]
+    slug: Option<String>,
+    #[serde(default)]
+    icon_url: Option<String>,
+}
+
+impl Project {
+    fn is(&self, asked: &str) -> bool {
+        self.id == asked || self.slug.as_deref().is_some_and(|slug| slug.eq_ignore_ascii_case(asked))
+    }
+}
+
+async fn projects(client: &reqwest::Client, modrinth: &Modrinth, asked: &[&str]) -> Result<Vec<Project>, DownloadError> {
+    let url = format!("{}/projects", modrinth.api);
+    let request_error = |source| DownloadError::Request { url: url.clone(), source };
+    let ids = serde_json::to_string(asked).unwrap_or_default();
+    let response = client.get(&url).query(&[("ids", ids)]).send().await.map_err(request_error)?;
+    if !response.status().is_success() {
+        return Err(DownloadError::Status { url, status: response.status() });
+    }
+    let text = response.text().await.map_err(request_error)?;
+    serde_json::from_str(&text).map_err(|source| DownloadError::Json { url, source })
+}
+
+/// Downloads the picture at `url` and turns it into an icon. `Ok(None)`:
+/// there is nothing there, or what is there is not a picture.
+async fn fetch(client: &reqwest::Client, url: &str) -> Result<Option<Vec<u8>>, DownloadError> {
+    let Some(file) = http::get_capped(client, url, MAX_FILE_BYTES).await? else {
+        return Ok(None);
+    };
+    // Reading a picture takes a while: not on a thread that serves the network.
+    Ok(tokio::task::spawn_blocking(move || icon_from_image(&file)).await.ok().flatten())
+}
+
+/// Finds the icon of each request and hands it to `found`, under the name
+/// it was asked by: first the one kept from last time, at once, then a newer
+/// one when the project's picture now has another address. A project
+/// without an icon gets nothing, and neither does one whose picture cannot
+/// be had: without network the kept icons are all there is.
+pub async fn load(
+    client: &reqwest::Client,
+    dirs: &Dirs,
+    modrinth: &Modrinth,
+    requests: Vec<IconRequest>,
+    found: &(dyn Fn(&str, Vec<u8>) + Sync),
+) {
+    struct Wanted {
+        project: String,
+        url: Option<String>,
+        kept_url: Option<String>,
+    }
+
+    let mut wanted: Vec<Wanted> = requests
+        .into_iter()
+        .map(|IconRequest { project, url }| {
+            let kept_url = cached(dirs, &project).map(|kept| {
+                found(&project, kept.pixels);
+                kept.url
+            });
+            Wanted { project, url, kept_url }
+        })
+        .collect();
+
+    let unknown: Vec<usize> = wanted.iter().enumerate().filter(|(_, wanted)| wanted.url.is_none()).map(|(index, _)| index).collect();
+    for question in unknown.chunks(PROJECTS_PER_QUESTION) {
+        let asked: Vec<&str> = question.iter().map(|&index| wanted[index].project.as_str()).collect();
+        let answer = match projects(client, modrinth, &asked).await {
+            Ok(answer) => answer,
+            Err(error) => {
+                log::debug!("sem os ícones de {} projetos: {error}", asked.len());
+                continue;
+            },
+        };
+        for &index in question {
+            let project = answer.iter().find(|project| project.is(&wanted[index].project));
+            wanted[index].url = project.and_then(|project| project.icon_url.clone()).filter(|url| !url.is_empty());
+        }
+    }
+
+    let downloads = wanted.into_iter().filter_map(|wanted| {
+        let url = wanted.url.filter(|url| wanted.kept_url.as_ref() != Some(url) && url.starts_with(&modrinth.cdn))?;
+        Some((wanted.project, url))
+    });
+    futures::stream::iter(downloads)
+        .for_each_concurrent(DOWNLOADS_AT_ONCE, |(project, url)| async move {
+            match fetch(client, &url).await {
+                Ok(Some(pixels)) => {
+                    if let Err(error) = store(dirs, &project, &pixels, &url) {
+                        log::debug!("não consegui guardar o ícone de {project}: {error}");
+                    }
+                    found(&project, pixels);
+                },
+                Ok(None) => log::debug!("{url} não é uma imagem que eu saiba abrir"),
+                Err(error) => log::debug!("sem o ícone de {project}: {error}"),
+            }
+        })
+        .await;
+}
 
 /// Turns a picture file (PNG, WebP, JPEG, or the first frame of a GIF) into
 /// an icon: scaled to fit whole, centred, with nothing around it when it is
@@ -90,9 +224,15 @@ pub fn store(dirs: &Dirs, project: &str, pixels: &[u8], url: &str) -> io::Result
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
     use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
 
     use super::*;
+    use crate::http::{self, test_server};
 
     const RED: [u8; 4] = [255, 0, 0, 255];
     const BLUE: [u8; 4] = [0, 0, 255, 255];
@@ -125,6 +265,118 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let dirs = Dirs::at(temp.path().to_path_buf());
         (temp, dirs)
+    }
+
+    type Found = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
+
+    /// What `load` found, in the order it was found, and the callback that keeps it.
+    fn found() -> (Found, impl Fn(&str, Vec<u8>) + Sync) {
+        let got = Found::default();
+        let kept = Arc::clone(&got);
+        (got, move |project: &str, pixels: Vec<u8>| kept.lock().unwrap().push((project.to_string(), pixels)))
+    }
+
+    fn request(project: &str, url: Option<&str>) -> IconRequest {
+        IconRequest { project: project.into(), url: url.map(str::to_string) }
+    }
+
+    /// A server standing in for Modrinth's image server: it answers every
+    /// request with `body` and counts them. Comes with the address of a
+    /// picture on it. Nothing answers where the project list would be.
+    async fn cdn(body: Vec<u8>) -> (Modrinth, String, Arc<AtomicUsize>) {
+        let (url, hits) = test_server::serve(test_server::ok(&body)).await;
+        let base = url.trim_end_matches("file").to_string();
+        (Modrinth { api: "http://127.0.0.1:9".into(), cdn: base }, url, hits)
+    }
+
+    #[tokio::test]
+    async fn an_icon_is_downloaded_once_and_then_comes_from_disk() {
+        let (_temp, dirs) = dirs();
+        let (modrinth, url, hits) = cdn(encoded(96, 96, RED, ImageFormat::Png)).await;
+        for _ in 0..2 {
+            let (got, on_found) = found();
+            load(&http::client(), &dirs, &modrinth, vec![request("AAA", Some(&url))], &on_found).await;
+            let got = got.lock().unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!((got[0].0.as_str(), got[0].1.len()), ("AAA", SIDE * SIDE * 4));
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert_eq!(cached(&dirs, "AAA").unwrap().url, url);
+    }
+
+    #[tokio::test]
+    async fn a_new_address_replaces_the_kept_icon() {
+        let (_temp, dirs) = dirs();
+        let (modrinth, url, _) = cdn(encoded(96, 96, RED, ImageFormat::Png)).await;
+        store(&dirs, "AAA", &vec![7; SIDE * SIDE * 4], &format!("{}old", modrinth.cdn)).unwrap();
+        let (got, on_found) = found();
+
+        load(&http::client(), &dirs, &modrinth, vec![request("AAA", Some(&url))], &on_found).await;
+
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 2);
+        assert_eq!(got[0].1, vec![7; SIDE * SIDE * 4]);
+        assert_eq!(pixel(&got[1].1, 32, 32), RED);
+        assert_eq!(cached(&dirs, "AAA").unwrap().url, url);
+    }
+
+    #[tokio::test]
+    async fn only_modrinths_own_server_is_downloaded_from() {
+        let (_temp, dirs) = dirs();
+        let (_, elsewhere, hits) = cdn(encoded(96, 96, RED, ImageFormat::Png)).await;
+        let (got, on_found) = found();
+
+        load(&http::client(), &dirs, &Modrinth::official(), vec![request("AAA", Some(&elsewhere))], &on_found).await;
+
+        assert!(got.lock().unwrap().is_empty());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn what_the_server_sends_that_is_no_picture_is_not_kept() {
+        let (_temp, dirs) = dirs();
+        let (modrinth, url, hits) = cdn(b"<html>502</html>".to_vec()).await;
+        let (got, on_found) = found();
+
+        load(&http::client(), &dirs, &modrinth, vec![request("AAA", Some(&url))], &on_found).await;
+
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        assert!(got.lock().unwrap().is_empty());
+        assert_eq!(cached(&dirs, "AAA"), None);
+    }
+
+    #[tokio::test]
+    async fn a_project_without_an_address_is_looked_up_by_id_or_slug() {
+        let (_temp, dirs) = dirs();
+        let (pictures, url, _) = cdn(encoded(96, 96, RED, ImageFormat::Png)).await;
+        let projects = serde_json::json!([
+            { "id": "AAA", "slug": "sodium", "icon_url": url },
+            { "id": "BBB", "slug": "bare", "icon_url": null },
+        ]);
+        let api = test_server::serve_paths(vec![("/projects", test_server::ok(projects.to_string().as_bytes()))]).await;
+        let modrinth = Modrinth { api, cdn: pictures.cdn };
+        let (got, on_found) = found();
+
+        let asked = ["AAA", "Sodium", "BBB", "ghost"].map(|project| request(project, None)).to_vec();
+        load(&http::client(), &dirs, &modrinth, asked, &on_found).await;
+
+        let mut names: Vec<String> = got.lock().unwrap().iter().map(|(project, _)| project.clone()).collect();
+        names.sort();
+        assert_eq!(names, ["AAA", "Sodium"], "each under the name it was asked by");
+        assert_eq!(cached(&dirs, "Sodium").unwrap().url, url);
+        assert_eq!(cached(&dirs, "BBB"), None);
+    }
+
+    #[tokio::test]
+    async fn without_network_the_kept_icon_still_shows() {
+        let (_temp, dirs) = dirs();
+        store(&dirs, "AAA", &vec![7; SIDE * SIDE * 4], "https://cdn.modrinth.com/a.png").unwrap();
+        let nowhere = Modrinth { api: "http://127.0.0.1:9".into(), cdn: "http://127.0.0.1:9/".into() };
+        let (got, on_found) = found();
+
+        load(&http::client(), &dirs, &nowhere, vec![request("AAA", None), request("BBB", None)], &on_found).await;
+
+        assert_eq!(*got.lock().unwrap(), [("AAA".to_string(), vec![7; SIDE * SIDE * 4])]);
     }
 
     #[test]

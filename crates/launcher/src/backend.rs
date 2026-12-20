@@ -23,6 +23,7 @@ use crate::{
     dirs::Dirs,
     games::{GameId, GameInfo, Games},
     http,
+    icons::{self, IconRequest, Modrinth},
     install::{self, InstallError, Progress, ProgressUpdate},
     launch::{self, LaunchOptions, Session},
     meta::{self, MetaError},
@@ -44,6 +45,10 @@ pub enum Command {
     /// Find the head of that account's skin; answers with [`Event::Head`],
     /// first with the one kept from last time, then with a newer one if any.
     LoadHead(Uuid),
+    /// Find the icons of those Modrinth projects; answers with one
+    /// [`Event::Icon`] per icon found, first the one kept from last time,
+    /// then a newer one if any.
+    LoadIcons(Vec<IconRequest>),
     /// Prepare everything and start a game for `account`; `connect` joins
     /// the server right away.
     Play { account: Uuid, connect: bool },
@@ -73,6 +78,8 @@ pub enum Event {
     Accounts { list: Accounts, expired: Vec<Uuid> },
     /// The head of an account's skin: 8 by 8 pixels, RGBA. `None`: it has none.
     Head { account: Uuid, pixels: Option<Vec<u8>> },
+    /// A project's icon: 64 by 64 pixels, RGBA. A project without one sends nothing.
+    Icon { project: String, pixels: Vec<u8> },
     /// `Some`: the Microsoft page the player has to open to log in.
     /// `None`: the login ended, either way.
     LoginUrl(Option<String>),
@@ -503,6 +510,12 @@ impl Shared {
                 if let Some(account) = found {
                     tokio::spawn(self.load_head(account));
                 }
+            },
+            Command::LoadIcons(requests) => {
+                tokio::spawn(async move {
+                    let found = |project: &str, pixels: Vec<u8>| self.emit(Event::Icon { project: project.to_string(), pixels });
+                    icons::load(&self.client, &self.dirs, &Modrinth::official(), requests, &found).await;
+                });
             },
             Command::Play { account, connect } => {
                 tokio::spawn(self.play(account, connect));
@@ -1057,5 +1070,17 @@ mod tests {
 
         assert!(matches!(next(&backend), Event::Mods(None)));
         assert_eq!(std::fs::read(&exe).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_kept_icon_is_sent_without_asking_anyone() {
+        let (_temp, dirs) = dirs();
+        let url = "https://cdn.modrinth.com/data/a.png";
+        icons::store(&dirs, "AAA", &vec![7; icons::SIDE * icons::SIDE * 4], url).unwrap();
+        let (backend, next) = started(dirs);
+
+        backend.send(Command::LoadIcons(vec![IconRequest { project: "AAA".into(), url: Some(url.into()) }]));
+
+        assert!(matches!(next(&backend), Event::Icon { project, pixels } if project == "AAA" && pixels == vec![7; icons::SIDE * icons::SIDE * 4]));
     }
 }

@@ -122,6 +122,30 @@ pub async fn get_text(client: &reqwest::Client, url: &str) -> Result<String, Dow
     response.text().await.map_err(request_error)
 }
 
+/// A GET for something small, kept in memory. "There is no such thing" (404,
+/// 204) is an answer, not a failure, and so is a body bigger than
+/// `max_bytes`: both give `None`. The body is counted as it arrives, so a
+/// server cannot make this hold more than the cap.
+pub(crate) async fn get_capped(client: &reqwest::Client, url: &str, max_bytes: usize) -> Result<Option<Vec<u8>>, DownloadError> {
+    let request_error = |source| DownloadError::Request { url: url.to_string(), source };
+    let mut response = client.get(url).send().await.map_err(request_error)?;
+    let status = response.status();
+    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::NO_CONTENT {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(DownloadError::Status { url: url.to_string(), status });
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(request_error)? {
+        if body.len() + chunk.len() > max_bytes {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
+
 /// Fetches JSON from the network and remembers the raw answer in `cache`.
 /// Without network the remembered answer is used.
 pub async fn get_json_cached<T: DeserializeOwned>(
@@ -192,7 +216,8 @@ pub(crate) mod test_server {
     }
 
     /// Serves a different raw response per path and 404 for every other one.
-    /// Returns the base address, without a trailing slash.
+    /// What comes after a `?` is not part of the path. Returns the base
+    /// address, without a trailing slash.
     pub async fn serve_paths(routes: Vec<(&'static str, Vec<u8>)>) -> String {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -202,7 +227,8 @@ pub(crate) mod test_server {
                 let mut request = [0_u8; 2048];
                 let read = stream.read(&mut request).await.unwrap_or(0);
                 let head = String::from_utf8_lossy(&request[..read]);
-                let path = head.split_whitespace().nth(1).unwrap_or_default();
+                let asked = head.split_whitespace().nth(1).unwrap_or_default();
+                let path = asked.split('?').next().unwrap_or_default();
                 let response = match routes.iter().find(|(route, _)| *route == path) {
                     Some((_, response)) => response.clone(),
                     None => NOT_FOUND.to_vec(),
@@ -304,6 +330,22 @@ mod tests {
 
         assert!(matches!(result, Err(DownloadError::Status { status, .. }) if status == 404), "{result:?}");
         assert!(!dest.exists());
+    }
+
+    #[tokio::test]
+    async fn a_capped_get_gives_the_body_or_nothing() {
+        let (url, _) = serve(ok(b"hello")).await;
+        assert_eq!(get_capped(&client(), &url, 5).await.unwrap(), Some(b"hello".to_vec()));
+        assert_eq!(get_capped(&client(), &url, 4).await.unwrap(), None, "bigger than the cap");
+        let (gone, _) = serve(NOT_FOUND.to_vec()).await;
+        assert_eq!(get_capped(&client(), &gone, 5).await.unwrap(), None);
+        assert!(matches!(get_capped(&client(), "http://127.0.0.1:9/file", 5).await, Err(DownloadError::Request { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_route_is_found_whatever_is_asked_after_the_question_mark() {
+        let base = serve_paths(vec![("/projects", ok(b"found"))]).await;
+        assert_eq!(get_text(&client(), &format!("{base}/projects?ids=%5B%22a%22%5D")).await.unwrap(), "found");
     }
 
     #[tokio::test]

@@ -14,6 +14,17 @@ pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualizaçã
 
 ![Tela Jogar com versão do Minecraft, mods e conexão direta](docs/capturas/jogar.png)
 
+<details>
+<summary>Ver as abas Mods, Texturas e Shaders</summary>
+
+![Busca de mods de Fabric no Modrinth](docs/capturas/mods-busca.png)
+
+![Busca de pacotes de recursos na aba Texturas](docs/capturas/texturas-busca.png)
+
+![Busca de shaders compatíveis com Iris](docs/capturas/shaders-busca.png)
+
+</details>
+
 ### Menu dentro do Minecraft
 
 Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
@@ -51,13 +62,13 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   de cada arquivo.
 - Instala os mods do pack e os que você escolher na busca do Modrinth. Só
   aparecem mods de Fabric com versão para o Minecraft escolhido.
-- Baixa texturas (pacotes de recursos) e shaders do Modrinth, na mesma tela
-  dos mods, a tela Conteúdo. Texturas vão para `resourcepacks/` e shaders para
+- As abas Mods, Texturas e Shaders têm listas de instalados e buscas
+  separadas no Modrinth. Texturas vão para `resourcepacks/` e shaders para
   `shaderpacks/` da pasta de jogo daquela versão. Com um shader na lista, o
   Iris (o mod que desenha shaders) e o que ele precisa entram sozinhos nos
   mods. O launcher só baixa: ligar a textura ou o shader é dentro do jogo, em
   Opções.
-- Mostra o ícone de cada mod, textura e shader na tela Conteúdo, na busca e
+- Mostra o ícone de cada mod, textura e shader na busca e
   nos instalados. Os ícones vêm do servidor de imagens do Modrinth
   (`cdn.modrinth.com`) e ficam guardados em `icons/` na pasta de dados, para
   aparecer na hora e sem rede da próxima vez. O que não tem ícone, ou ainda
@@ -69,8 +80,8 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
 Cada versão do Minecraft tem a própria pasta de jogo (mundos, opções, mods). O
 launcher só apaga ou troca um arquivo das pastas `mods`, `resourcepacks` e
 `shaderpacks` enquanto ele for, byte a byte, o arquivo que o próprio launcher
-baixou. Um arquivo que você colocou ou trocou à mão fica como está, e a tela
-Conteúdo avisa quando isso acontece. Seus servidores, mundos e opções também
+baixou. Um arquivo que você colocou ou trocou à mão fica como está, e a aba
+correspondente avisa quando isso acontece. Seus servidores, mundos e opções também
 não são mexidos.
 
 ## Instalar no Windows
@@ -136,7 +147,7 @@ Os dados ficam em `%APPDATA%\RedeScreen\ScreenLauncher\data` no Windows,
 `~/.local/share/screenlauncher` no Linux. A variável `SCREEN_LAUNCHER_HOME`
 troca essa pasta, o que serve para testar sem tocar na instalação de verdade.
 
-Em build de desenvolvimento, `SCREEN_LAUNCHER_TAB=mods|buscar|logs|ajustes`
+Em build de desenvolvimento, `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|logs|ajustes`
 abre a janela direto em outra tela (útil para tirar capturas).
 
 ## O pack
@@ -271,7 +282,7 @@ O launcher já instala o mod publicado na instância 1.21.11. Para testar um
 build seu, copie o jar por cima do que está na pasta `mods` da instância (no
 Windows, `%APPDATA%\RedeScreen\ScreenLauncher\data\instances\1.21.11\mods`) e
 abra o jogo. O launcher percebe que o arquivo não é mais o que ele baixou,
-deixa como está e avisa na tela Conteúdo. O mod precisa do Fabric API, que o pack
+deixa como está e avisa na aba Mods. O mod precisa do Fabric API, que o pack
 já instala nessa versão.
 
 Para olhar o menu sem clicar em nada, o mod lê estas variáveis de ambiente. As
@@ -519,13 +530,17 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 - A versão que aparece em "Apps instalados" é a do instalador: a atualização
   automática troca o executável e não mexe nela.
 - O SmartScreen avisa ao abrir o instalador também, porque nada é assinado.
-- Só Fabric e só Modrinth. Ícones dos mods na busca também ficaram de fora.
+- Só Fabric e só Modrinth.
+- Conferimos os ícones nas buscas de Mods, Texturas e Shaders no Windows.
+  Um ícone animado mostra só
+  o primeiro quadro. Abrindo o launcher sem internet, o que ainda não tem
+  ícone guardado fica com a inicial até reabrir. A pasta `icons/` não é
+  limpa.
 - Texturas e shaders: o launcher baixa e mantém os arquivos, mas não liga
   nada no jogo (não mexe em `options.txt` nem na configuração do Iris). A
   resolução foi rodada de verdade contra o Modrinth só na 1.21.11 (uma textura
   e um shader, com o Iris e o Sodium vindo junto); nenhum jogo foi aberto com
-  textura ou shader baixado pelo launcher. A tela Conteúdo só foi exercitada
-  pelos testes sem janela; ninguém a olhou na janela.
+  textura ou shader baixado pelo launcher.
 - A cabeça da skin só aparece no seletor de contas e no menu dele; a lista de
   contas em Ajustes segue sem ela. Para conta offline vale a skin da conta paga
   de mesmo nick, que pode não ser a que o servidor mostra para esse jogador. O

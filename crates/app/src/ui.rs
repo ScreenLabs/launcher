@@ -40,7 +40,7 @@ const STORE_URL: &str = "https://loja.redescreen.com";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Play,
-    Mods,
+    Content(Kind),
     Logs,
     Settings,
 }
@@ -49,7 +49,9 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Tab::Play => "Jogar",
-            Tab::Mods => "Conteúdo",
+            Tab::Content(Kind::Mod) => "Mods",
+            Tab::Content(Kind::Resourcepack) => "Texturas",
+            Tab::Content(Kind::Shader) => "Shaders",
             Tab::Logs => "Logs",
             Tab::Settings => "Ajustes",
         }
@@ -77,12 +79,14 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// Development builds can open on another screen, to take pictures of each
-/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|buscar|logs|ajustes`.
+/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|logs|ajustes`.
 fn first_screen() -> (Tab, mods::View) {
     let wanted = if cfg!(debug_assertions) { std::env::var("SCREEN_LAUNCHER_TAB").unwrap_or_default() } else { String::new() };
     match wanted.as_str() {
-        "mods" => (Tab::Mods, mods::View::Installed),
-        "buscar" => (Tab::Mods, mods::View::Modrinth),
+        "mods" => (Tab::Content(Kind::Mod), mods::View::Installed),
+        "texturas" => (Tab::Content(Kind::Resourcepack), mods::View::Installed),
+        "shaders" => (Tab::Content(Kind::Shader), mods::View::Installed),
+        "buscar" => (Tab::Content(Kind::Mod), mods::View::Modrinth),
         "logs" => (Tab::Logs, mods::View::Installed),
         "ajustes" => (Tab::Settings, mods::View::Installed),
         _ => (Tab::Play, mods::View::Installed),
@@ -99,8 +103,6 @@ struct App {
     model: Model,
     tab: Tab,
     mods_view: mods::View,
-    /// Which of mods, resource packs and shaders the Conteúdo screen shows.
-    content_kind: Kind,
     /// Whose log the Logs screen shows.
     log_view: LogView,
     last_ping: Instant,
@@ -160,7 +162,6 @@ impl App {
             model: Model::default(),
             tab: first_screen().0,
             mods_view: first_screen().1,
-            content_kind: Kind::Mod,
             log_view: LogView::Launcher,
             last_ping: Instant::now(),
             search_text: String::new(),
@@ -324,7 +325,9 @@ impl App {
         ui.add_space(20.0);
 
         self.nav_item(ui, Tab::Play, Icon::Play);
-        self.nav_item(ui, Tab::Mods, Icon::Blocks);
+        self.nav_item(ui, Tab::Content(Kind::Mod), Icon::Blocks);
+        self.nav_item(ui, Tab::Content(Kind::Resourcepack), Icon::Layers);
+        self.nav_item(ui, Tab::Content(Kind::Shader), Icon::Sun);
         link_item(ui, "Loja", Icon::Bag, STORE_URL);
         section(ui, "LAUNCHER");
         self.nav_item(ui, Tab::Logs, Icon::Lines);
@@ -483,7 +486,7 @@ impl App {
             self.error_banner(ui);
             match self.tab {
                 Tab::Play => play::show(self, ui),
-                Tab::Mods => mods::show(self, ui),
+                Tab::Content(kind) => mods::show(self, ui, kind),
                 Tab::Logs => logs::show(self, ui),
                 Tab::Settings => settings::show(self, ui),
             }
@@ -676,6 +679,8 @@ fn progress(ui: &mut egui::Ui, model: &Model) {
 enum Icon {
     Play,
     Blocks,
+    Layers,
+    Sun,
     Bag,
     Lines,
     Sliders,
@@ -701,6 +706,20 @@ impl Icon {
                 for (x, y) in [(3.5, 3.5), (13.5, 3.5), (3.5, 13.5), (13.5, 13.5)] {
                     let square = egui::Rect::from_min_size(at(x, y), egui::Vec2::splat(7.0 * unit));
                     painter.rect_stroke(square, 1.5, stroke, StrokeKind::Middle);
+                }
+            },
+            Icon::Layers => {
+                painter.add(egui::Shape::closed_line(vec![at(2.0, 7.0), at(12.0, 2.0), at(22.0, 7.0), at(12.0, 12.0)], stroke));
+                for y in [12.0, 17.0] {
+                    line((2.0, y), (12.0, y + 5.0));
+                    line((12.0, y + 5.0), (22.0, y));
+                }
+            },
+            Icon::Sun => {
+                painter.circle_stroke(rect.center(), 5.0 * unit, stroke);
+                for i in 0..8 {
+                    let ray = egui::Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4) * unit;
+                    painter.line_segment([rect.center() + ray * 8.0, rect.center() + ray * 11.0], stroke);
                 }
             },
             Icon::Bag => {

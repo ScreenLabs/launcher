@@ -1,4 +1,4 @@
-//! Mods, resource packs and shaders on one screen: what the pack installs,
+//! Mods, resource packs and shaders in separate tabs: what the pack installs,
 //! what the player added, and the Modrinth search for each of the three.
 
 use eframe::egui::{self, Align, Layout};
@@ -63,39 +63,39 @@ fn words(kind: Kind) -> Words {
     }
 }
 
-pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    for command in screen(app, ui) {
+pub fn show(app: &mut App, ui: &mut egui::Ui, kind: Kind) {
+    for command in screen(app, ui, kind) {
         app.backend.send(command);
     }
 }
 
 /// Draws the screen. What the player asked for comes back instead of being
 /// sent, so the screen can be drawn with nothing behind it.
-fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
+fn screen(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
     let mut asked = Vec::new();
-    let mut kind = app.content_kind;
-    heading(ui, "Conteúdo", "Mods, texturas e shaders: o que vem no pack e o que você colocou por cima.", |ui| {
-        segmented(ui, &mut kind, &[(Kind::Mod, "Mods"), (Kind::Resourcepack, "Texturas"), (Kind::Shader, "Shaders")]);
-    });
-    if kind != app.content_kind {
-        // What was searched for as a mod says nothing about textures.
-        app.content_kind = kind;
+    if app.model.search.kind != kind {
         app.search_text.clear();
-        app.model.search = Search::default();
+        app.model.search = Search { kind, ..Search::default() };
     }
 
-    let mut view = app.mods_view;
-    ui.horizontal(|ui| segmented(ui, &mut view, &[(View::Installed, "Instalados"), (View::Modrinth, "Buscar no Modrinth")]));
-    app.mods_view = view;
+    let subtitle = match kind {
+        Kind::Mod => "Mods do pack e os que você adicionou.",
+        Kind::Resourcepack => "Pacotes de recursos para mudar o visual do jogo.",
+        Kind::Shader => "Efeitos de luz e sombra para usar com o Iris.",
+    };
+    let installed_label = if kind == Kind::Resourcepack { "Instaladas" } else { "Instalados" };
+    heading(ui, super::Tab::Content(kind).title(), subtitle, |ui| {
+        segmented(ui, &mut app.mods_view, &[(View::Installed, installed_label), (View::Modrinth, "Buscar no Modrinth")]);
+    });
     ui.add_space(10.0);
 
     if app.model.preparing {
         progress(ui, &app.model);
     }
-    egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+    egui::ScrollArea::vertical().id_salt(kind).auto_shrink(false).show(ui, |ui| {
         match app.mods_view {
-            View::Installed => installed(app, ui, &mut asked),
-            View::Modrinth => search(app, ui, &mut asked),
+            View::Installed => installed(app, ui, kind, &mut asked),
+            View::Modrinth => search(app, ui, kind, &mut asked),
         }
         ui.add_space(14.0);
     });
@@ -156,9 +156,8 @@ fn extras(ui: &mut egui::Ui, first: &mut bool, app: &App, kind: Kind) -> Option<
     remove
 }
 
-fn installed(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
+fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>) {
     let idle = app.model.idle();
-    let kind = app.content_kind;
     let words = words(kind);
 
     ui.horizontal(|ui| {
@@ -250,9 +249,8 @@ fn needed_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
     }
 }
 
-fn search(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
+fn search(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>) {
     let idle = app.model.idle();
-    let kind = app.content_kind;
     let words = words(kind);
     let mut submit = false;
     let mut add = None;
@@ -374,7 +372,13 @@ mod tests {
     fn content(setup: impl FnOnce(&mut App)) -> (Harness<'static, Option<TestApp>>, Rc<RefCell<Vec<Command>>>) {
         let asked = Rc::new(RefCell::new(Vec::new()));
         let kept = Rc::clone(&asked);
-        let mut harness = harness(move |app, ui| kept.borrow_mut().extend(screen(app, ui)), setup);
+        let mut harness = harness(move |app, ui| {
+            let Tab::Content(kind) = app.tab else { unreachable!() };
+            kept.borrow_mut().extend(screen(app, ui, kind));
+        }, |app| {
+            app.tab = Tab::Content(Kind::Mod);
+            setup(app);
+        });
         harness.run_steps(2);
         (harness, asked)
     }
@@ -395,16 +399,17 @@ mod tests {
     }
 
     #[test]
-    fn mods_resource_packs_and_shaders_share_one_screen() {
-        let mut harness = harness(window, |app| app.tab = Tab::Mods);
+    fn mods_resource_packs_and_shaders_have_separate_tabs() {
+        let mut harness = harness(window, |_| {});
         harness.run_steps(2);
-        button(&harness, "Conteúdo");
+        button(&harness, "Mods").click();
+        harness.run_steps(2);
         assert!(count(&harness, "do pack") > 0, "the pack's mods open the screen");
         assert_eq!(count(&harness, "Opções › Pacotes de recursos"), 0);
 
         button(&harness, "Texturas").click();
         harness.run_steps(2);
-        assert!(app(&mut harness).content_kind == Kind::Resourcepack);
+        assert!(app(&mut harness).tab == Tab::Content(Kind::Resourcepack));
         text(&harness, "Nenhuma textura ainda. Procure uma em Buscar no Modrinth.");
         assert!(harness.query_by_label_contains("Opções › Pacotes de recursos").is_some());
 
@@ -417,7 +422,7 @@ mod tests {
     #[test]
     fn each_kind_lists_only_its_own_and_removes_from_its_own_list() {
         let (mut harness, asked) = content(|app| {
-            app.content_kind = Kind::Resourcepack;
+            app.tab = Tab::Content(Kind::Resourcepack);
             app.model.config.extra_mods = vec!["m1".into()];
             app.model.config.extra_resourcepacks = vec!["r1".into(), "r2".into()];
             app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar"), entry(Kind::Resourcepack, "r1", "Faithful 64x", "faithful.zip")]));
@@ -431,7 +436,7 @@ mod tests {
         harness.run_steps(2);
         assert!(matches!(&asked.borrow()[..], [Command::Remove { kind: Kind::Resourcepack, project }] if project == "r1"));
 
-        app(&mut harness).content_kind = Kind::Mod;
+        app(&mut harness).tab = Tab::Content(Kind::Mod);
         harness.run_steps(2);
         text(&harness, "Minimapa");
         assert_eq!(count(&harness, "Faithful 64x"), 0);
@@ -440,7 +445,7 @@ mod tests {
     #[test]
     fn nothing_is_removed_while_a_game_is_open() {
         let (harness, _) = content(|app| {
-            app.content_kind = Kind::Shader;
+            app.tab = Tab::Content(Kind::Shader);
             app.model.config.extra_shaders = vec!["s1".into()];
             app.model.preparing = true;
         });
@@ -475,7 +480,7 @@ mod tests {
         assert!(!iris_is_missing(Some(&without), &[]));
 
         let (harness, _) = content(|app| {
-            app.content_kind = Kind::Shader;
+            app.tab = Tab::Content(Kind::Shader);
             app.model.config.extra_shaders = shaders;
             app.model.lock = Some(without);
         });
@@ -485,7 +490,7 @@ mod tests {
     #[test]
     fn the_search_asks_for_the_kind_on_screen_and_adds_to_its_list() {
         let (mut harness, asked) = content(|app| {
-            app.content_kind = Kind::Shader;
+            app.tab = Tab::Content(Kind::Shader);
             app.mods_view = View::Modrinth;
         });
         assert!(
@@ -521,7 +526,7 @@ mod tests {
         });
         assert!(asked.borrow().is_empty(), "a search already on its way is not asked for again");
 
-        button(&harness, "Texturas").click();
+        app(&mut harness).tab = Tab::Content(Kind::Resourcepack);
         harness.run_steps(2);
         assert!(app(&mut harness).search_text.is_empty());
         assert!(matches!(&asked.borrow()[..], [Command::Search { kind: Kind::Resourcepack, query, offset: 0 }] if query.is_empty()));
@@ -648,7 +653,7 @@ mod tests {
     /// The whole window at its smallest, where the sheet leaves the least room for a row.
     fn smallest_window(setup: impl FnOnce(&mut App)) -> Harness<'static, Option<TestApp>> {
         let mut harness = harness(window, |app| {
-            app.tab = Tab::Mods;
+            app.tab = Tab::Content(Kind::Mod);
             setup(app);
         });
         harness.set_size(egui::vec2(900.0, 600.0));
@@ -683,7 +688,7 @@ mod tests {
     #[test]
     fn a_long_detail_is_cut_and_leaves_remove_and_the_tag_in_the_card() {
         let harness = smallest_window(|app| {
-            app.content_kind = Kind::Resourcepack;
+            app.tab = Tab::Content(Kind::Resourcepack);
             app.model.config.extra_resourcepacks = vec!["r1".into(), "r2".into()];
             let mut installed = lock(vec![entry(Kind::Resourcepack, "r2", "Faithful 64x", "faithful.zip")]);
             installed.conflicts = vec![entry(Kind::Resourcepack, "r1", "Um pacote de texturas", "pacote.zip")];

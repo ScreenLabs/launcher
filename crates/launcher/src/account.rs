@@ -1,7 +1,7 @@
 //! The Microsoft account: logging in, keeping the session alive, logging out.
 //!
 //! The tokens live in the system credential store (through the `auth` crate).
-//! `account.json` only holds the player's name and id.
+//! `accounts.json` only holds each player's name and id.
 
 use std::time::Duration;
 
@@ -13,7 +13,13 @@ use auth::{
     serve_redirect::{self, ProcessAuthorizationError},
 };
 
-use crate::{config::Account, dirs::Dirs, launch::Session};
+use crate::{
+    accounts::{Account, AccountKind},
+    launch::Session,
+};
+
+/// What the game receives as access token for an offline account.
+pub const OFFLINE_TOKEN: &str = "0";
 
 /// True when this build logs in with the borrowed development id.
 pub use auth::constants::IS_DEV_CLIENT_ID;
@@ -91,7 +97,9 @@ async fn minecraft_token(
 
 /// Logs in through the browser. `open_url` receives the Microsoft page to
 /// open; the answer comes back to a local address this function listens on.
-pub async fn login(client: &reqwest::Client, dirs: &Dirs, open_url: impl FnOnce(&str)) -> Result<Account, AccountError> {
+/// The tokens go to the credential store; adding the account to the list is
+/// the caller's job.
+pub async fn login(client: &reqwest::Client, open_url: impl FnOnce(&str)) -> Result<Account, AccountError> {
     if !MICROSOFT_LOGIN {
         return Err(AccountError::NoMicrosoftLogin);
     }
@@ -118,17 +126,23 @@ pub async fn login(client: &reqwest::Client, dirs: &Dirs, open_url: impl FnOnce(
     };
 
     PlatformSecretStorage::new().await?.write_credentials(profile.id, &credentials).await?;
-    let account = Account { uuid: profile.id, name: profile.name.to_string() };
-    account.save(dirs)?;
-    Ok(account)
+    Ok(Account { uuid: profile.id, name: profile.name.to_string(), kind: AccountKind::Microsoft })
 }
 
 /// A session ready to start the game with, refreshing tokens when needed.
-pub async fn session(client: &reqwest::Client, dirs: &Dirs) -> Result<Session, AccountError> {
+/// An offline account needs neither the credential store nor the network.
+pub async fn session(client: &reqwest::Client, account: &Account) -> Result<Session, AccountError> {
+    if account.kind == AccountKind::Offline {
+        return Ok(Session {
+            name: account.name.clone(),
+            uuid: account.uuid,
+            access_token: OFFLINE_TOKEN.into(),
+            kind: AccountKind::Offline,
+        });
+    }
     if !MICROSOFT_LOGIN {
         return Err(AccountError::NoMicrosoftLogin);
     }
-    let account = Account::load(dirs).ok_or(AccountError::NotLoggedIn)?;
     let storage = PlatformSecretStorage::new().await?;
     let mut credentials = storage.read_credentials(account.uuid).await?.ok_or(AccountError::SessionExpired)?;
 
@@ -137,15 +151,21 @@ pub async fn session(client: &reqwest::Client, dirs: &Dirs) -> Result<Session, A
     // Whatever was refreshed on the way is worth keeping, even on failure.
     storage.write_credentials(account.uuid, &credentials).await?;
 
-    Ok(Session { name: account.name, uuid: account.uuid, access_token: token?.secret().to_string() })
+    Ok(Session {
+        name: account.name.clone(),
+        uuid: account.uuid,
+        access_token: token?.secret().to_string(),
+        kind: AccountKind::Microsoft,
+    })
 }
 
-/// Forgets the account: tokens out of the credential store, then the file.
-pub async fn logout(dirs: &Dirs) -> Result<(), AccountError> {
-    if let Some(account) = Account::load(dirs) {
+/// Deletes a Microsoft account's tokens from the credential store. An offline
+/// account has none, so the store is left alone. Taking the account out of
+/// the list is the caller's job.
+pub async fn forget(account: &Account) -> Result<(), AccountError> {
+    if account.kind == AccountKind::Microsoft {
         PlatformSecretStorage::new().await?.delete_credentials(account.uuid).await?;
     }
-    Account::delete(dirs)?;
     Ok(())
 }
 
@@ -156,12 +176,18 @@ pub async fn logout(dirs: &Dirs) -> Result<(), AccountError> {
 pub fn fake_session() -> Session {
     let name = std::env::var("SCREEN_FAKE_NAME").ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Dev".into());
 
-    Session { name, uuid: uuid::Uuid::from_u128(0x5c4ee0_0000_4000_8000_000000000001), access_token: "token-falso-de-desenvolvimento".into() }
+    Session {
+        name,
+        uuid: uuid::Uuid::from_u128(0x5c4ee0_0000_4000_8000_000000000001),
+        access_token: "token-falso-de-desenvolvimento".into(),
+        kind: AccountKind::Microsoft,
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::offline_uuid;
 
     #[tokio::test]
     #[ignore = "writes to and deletes from the real system credential store"]
@@ -180,9 +206,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn session_without_account_is_not_logged_in() {
-        let temp = tempfile::tempdir().unwrap();
-        let dirs = Dirs::at(temp.path().to_path_buf());
-        assert!(matches!(session(&crate::http::client(), &dirs).await, Err(AccountError::NotLoggedIn)));
+    async fn offline_session_needs_no_store_and_no_network() {
+        let account = Account { uuid: offline_uuid("Alt_01"), name: "Alt_01".into(), kind: AccountKind::Offline };
+        let session = session(&crate::http::client(), &account).await.unwrap();
+        assert_eq!((session.name.as_str(), session.uuid, session.access_token.as_str()), ("Alt_01", account.uuid, OFFLINE_TOKEN));
+        assert_eq!(session.kind, AccountKind::Offline);
+        forget(&account).await.unwrap();
     }
 }

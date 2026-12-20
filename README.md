@@ -30,8 +30,14 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
 
 ## O que ele faz
 
-- Login com conta Microsoft. O token fica no cofre de senhas do sistema, nunca
-  em arquivo.
+- Guarda várias contas, e a marcada é a que o botão Jogar usa. Conta Microsoft:
+  o token fica no cofre de senhas do sistema, nunca em arquivo. Conta offline:
+  só um nick, sem skin, e não entra em servidor com autenticação ligada
+  (online-mode). Ela não depende de nenhuma conta Microsoft.
+- Abre vários jogos ao mesmo tempo, um por conta, na mesma pasta de jogo. Os
+  jogos da mesma versão dividem opções, lista de servidores e mundos, e vale o
+  que o último gravar. Um segundo jogo numa versão que já está aberta não mexe
+  nos mods. Adicionar, remover e atualizar mods pede todos os jogos fechados.
 - Baixa o Minecraft, o Java certo para a versão e o Fabric, conferindo o hash
   de cada arquivo.
 - Instala os mods do pack e os que você escolher na busca do Modrinth. Só
@@ -101,6 +107,7 @@ cargo run -- ping                 # status do servidor
 cargo run -- mods                 # o que o pack instala
 cargo run -- prepare              # baixa jogo, Java e mods, sem abrir
 cargo run -- launch --no-connect  # abre o jogo no menu
+cargo run -- launch --account <nome>  # abre com essa conta (padrão: a selecionada)
 SCREEN_UPDATE_URL=<base> cargo run -- update   # atualiza o launcher (veja Releases e atualização)
 ```
 
@@ -422,6 +429,12 @@ Microsoft não funciona no jogo.
   ela o build compila mesmo assim, mas sem login Microsoft (nunca com o ID de
   outro projeto). O `release.yml` só publica o launcher quando o
   segredo existe.
+- Um build sem o ID funciona só com contas offline. Sem nenhuma conta, a tela
+  Jogar pede um nick e avisa que o login com a Microsoft chega numa próxima
+  versão, e os botões de adicionar conta Microsoft não aparecem. Uma conta
+  Microsoft que já estava na lista continua aparecendo, mas não abre o jogo
+  nesse build: o botão Jogar devolve o erro de que essa versão ainda não tem
+  login com a Microsoft. Use uma conta offline.
 
 ```sh
 SCREEN_MSA_CLIENT_ID=<id da Screen> cargo build --release
@@ -478,8 +491,20 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 - A versão que aparece em "Apps instalados" é a do instalador: a atualização
   automática troca o executável e não mexe nela.
 - O SmartScreen avisa ao abrir o instalador também, porque nada é assinado.
-- Uma conta por vez, só Fabric e só Modrinth. Ícones dos mods na busca também
-  ficaram de fora.
+- Só Fabric e só Modrinth. Ícones dos mods na busca também ficaram de fora.
+- O launcher só acompanha os jogos que ele mesmo abriu naquela sessão. Feche os
+  jogos antes de reabrir o launcher: um jogo aberto por uma sessão anterior não
+  aparece em "Abertos agora" e não conta para a trava dos mods.
+- Cada jogo usa a memória definida em Ajustes: três jogos com 4096 MB pedem
+  12 GB.
+- As telas de contas e de vários jogos só foram exercitadas por testes
+  automáticos que desenham as telas sem janela (cliques e digitação simulados,
+  com o backend de verdade numa pasta temporária). Ninguém olhou essas telas na
+  janela. Nenhum jogo foi aberto pelo caminho novo de abertura, nem um só: o
+  que acontece depois que o clique em Jogar chega ao backend (a sessão, abrir
+  o jogo, fechá-lo, um segundo jogo da mesma versão sem mexer nos mods) foi
+  lido no código, não rodado. O login Microsoft com duas contas reais nunca
+  foi tentado.
 
 ## De onde vem o código
 

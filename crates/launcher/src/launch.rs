@@ -10,17 +10,38 @@ use std::{
 use schema::version::{LaunchArgument, LaunchArgumentValue, MinecraftVersion};
 use uuid::Uuid;
 
-use crate::{install::GameFiles, rules::RuleContext};
+use crate::{accounts::AccountKind, install::GameFiles, rules::RuleContext};
 
 pub const LAUNCHER_NAME: &str = "ScreenLauncher";
 
-/// Who is playing. `access_token` is a secret: it goes to the game and
-/// nowhere else.
+/// Who is playing. For a Microsoft account `access_token` is a secret: it goes
+/// to the game and nowhere else. An offline account carries a placeholder.
 #[derive(Clone)]
 pub struct Session {
     pub name: String,
     pub uuid: Uuid,
     pub access_token: String,
+    pub kind: AccountKind,
+}
+
+impl Session {
+    /// What must be hidden in the game's output: the token for a Microsoft
+    /// account, nothing for an offline one (its placeholder would otherwise
+    /// be cut out of unrelated lines).
+    pub fn secret(&self) -> &str {
+        match self.kind {
+            AccountKind::Microsoft => &self.access_token,
+            AccountKind::Offline => "",
+        }
+    }
+}
+
+/// The `${user_type}` the game expects for each kind of account.
+fn user_type(kind: AccountKind) -> &'static str {
+    match kind {
+        AccountKind::Microsoft => "msa",
+        AccountKind::Offline => "legacy",
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -122,7 +143,7 @@ impl ArgumentContext<'_> {
             "game_directory" => self.game_dir.as_os_str(),
             "assets_root" | "game_assets" => self.files.assets_root.as_os_str(),
             "assets_index_name" => OsStr::new(&self.files.asset_index),
-            "user_type" => OsStr::new("msa"),
+            "user_type" => OsStr::new(user_type(self.session.kind)),
             "user_properties" => OsStr::new("{}"),
             "quickPlayMultiplayer" => OsStr::new(self.options.quick_play.as_deref().unwrap_or_default()),
             // Only used for telemetry.
@@ -172,7 +193,31 @@ mod tests {
     }
 
     fn session() -> Session {
-        Session { name: "Jogador".into(), uuid: Uuid::from_u128(0x1234), access_token: TOKEN.into() }
+        Session { name: "Jogador".into(), uuid: Uuid::from_u128(0x1234), access_token: TOKEN.into(), kind: AccountKind::Microsoft }
+    }
+
+    #[test]
+    fn offline_session_passes_its_placeholder_token_and_hides_nothing() {
+        let session =
+            Session { name: "Alt_01".into(), uuid: Uuid::from_u128(1), access_token: "0".into(), kind: AccountKind::Offline };
+        let root = PathBuf::from("root");
+        let options = LaunchOptions { memory_mb: 4096, quick_play: None };
+        let args = build_args(&merged_fixture(), &files(&root), &root.join("game"), &session, &options);
+        assert_eq!(after(&args, "--accessToken").unwrap(), "0");
+        assert_eq!(after(&args, "--username").unwrap(), "Alt_01");
+        assert_eq!(session.secret(), "");
+        assert_eq!(redact("Chunk 10 de 100", session.secret()), "Chunk 10 de 100");
+    }
+
+    #[test]
+    fn microsoft_session_hides_its_token() {
+        assert_eq!(session().secret(), TOKEN);
+    }
+
+    #[test]
+    fn user_type_follows_the_account_kind() {
+        assert_eq!(user_type(AccountKind::Microsoft), "msa");
+        assert_eq!(user_type(AccountKind::Offline), "legacy");
     }
 
     fn args(root: &Path, game_dir: &Path, quick_play: Option<&str>) -> Vec<OsString> {

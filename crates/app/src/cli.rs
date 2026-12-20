@@ -3,7 +3,9 @@
 use std::{process::ExitCode, sync::Arc};
 
 use launcher::{
-    account, backend,
+    account::{self, AccountError},
+    accounts::Accounts,
+    backend,
     config::Config,
     dirs::Dirs,
     http,
@@ -26,6 +28,7 @@ Sem comando abre a janela.
       --no-connect             abre no menu, sem entrar no servidor
       --fake-session           (só build de desenvolvimento) sem conta:
                                o jogo abre mas não entra em servidor
+      --account <nome>     abre com essa conta guardada (padrão: a selecionada)
 ";
 
 pub fn run(arguments: &[String]) -> ExitCode {
@@ -40,6 +43,9 @@ pub fn run(arguments: &[String]) -> ExitCode {
 }
 
 async fn dispatch(arguments: &[String]) -> Result<(), String> {
+    // The account name is a value, not a flag or a word, so it comes out first.
+    let mut arguments = arguments.to_vec();
+    let chosen = take_option(&mut arguments, "--account")?;
     let flags: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| a.starts_with("--")).collect();
     let mut words = arguments.iter().map(String::as_str).filter(|a| !a.starts_with("--"));
     let command = words.next();
@@ -77,7 +83,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             Ok(())
         },
         Some("prepare") => {
-            let prepared = backend::prepare(&client, &dirs, &pack, &config, &progress_printer()).await.map_err(text)?;
+            let prepared = backend::prepare(&client, &dirs, &pack, &config, false, &progress_printer()).await.map_err(text)?;
             println!("pronto: Minecraft {} em {}", prepared.mc_version, prepared.instance.display());
             println!("  java:        {}", prepared.files.java.display());
             println!("  bibliotecas: {}", prepared.files.classpath.len());
@@ -92,16 +98,24 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             let session = if flags.contains(&"--fake-session") {
                 fake_session()?
             } else {
-                account::session(&client, &dirs).await.map_err(text)?
+                let accounts = Accounts::load(&dirs);
+                let account = match &chosen {
+                    Some(name) => accounts.by_name(name).ok_or_else(|| {
+                        let names: Vec<&str> = accounts.accounts.iter().map(|account| account.name.as_str()).collect();
+                        format!("nenhuma conta chamada {name}; contas: {}", names.join(", "))
+                    })?,
+                    None => accounts.selected().ok_or_else(|| text(AccountError::NotLoggedIn))?,
+                };
+                account::session(&client, account).await.map_err(text)?
             };
             let connect = !flags.contains(&"--no-connect");
             let mut launched =
-                backend::prepare_and_launch(&client, &dirs, &pack, &config, &session, connect, &progress_printer())
+                backend::prepare_and_launch(&client, &dirs, &pack, &config, &session, connect, false, &progress_printer())
                     .await
                     .map_err(text)?;
             println!("jogo iniciado (Minecraft {})", launched.mc_version);
 
-            let token: Arc<str> = session.access_token.into();
+            let token: Arc<str> = session.secret().into();
             let stdout = launched.child.stdout.take().map(|out| tokio::spawn(echo(out, Arc::clone(&token))));
             let stderr = launched.child.stderr.take().map(|out| tokio::spawn(echo(out, token)));
             let status = launched.child.wait().await.map_err(text)?;
@@ -147,6 +161,42 @@ fn fake_session() -> Result<launch::Session, String> {
 
 fn text(error: impl std::fmt::Display) -> String {
     error.to_string()
+}
+
+/// Takes `name` and the value after it out of `arguments`.
+fn take_option(arguments: &mut Vec<String>, name: &str) -> Result<Option<String>, String> {
+    let Some(index) = arguments.iter().position(|argument| argument == name) else {
+        return Ok(None);
+    };
+    if index + 1 >= arguments.len() {
+        return Err(format!("{name} precisa de um nome"));
+    }
+    let value = arguments.remove(index + 1);
+    arguments.remove(index);
+    Ok(Some(value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn strings(items: &[&str]) -> Vec<String> {
+        items.iter().map(|item| item.to_string()).collect()
+    }
+
+    #[test]
+    fn take_option_removes_the_pair() {
+        let mut arguments = strings(&["launch", "--account", "Alt_01", "--no-connect"]);
+        assert_eq!(take_option(&mut arguments, "--account"), Ok(Some("Alt_01".to_string())));
+        assert_eq!(arguments, strings(&["launch", "--no-connect"]));
+
+        let mut arguments = strings(&["launch"]);
+        assert_eq!(take_option(&mut arguments, "--account"), Ok(None));
+        assert_eq!(arguments, strings(&["launch"]));
+
+        let mut arguments = strings(&["launch", "--account"]);
+        assert_eq!(take_option(&mut arguments, "--account"), Err("--account precisa de um nome".to_string()));
+    }
 }
 
 fn print_lock(lock: &mods::Lock) {

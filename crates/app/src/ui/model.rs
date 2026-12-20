@@ -1,18 +1,42 @@
 //! What the window knows, built only from the backend's events.
 
-use std::collections::VecDeque;
+use std::{
+    collections::{HashSet, VecDeque},
+    time::Duration,
+};
 
 use launcher::{
-    backend::{Event, RunState},
-    config::{Account, Config},
+    accounts::{Account, Accounts},
+    backend::Event,
+    config::Config,
+    games::{GameId, GameInfo},
     mods::Lock,
     ping::PingResult,
     update::Outcome,
 };
 use schema::modrinth::ModrinthHit;
+use uuid::Uuid;
 
-/// Game output kept for the Logs screen; older lines fall off the top.
+/// Lines kept per log (each game's and the launcher's); older lines fall off the top.
 pub const MAX_LOG_LINES: usize = 4000;
+
+/// What one game printed. It outlives the game: a closed game's log stays
+/// until the same account opens another one.
+pub struct GameLog {
+    pub id: GameId,
+    pub account: Uuid,
+    /// "<account name> · <Minecraft version>".
+    pub title: String,
+    pub open: bool,
+    pub lines: VecDeque<String>,
+}
+
+/// Which log the Logs screen shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogView {
+    Launcher,
+    Game(GameId),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Progress {
@@ -39,12 +63,18 @@ pub struct Search {
 
 pub struct Model {
     pub config: Config,
-    pub account: Option<Account>,
-    pub state: RunState,
+    pub accounts: Accounts,
+    /// Accounts whose Microsoft session ended; they have to log in again.
+    pub expired: HashSet<Uuid>,
+    /// The launcher is preparing a game or the mods.
+    pub preparing: bool,
+    pub games: Vec<GameInfo>,
     pub progress: Option<Progress>,
     pub server: ServerStatus,
     pub lock: Option<Lock>,
-    pub logs: VecDeque<String>,
+    /// What the launcher itself logged, errors included.
+    pub launcher_log: VecDeque<String>,
+    pub game_logs: Vec<GameLog>,
     pub error: Option<String>,
     /// Set while the Microsoft page is open and the launcher waits for it.
     pub login_url: Option<String>,
@@ -57,12 +87,15 @@ impl Default for Model {
     fn default() -> Self {
         Model {
             config: Config::default(),
-            account: None,
-            state: RunState::Idle,
+            accounts: Accounts::default(),
+            expired: HashSet::new(),
+            preparing: false,
+            games: Vec::new(),
             progress: None,
             server: ServerStatus::Checking,
             lock: None,
-            logs: VecDeque::new(),
+            launcher_log: VecDeque::new(),
+            game_logs: Vec::new(),
             error: None,
             login_url: None,
             search: Search::default(),
@@ -75,28 +108,37 @@ impl Model {
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Config(config) => self.config = config,
-            Event::Account(account) => {
-                if account.is_some() {
-                    self.login_url = None;
+            Event::Accounts { list, expired } => {
+                self.accounts = list;
+                let expired: HashSet<Uuid> = expired.into_iter().collect();
+                // A session that no longer needs a login: the "expirou" message is old news.
+                if !self.expired.is_subset(&expired) {
+                    self.error = None;
                 }
-                self.account = account;
+                self.expired = expired;
             },
-            Event::LoginUrl(url) => self.login_url = Some(url),
+            Event::LoginUrl(url) => self.login_url = url,
             Event::Progress { label, done, total } => self.progress = Some(Progress { label, done, total }),
-            Event::State(state) => {
-                self.state = state;
-                if state == RunState::Preparing {
+            Event::Busy(busy) => {
+                self.preparing = busy;
+                if busy {
                     self.error = None;
                 } else {
                     self.progress = None;
                 }
             },
-            Event::Log(line) => self.log(line),
+            Event::Games(list) => self.set_games(list),
+            Event::Log { game: None, line } => push_line(&mut self.launcher_log, line),
+            Event::Log { game: Some(id), line } => {
+                // A line of a game this window does not know is dropped.
+                if let Some(log) = self.game_logs.iter_mut().find(|log| log.id == id) {
+                    push_line(&mut log.lines, line);
+                }
+            },
             Event::Error(message) => {
-                self.log(format!("[launcher/ERROR] {message}"));
+                push_line(&mut self.launcher_log, format!("[launcher/ERROR] {message}"));
                 self.error = Some(message);
                 self.search.waiting = false;
-                self.login_url = None;
             },
             Event::Server(Some(ping)) => self.server = ServerStatus::Online(ping),
             Event::Server(None) => self.server = ServerStatus::Offline,
@@ -118,11 +160,72 @@ impl Model {
         }
     }
 
-    fn log(&mut self, line: String) {
-        if self.logs.len() == MAX_LOG_LINES {
-            self.logs.pop_front();
+    /// The lines of `view`; a game this window no longer keeps shows the launcher's.
+    pub fn log(&self, view: LogView) -> &VecDeque<String> {
+        match view {
+            LogView::Game(id) => self.game_logs.iter().find(|log| log.id == id).map_or(&self.launcher_log, |log| &log.lines),
+            LogView::Launcher => &self.launcher_log,
         }
-        self.logs.push_back(line);
+    }
+
+    pub fn log_mut(&mut self, view: LogView) -> &mut VecDeque<String> {
+        match view {
+            LogView::Game(id) => match self.game_logs.iter().position(|log| log.id == id) {
+                Some(index) => &mut self.game_logs[index].lines,
+                None => &mut self.launcher_log,
+            },
+            LogView::Launcher => &mut self.launcher_log,
+        }
+    }
+
+    /// What the Logs selector offers: the launcher, then every game kept.
+    pub fn log_views(&self) -> Vec<(LogView, String)> {
+        let games = self.game_logs.iter().map(|log| {
+            let label = if log.open { log.title.clone() } else { format!("{} · fechado", log.title) };
+            (LogView::Game(log.id), label)
+        });
+        std::iter::once((LogView::Launcher, "Launcher".to_string())).chain(games).collect()
+    }
+
+    pub fn selected_account(&self) -> Option<&Account> {
+        self.accounts.selected()
+    }
+
+    pub fn needs_login(&self, uuid: Uuid) -> bool {
+        self.expired.contains(&uuid)
+    }
+
+    /// Nothing being prepared and no game open.
+    pub fn idle(&self) -> bool {
+        !self.preparing && self.games.is_empty()
+    }
+
+    pub fn game_of(&self, account: Uuid) -> Option<&GameInfo> {
+        self.games.iter().find(|game| game.account.uuid == account)
+    }
+
+    /// A game that is new gets a fresh log, replacing the closed one of the
+    /// same account; a game that left the list keeps its log, as closed.
+    /// Whether a log is open depends only on this list (ids are never
+    /// reused), so one list arriving out of turn is undone by the next.
+    fn set_games(&mut self, list: Vec<GameInfo>) {
+        for game in &list {
+            if self.game_logs.iter().any(|log| log.id == game.id) {
+                continue;
+            }
+            self.game_logs.retain(|log| log.open || log.account != game.account.uuid);
+            self.game_logs.push(GameLog {
+                id: game.id,
+                account: game.account.uuid,
+                title: format!("{} · {}", game.account.name, game.mc_version),
+                open: true,
+                lines: VecDeque::new(),
+            });
+        }
+        for log in &mut self.game_logs {
+            log.open = list.iter().any(|game| game.id == log.id);
+        }
+        self.games = list;
     }
 
     /// Starts a new search; results of any earlier query are no longer wanted.
@@ -138,9 +241,28 @@ impl Model {
     }
 }
 
+/// How long ago something happened, the way a person would say it.
+pub fn ago(elapsed: Duration) -> String {
+    let minutes = elapsed.as_secs() / 60;
+    match minutes {
+        0 => "agora".to_string(),
+        1..60 => format!("há {minutes} min"),
+        _ => format!("há {} h", minutes / 60),
+    }
+}
+
+fn push_line(lines: &mut VecDeque<String>, line: String) {
+    if lines.len() == MAX_LOG_LINES {
+        lines.pop_front();
+    }
+    lines.push_back(line);
+}
+
 #[cfg(test)]
 mod tests {
-    use launcher::backend::Event;
+    use std::time::Instant;
+
+    use launcher::{accounts::AccountKind, backend::Event};
     use schema::modrinth::{ModrinthProjectType, ModrinthSearchResult};
 
     use super::*;
@@ -172,15 +294,166 @@ mod tests {
         model.search.hits.iter().map(|hit| &*hit.project_id).collect()
     }
 
+    fn account(n: u128, name: &str) -> Account {
+        Account { uuid: Uuid::from_u128(n), name: name.into(), kind: AccountKind::Offline }
+    }
+
+    fn miguel() -> Account {
+        account(1, "Miguel")
+    }
+
+    fn alt() -> Account {
+        account(2, "Alt_01")
+    }
+
+    fn game(id: GameId, account: Account) -> GameInfo {
+        GameInfo { id, account, mc_version: "1.21.11".into(), started: Instant::now() }
+    }
+
+    fn log(game: Option<GameId>, line: &str) -> Event {
+        Event::Log { game, line: line.into() }
+    }
+
+    fn lines(lines: &VecDeque<String>) -> Vec<&str> {
+        lines.iter().map(String::as_str).collect()
+    }
+
+    fn log_ids(model: &Model) -> Vec<GameId> {
+        model.game_logs.iter().map(|log| log.id).collect()
+    }
+
     #[test]
-    fn log_keeps_only_the_newest_lines() {
+    fn each_game_keeps_its_own_log() {
         let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel()), game(2, alt())]));
+        model.apply(log(Some(1), "a"));
+        model.apply(log(Some(2), "b"));
+        model.apply(log(None, "c"));
+
+        assert_eq!(lines(&model.game_logs[0].lines), ["a"]);
+        assert_eq!(lines(&model.game_logs[1].lines), ["b"]);
+        assert_eq!(lines(&model.launcher_log), ["c"]);
+        assert_eq!(model.game_logs[0].title, "Miguel · 1.21.11");
+        assert_eq!(model.game_logs[1].account, alt().uuid);
+        assert!(model.game_logs.iter().all(|log| log.open));
+    }
+
+    #[test]
+    fn the_log_screen_lists_the_launcher_and_every_game() {
+        let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        model.apply(Event::Games(vec![]));
+        model.apply(Event::Games(vec![game(2, alt())]));
+        model.apply(log(Some(2), "b"));
+        model.apply(log(None, "c"));
+
+        assert_eq!(
+            model.log_views(),
+            [
+                (LogView::Launcher, "Launcher".to_string()),
+                (LogView::Game(1), "Miguel · 1.21.11 · fechado".to_string()),
+                (LogView::Game(2), "Alt_01 · 1.21.11".to_string()),
+            ]
+        );
+        assert_eq!(lines(model.log(LogView::Game(2))), ["b"]);
+        assert_eq!(lines(model.log(LogView::Game(99))), ["c"]);
+        model.log_mut(LogView::Game(2)).clear();
+        assert!(model.log(LogView::Game(2)).is_empty());
+        assert_eq!(lines(&model.launcher_log), ["c"]);
+        model.log_mut(LogView::Game(99)).clear();
+        assert!(model.launcher_log.is_empty());
+    }
+
+    #[test]
+    fn a_closed_game_keeps_its_log_until_the_account_opens_again() {
+        let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        model.apply(log(Some(1), "a"));
+        model.apply(Event::Games(vec![]));
+        assert_eq!(model.game_logs.len(), 1);
+        assert!(!model.game_logs[0].open);
+        assert_eq!(lines(&model.game_logs[0].lines), ["a"]);
+
+        model.apply(Event::Games(vec![game(2, alt())]));
+        assert_eq!(log_ids(&model), [1, 2]);
+        assert!(!model.game_logs[0].open);
+
+        model.apply(Event::Games(vec![game(2, alt()), game(3, miguel())]));
+        assert_eq!(log_ids(&model), [2, 3]);
+        assert!(model.game_logs.iter().all(|log| log.open));
+    }
+
+    #[test]
+    fn a_game_back_in_the_list_is_open_again() {
+        let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        model.apply(Event::Games(vec![]));
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        assert_eq!(log_ids(&model), [1]);
+        assert!(model.game_logs[0].open);
+    }
+
+    #[test]
+    fn a_game_that_closes_at_once_leaves_the_account_free() {
+        let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        assert_eq!(model.game_of(miguel().uuid).map(|game| game.id), Some(1));
+        assert!(!model.idle());
+
+        model.apply(Event::Games(vec![]));
+        assert_eq!(model.game_of(miguel().uuid), None);
+        assert!(model.idle());
+        assert_eq!(model.game_logs.len(), 1);
+    }
+
+    #[test]
+    fn a_line_for_an_unknown_game_is_dropped() {
+        let mut model = Model::default();
+        model.apply(log(Some(7), "x"));
+        assert!(model.game_logs.is_empty());
+        assert!(model.launcher_log.is_empty());
+    }
+
+    #[test]
+    fn game_logs_keep_only_the_newest_lines() {
+        let mut model = Model::default();
+        model.apply(Event::Games(vec![game(1, miguel())]));
         for number in 0..MAX_LOG_LINES + 10 {
-            model.apply(Event::Log(format!("linha {number}")));
+            model.apply(log(Some(1), &format!("linha {number}")));
         }
-        assert_eq!(model.logs.len(), MAX_LOG_LINES);
-        assert_eq!(model.logs.front().map(String::as_str), Some("linha 10"));
-        assert_eq!(model.logs.back().map(String::as_str), Some(&*format!("linha {}", MAX_LOG_LINES + 9)));
+        let kept = &model.game_logs[0].lines;
+        assert_eq!(kept.len(), MAX_LOG_LINES);
+        assert_eq!(kept.front().map(String::as_str), Some("linha 10"));
+        assert_eq!(kept.back().map(String::as_str), Some(&*format!("linha {}", MAX_LOG_LINES + 9)));
+    }
+
+    #[test]
+    fn busy_clears_the_error_and_idle_clears_the_progress() {
+        let mut model = Model::default();
+        model.apply(Event::Error("sem internet".into()));
+        model.apply(Event::Busy(true));
+        assert!(model.preparing);
+        assert_eq!(model.error, None);
+        assert!(!model.idle());
+
+        model.apply(Event::Progress { label: "Baixando o jogo".into(), done: 3, total: 84 });
+        assert_eq!(model.progress, Some(Progress { label: "Baixando o jogo".into(), done: 3, total: 84 }));
+
+        model.apply(Event::Busy(false));
+        assert!(!model.preparing);
+        assert_eq!(model.progress, None);
+        assert!(model.idle());
+    }
+
+    #[test]
+    fn ago_reads_like_a_person() {
+        let minutes = |n: u64| Duration::from_secs(n * 60);
+        assert_eq!(ago(Duration::from_secs(5)), "agora");
+        assert_eq!(ago(Duration::from_secs(59)), "agora");
+        assert_eq!(ago(Duration::from_secs(60)), "há 1 min");
+        assert_eq!(ago(minutes(59)), "há 59 min");
+        assert_eq!(ago(minutes(60)), "há 1 h");
+        assert_eq!(ago(minutes(150)), "há 2 h");
     }
 
     #[test]
@@ -212,18 +485,6 @@ mod tests {
     }
 
     #[test]
-    fn progress_goes_away_when_the_work_ends() {
-        let mut model = Model::default();
-        model.apply(Event::State(RunState::Preparing));
-        model.apply(Event::Progress { label: "Baixando o jogo".into(), done: 3, total: 84 });
-        assert_eq!(model.progress, Some(Progress { label: "Baixando o jogo".into(), done: 3, total: 84 }));
-
-        model.apply(Event::State(RunState::Running));
-        assert_eq!(model.state, RunState::Running);
-        assert_eq!(model.progress, None);
-    }
-
-    #[test]
     fn an_error_stays_until_the_next_attempt() {
         let mut model = Model::default();
         model.begin_search("mapa");
@@ -231,31 +492,71 @@ mod tests {
         assert_eq!(model.error.as_deref(), Some("sem internet"));
         assert!(!model.search.waiting, "a search that failed is not still loading");
 
-        model.apply(Event::State(RunState::Idle));
+        model.apply(Event::Busy(false));
         assert_eq!(model.error.as_deref(), Some("sem internet"));
 
-        model.apply(Event::State(RunState::Preparing));
+        model.apply(Event::Busy(true));
         assert_eq!(model.error, None);
     }
 
     #[test]
-    fn an_error_is_also_kept_in_the_logs() {
+    fn an_error_is_also_kept_in_the_launcher_log() {
         let mut model = Model::default();
-        model.apply(Event::Log("linha do jogo".into()));
+        model.apply(Event::Games(vec![game(1, miguel())]));
+        model.apply(log(None, "linha do launcher"));
         model.apply(Event::Error("não consegui baixar o Java".into()));
-        assert_eq!(model.logs.back().map(String::as_str), Some("[launcher/ERROR] não consegui baixar o Java"));
-        assert_eq!(model.logs.len(), 2);
+        assert_eq!(lines(&model.launcher_log), ["linha do launcher", "[launcher/ERROR] não consegui baixar o Java"]);
+        assert!(model.game_logs[0].lines.is_empty());
     }
 
     #[test]
-    fn logging_in_ends_the_wait_for_the_browser() {
+    fn the_login_page_is_remembered_until_the_login_ends() {
         let mut model = Model::default();
-        model.apply(Event::LoginUrl("https://login.example/abc".into()));
-        assert_eq!(model.login_url.as_deref(), Some("https://login.example/abc"));
+        let url = "https://login.example/abc".to_string();
+        model.apply(Event::LoginUrl(Some(url.clone())));
+        assert_eq!(model.login_url, Some(url.clone()));
 
-        model.apply(Event::Account(Some(Account { uuid: Default::default(), name: "Jogador".into() })));
+        model.apply(Event::Error("x".into()));
+        assert_eq!(model.login_url, Some(url));
+
+        model.apply(Event::LoginUrl(None));
         assert_eq!(model.login_url, None);
-        assert_eq!(model.account.map(|account| account.name).as_deref(), Some("Jogador"));
+    }
+
+    #[test]
+    fn accounts_and_expired_sessions_come_from_the_backend() {
+        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into(), kind: AccountKind::Microsoft };
+        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into(), kind: AccountKind::Microsoft };
+        let list = Accounts { selected: Some(a.uuid), accounts: vec![a.clone(), b.clone()] };
+
+        let mut model = Model::default();
+        assert_eq!(model.selected_account(), None);
+        model.apply(Event::Accounts { list, expired: vec![b.uuid] });
+
+        assert_eq!(model.selected_account(), Some(&a));
+        assert!(model.needs_login(b.uuid));
+        assert!(!model.needs_login(a.uuid));
+    }
+
+    #[test]
+    fn logging_in_again_clears_the_expired_session_error() {
+        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into(), kind: AccountKind::Microsoft };
+        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into(), kind: AccountKind::Microsoft };
+        let list = Accounts { selected: Some(a.uuid), accounts: vec![a.clone(), b.clone()] };
+        let expired = "a sessão expirou; entre de novo com a conta Microsoft";
+
+        let mut model = Model::default();
+        model.apply(Event::Accounts { list: list.clone(), expired: vec![a.uuid, b.uuid] });
+        model.apply(Event::Error(expired.into()));
+        model.apply(Event::Accounts { list: list.clone(), expired: vec![a.uuid, b.uuid] });
+        assert_eq!(model.error.as_deref(), Some(expired), "nothing changed: the message stays");
+
+        model.apply(Event::Accounts { list: list.clone(), expired: vec![b.uuid] });
+        assert_eq!(model.error, None, "A logged in again");
+
+        model.apply(Event::Error("sem internet".into()));
+        model.apply(Event::Accounts { list, expired: vec![a.uuid, b.uuid] });
+        assert_eq!(model.error.as_deref(), Some("sem internet"), "a session that ends clears nothing");
     }
 
     #[test]
@@ -268,8 +569,8 @@ mod tests {
         assert_eq!(model.update, Some(Outcome::Installed { version: "0.2.0".into() }));
 
         // Other news from the backend doesn't make the notice go away.
-        model.apply(Event::State(RunState::Preparing));
-        model.apply(Event::State(RunState::Idle));
+        model.apply(Event::Busy(true));
+        model.apply(Event::Busy(false));
         assert!(model.update.is_some());
     }
 

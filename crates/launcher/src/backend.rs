@@ -4,6 +4,7 @@
 //! blocks whoever is drawing the interface.
 
 use std::{
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -13,11 +14,14 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     sync::{Notify, mpsc::UnboundedSender},
 };
+use uuid::Uuid;
 
 use crate::{
     account::{self, AccountError},
-    config::{Account, Config},
+    accounts::Accounts,
+    config::Config,
     dirs::Dirs,
+    games::{GameId, GameInfo, Games},
     http,
     install::{self, InstallError, Progress, ProgressUpdate},
     launch::{self, LaunchOptions, Session},
@@ -31,11 +35,16 @@ use crate::{
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// Adds a Microsoft account, or logs an existing one in again.
     Login,
-    Logout,
-    /// Prepare everything and start the game; `connect` joins the server right away.
-    Play { connect: bool },
-    Kill,
+    AddOffline(String),
+    SelectAccount(Uuid),
+    RemoveAccount(Uuid),
+    /// Prepare everything and start a game for `account`; `connect` joins
+    /// the server right away.
+    Play { account: Uuid, connect: bool },
+    /// Close that game. A game that is not open is nothing to do.
+    Kill(GameId),
     /// Show what is installed for the chosen version, without touching the network.
     LoadMods,
     /// Look for newer builds of every mod and install them.
@@ -55,13 +64,21 @@ pub enum Command {
 #[derive(Clone, Debug)]
 pub enum Event {
     Config(Config),
-    Account(Option<Account>),
-    /// The Microsoft page the player has to open to log in.
-    LoginUrl(String),
+    /// The accounts as they are now, and those whose session no longer works.
+    Accounts { list: Accounts, expired: Vec<Uuid> },
+    /// `Some`: the Microsoft page the player has to open to log in.
+    /// `None`: the login ended, either way.
+    LoginUrl(Option<String>),
     Progress { label: String, done: u64, total: u64 },
-    State(RunState),
-    /// One line of game output, already without the account token.
-    Log(String),
+    /// True while the launcher prepares something (a game or the mods);
+    /// only one thing is prepared at a time.
+    Busy(bool),
+    /// Every open game, sent whole whenever the list changes. A game is in
+    /// it before any [`Event::Log`] line of its own is sent.
+    Games(Vec<GameInfo>),
+    /// One line of output: `game` is the game it came from, `None` the
+    /// launcher itself. Game lines come without the account token.
+    Log { game: Option<GameId>, line: String },
     Error(String),
     Server(Option<PingResult>),
     Mods(Option<Lock>),
@@ -70,13 +87,6 @@ pub enum Event {
     Pack(Pack),
     /// There is a newer launcher: already in place, or to be downloaded by hand.
     Update(Outcome),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RunState {
-    Idle,
-    Preparing,
-    Running,
 }
 
 #[derive(thiserror::Error, Debug)]
@@ -128,11 +138,14 @@ pub struct Prepared {
 }
 
 /// Version files, Java, mods and the server list for the chosen version.
+/// `frozen`: a game of this version is open, so its mods and server list are
+/// left as they are (see [`prepare_instance`]).
 pub async fn prepare(
     client: &reqwest::Client,
     dirs: &Dirs,
     pack: &Pack,
     config: &Config,
+    frozen: bool,
     progress: &Progress,
 ) -> Result<Prepared, LaunchError> {
     let mc_version = pack.version_or_default(config.version.as_deref()).to_string();
@@ -141,15 +154,38 @@ pub async fn prepare(
     let version = meta::resolve_version(client, dirs, &mc_version).await?;
     let files = install::install_game(client, dirs, &version, config.java_path.as_deref(), progress).await?;
 
+    let lock = prepare_instance(client, dirs, pack, config, &mc_version, frozen, progress).await?;
     let instance = dirs.instance(&mc_version);
+    Ok(Prepared { mc_version, version, files, instance, lock })
+}
+
+/// The version's game folder: options, mods and the server list. With
+/// `frozen` a game of this version is open and using the folder: on Windows
+/// its mod jars are locked, so nothing is resolved, downloaded, swapped or
+/// removed, `servers.dat` is not rewritten, and the lock on disk (the one the
+/// open game was checked against) is what this game gets too.
+pub(crate) async fn prepare_instance(
+    client: &reqwest::Client,
+    dirs: &Dirs,
+    pack: &Pack,
+    config: &Config,
+    mc_version: &str,
+    frozen: bool,
+    progress: &Progress,
+) -> Result<Lock, LaunchError> {
+    let instance = dirs.instance(mc_version);
     let io_error = |path: &Path| {
         let path = path.to_path_buf();
         move |source| LaunchError::Io { path, source }
     };
     std::fs::create_dir_all(&instance).map_err(io_error(&instance))?;
-    seed_options(dirs, &mc_version, config.last_version.as_deref()).map_err(io_error(&instance))?;
+    seed_options(dirs, mc_version, config.last_version.as_deref()).map_err(io_error(&instance))?;
 
-    let lock = mods::sync(client, &instance, pack, &config.extra_mods, &mc_version, false, progress).await?;
+    if frozen {
+        return Ok(Lock::load(&instance).unwrap_or_default());
+    }
+
+    let lock = mods::sync(client, &instance, pack, &config.extra_mods, mc_version, false, progress).await?;
 
     let servers_dat = instance.join("servers.dat");
     match servers::ensure_server(&servers_dat, &pack.server.name, &pack.server.address) {
@@ -157,8 +193,7 @@ pub async fn prepare(
         Ok(_) => {},
         Err(error) => log::warn!("não consegui gravar servers.dat: {error}"),
     }
-
-    Ok(Prepared { mc_version, version, files, instance, lock })
+    Ok(lock)
 }
 
 /// Starts the game that [`prepare`] left ready.
@@ -184,9 +219,10 @@ pub async fn prepare_and_launch(
     config: &Config,
     session: &Session,
     connect: bool,
+    frozen: bool,
     progress: &Progress,
 ) -> Result<Launched, LaunchError> {
-    let prepared = prepare(client, dirs, pack, config, progress).await?;
+    let prepared = prepare(client, dirs, pack, config, frozen, progress).await?;
     progress(ProgressUpdate { label: "Abrindo o jogo", done: 0, total: 0 });
     start(prepared, pack, config, session, connect)
 }
@@ -201,6 +237,9 @@ impl Backend {
     /// Starts the backend thread with `pack` in effect. `published` is where
     /// a newer pack may show up, if this build reads one. `wake` is called
     /// after every event so the interface knows there is something new to draw.
+    /// Some events are sent while the backend holds its `games` lock, so
+    /// `wake` must return at once and never block nor call back into the
+    /// backend: it only asks the window to repaint.
     pub fn start(
         dirs: Dirs,
         pack: Pack,
@@ -220,21 +259,23 @@ impl Backend {
                     .expect("runtime do backend");
                 runtime.block_on(async move {
                     let config = Config::load(&dirs);
+                    let accounts = Accounts::load(&dirs);
                     let shared = Arc::new(Shared {
                         client: http::client(),
                         dirs,
                         pack: Mutex::new(pack),
                         published,
                         config: Mutex::new(config.clone()),
-                        state: Mutex::new(RunState::Idle),
-                        kill: Notify::new(),
+                        accounts: Mutex::new(accounts),
+                        expired: Mutex::new(HashSet::new()),
+                        games: Mutex::new(Games::default()),
+                        kills: Mutex::new(HashMap::new()),
                         login: Mutex::new(None),
                         events: event_sender,
                         wake: Box::new(wake),
                     });
                     shared.emit(Event::Config(config));
-                    shared.emit(Event::Account(Account::load(&shared.dirs)));
-                    shared.emit(Event::State(RunState::Idle));
+                    shared.emit_accounts();
 
                     while let Some(command) = command_receiver.recv().await {
                         Arc::clone(&shared).handle(command);
@@ -255,14 +296,25 @@ impl Backend {
     }
 }
 
+/// What the command handlers share. Locks are never held across an `.await`.
+/// Events are never sent while holding a lock, except `games`: every change to
+/// it is announced (`Games`, `Busy`) inside the same critical section, so the
+/// window sees the changes in the order they happened. Sending never blocks.
+/// When two of `games`, `kills`, `accounts` and `expired` are needed at once
+/// they are taken in that order.
 struct Shared {
     client: reqwest::Client,
     dirs: Dirs,
     pack: Mutex<Pack>,
     published: Option<Published>,
     config: Mutex<Config>,
-    state: Mutex<RunState>,
-    kill: Notify,
+    accounts: Mutex<Accounts>,
+    /// Accounts whose Microsoft session no longer works; cleared by logging in again.
+    expired: Mutex<HashSet<Uuid>>,
+    games: Mutex<Games>,
+    /// How to close each open game; `notify_one` keeps the request even when
+    /// the game's task is not waiting yet.
+    kills: Mutex<HashMap<GameId, Arc<Notify>>>,
     login: Mutex<Option<tokio::task::JoinHandle<()>>>,
     events: std::sync::mpsc::Sender<Event>,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -282,21 +334,10 @@ impl Shared {
         self.config.lock().unwrap().clone()
     }
 
-    fn set_state(&self, state: RunState) {
-        *self.state.lock().unwrap() = state;
-        self.emit(Event::State(state));
-    }
-
-    /// Moves from idle to preparing, or says no when a game is already on its way.
-    fn try_begin(&self) -> bool {
-        let mut state = self.state.lock().unwrap();
-        if *state != RunState::Idle {
-            return false;
-        }
-        *state = RunState::Preparing;
-        drop(state);
-        self.emit(Event::State(RunState::Preparing));
-        true
+    /// Sends the open games. Called with the `games` lock held, right after
+    /// the change, so the window gets the lists in the order they happened.
+    fn emit_games(&self, games: &Games) {
+        self.emit(Event::Games(games.open().to_vec()));
     }
 
     fn pack(&self) -> Pack {
@@ -350,6 +391,31 @@ impl Shared {
         self.emit(Event::Config(config));
     }
 
+    fn emit_accounts(&self) {
+        let list = self.accounts.lock().unwrap().clone();
+        let expired = self.expired.lock().unwrap().iter().copied().collect();
+        self.emit(Event::Accounts { list, expired });
+    }
+
+    /// Changes the list in memory, writes it down and tells the window.
+    fn change_accounts(&self, change: impl FnOnce(&mut Accounts)) {
+        let saved = {
+            let mut accounts = self.accounts.lock().unwrap();
+            change(&mut accounts);
+            accounts.save(&self.dirs)
+        };
+        self.accounts_changed(saved);
+    }
+
+    /// Tells the window about a list that changed and was written down. A
+    /// disk failure is reported, but the list in memory is what counts.
+    fn accounts_changed(&self, saved: std::io::Result<()>) {
+        if let Err(error) = saved {
+            self.error(format!("não consegui salvar as contas: {error}"));
+        }
+        self.emit_accounts();
+    }
+
     fn handle(self: Arc<Self>, command: Command) {
         match command {
             Command::Login => {
@@ -361,26 +427,78 @@ impl Shared {
                 }
                 let shared = Arc::clone(&self);
                 let task = tokio::spawn(async move {
-                    let announce = |url: &str| shared.emit(Event::LoginUrl(url.to_string()));
-                    match account::login(&shared.client, &shared.dirs, announce).await {
-                        Ok(account) => shared.emit(Event::Account(Some(account))),
+                    let announce = |url: &str| shared.emit(Event::LoginUrl(Some(url.to_string())));
+                    match account::login(&shared.client, announce).await {
+                        Ok(account) => {
+                            shared.expired.lock().unwrap().remove(&account.uuid);
+                            shared.change_accounts(|accounts| accounts.upsert(account));
+                        },
                         Err(error) => shared.error(error),
                     }
+                    shared.emit(Event::LoginUrl(None));
                 });
                 *self.login.lock().unwrap() = Some(task);
             },
-            Command::Logout => {
+            Command::AddOffline(nick) => {
+                // A refused nick leaves the list, and so the file, alone.
+                let added = {
+                    let mut accounts = self.accounts.lock().unwrap();
+                    accounts.add_offline(&nick).map(|_| accounts.save(&self.dirs))
+                };
+                match added {
+                    Ok(saved) => self.accounts_changed(saved),
+                    Err(problem) => self.error(problem),
+                }
+            },
+            Command::SelectAccount(uuid) => {
+                let selected = {
+                    let mut accounts = self.accounts.lock().unwrap();
+                    accounts.select(uuid).then(|| accounts.save(&self.dirs))
+                };
+                if let Some(saved) = selected {
+                    self.accounts_changed(saved);
+                }
+            },
+            Command::RemoveAccount(uuid) => {
+                // Checked and removed under the `games` lock, so no launch for
+                // this account can begin in between (`play` looks the account
+                // up under the same lock).
+                let removed = {
+                    let games = self.games.lock().unwrap();
+                    let mut accounts = self.accounts.lock().unwrap();
+                    if games.has_account(uuid) {
+                        Err(accounts.get(uuid).map(|account| account.name.clone()))
+                    } else {
+                        Ok(accounts.remove(uuid).map(|account| (account, accounts.save(&self.dirs))))
+                    }
+                };
+                let (account, saved) = match removed {
+                    Ok(Some(removed)) => removed,
+                    Err(Some(name)) => {
+                        self.error(format!("Feche o jogo de {name} antes de remover a conta."));
+                        return;
+                    },
+                    // Not listed: nothing to remove, nothing to say.
+                    Ok(None) | Err(None) => return,
+                };
+                // Before the list goes out, so it never names a removed account as expired.
+                self.expired.lock().unwrap().remove(&uuid);
+                self.accounts_changed(saved);
                 tokio::spawn(async move {
-                    if let Err(error) = account::logout(&self.dirs).await {
+                    if let Err(error) = account::forget(&account).await {
                         self.error(error);
                     }
-                    self.emit(Event::Account(Account::load(&self.dirs)));
                 });
             },
-            Command::Play { connect } => {
-                tokio::spawn(self.play(connect));
+            Command::Play { account, connect } => {
+                tokio::spawn(self.play(account, connect));
             },
-            Command::Kill => self.kill.notify_waiters(),
+            Command::Kill(id) => {
+                let kill = self.kills.lock().unwrap().get(&id).cloned();
+                if let Some(kill) = kill {
+                    kill.notify_one();
+                }
+            },
             Command::LoadMods => {
                 let lock = Lock::load(&self.dirs.instance(&self.mc_version()));
                 self.emit(Event::Mods(lock));
@@ -436,8 +554,16 @@ impl Shared {
 
     /// Installs, removes or updates mods outside of a launch.
     async fn sync_mods(self: Arc<Self>, refresh: bool) {
-        if !self.try_begin() {
-            self.error("Feche o jogo antes de mexer nos mods.");
+        let begun = {
+            let mut games = self.games.lock().unwrap();
+            let begun = games.begin_mods();
+            if begun.is_ok() {
+                self.emit(Event::Busy(true));
+            }
+            begun
+        };
+        if let Err(refusal) = begun {
+            self.error(refusal);
             return;
         }
         self.refresh_pack().await;
@@ -449,69 +575,125 @@ impl Shared {
             Ok(lock) => self.emit(Event::Mods(Some(lock))),
             Err(error) => self.error(error),
         }
-        self.set_state(RunState::Idle);
+        let mut games = self.games.lock().unwrap();
+        games.finish();
+        self.emit(Event::Busy(false));
     }
 
-    async fn play(self: Arc<Self>, connect: bool) {
-        if !self.try_begin() {
-            return;
-        }
-
-        self.refresh_pack().await;
-        let pack = self.pack();
-        let config = self.config();
-        let launched = async {
-            self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
-            let session = account::session(&self.client, &self.dirs).await?;
-            let launched =
-                prepare_and_launch(&self.client, &self.dirs, &pack, &config, &session, connect, &self.progress()).await?;
-            Ok::<_, LaunchError>((launched, session.access_token))
-        }
-        .await;
-
-        let (mut launched, token) = match launched {
-            Ok(launched) => launched,
-            Err(error) => {
-                if matches!(error, LaunchError::Account(AccountError::SessionExpired | AccountError::NotLoggedIn)) {
-                    self.emit(Event::Account(None));
-                }
-                self.error(error);
-                self.set_state(RunState::Idle);
+    /// Opens a game for `account` and stays with it until it closes.
+    ///
+    /// Once `begin_launch` said yes, every way out goes through `finish` (no
+    /// game) or `opened` and later `closed` (a game), so the books never
+    /// keep a preparation or a game that is not there.
+    async fn play(self: Arc<Self>, account: Uuid, connect: bool) {
+        // Looked up under the `games` lock, so the account can't be removed
+        // between being found and being marked as in use.
+        let begun = {
+            let mut games = self.games.lock().unwrap();
+            let found = self.accounts.lock().unwrap().get(account).cloned();
+            match found {
+                None => Err("Não achei essa conta.".to_string()),
+                Some(account) => match games.begin_launch(&account) {
+                    Ok(()) => {
+                        self.emit(Event::Busy(true));
+                        Ok(account)
+                    },
+                    Err(refusal) => Err(refusal.to_string()),
+                },
+            }
+        };
+        let account = match begun {
+            Ok(account) => account,
+            Err(message) => {
+                self.error(message);
                 return;
             },
         };
 
-        self.emit(Event::Mods(Some(launched.lock)));
+        // Every failure of the preparation comes out of this block.
+        let launched = async {
+            self.refresh_pack().await;
+            let pack = self.pack();
+            let config = self.config();
+            self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
+            let session = account::session(&self.client, &account).await?;
+            // Nothing else can open a game while this one prepares, so the
+            // answer holds until it is open.
+            let mc_version = pack.version_or_default(config.version.as_deref());
+            let frozen = self.games.lock().unwrap().running_in(mc_version);
+            let launched =
+                prepare_and_launch(&self.client, &self.dirs, &pack, &config, &session, connect, frozen, &self.progress())
+                    .await?;
+            Ok::<_, LaunchError>((launched, session.secret().to_string(), frozen))
+        }
+        .await;
+
+        let (mut launched, token, frozen) = match launched {
+            Ok(launched) => launched,
+            Err(error) => {
+                // The account is still in use here, so it is still listed.
+                if let LaunchError::Account(AccountError::SessionExpired) = &error {
+                    self.expired.lock().unwrap().insert(account.uuid);
+                    self.emit_accounts();
+                }
+                // The error goes out first: a `Busy(true)` after it can only
+                // be a later attempt, which rightly clears it.
+                self.error(error);
+                let mut games = self.games.lock().unwrap();
+                games.finish();
+                self.emit(Event::Busy(false));
+                return;
+            },
+        };
+
+        // The game is in `Games` before the launcher shows idle, and the kill
+        // notifier is in place before the window can ask for it.
+        let kill = Arc::new(Notify::new());
+        let game = {
+            let mut games = self.games.lock().unwrap();
+            let game = games.opened(account, launched.mc_version.clone());
+            self.kills.lock().unwrap().insert(game.id, Arc::clone(&kill));
+            self.emit_games(&games);
+            self.emit(Event::Busy(false));
+            game
+        };
+        if !frozen {
+            self.emit(Event::Mods(Some(launched.lock)));
+        }
         let mc_version = launched.mc_version;
         self.save_config(|config| config.last_version = Some(mc_version));
-        self.set_state(RunState::Running);
 
+        // Only now: the window drops lines of a game it does not know yet.
         let token: Arc<str> = token.into();
         if let Some(stdout) = launched.child.stdout.take() {
-            tokio::spawn(forward_output(Arc::clone(&self), stdout, Arc::clone(&token)));
+            tokio::spawn(forward_output(Arc::clone(&self), game.id, stdout, Arc::clone(&token)));
         }
         if let Some(stderr) = launched.child.stderr.take() {
-            tokio::spawn(forward_output(Arc::clone(&self), stderr, token));
+            tokio::spawn(forward_output(Arc::clone(&self), game.id, stderr, token));
         }
 
         let status = tokio::select! {
             status = launched.child.wait() => status,
-            _ = self.kill.notified() => {
+            _ = kill.notified() => {
                 let _ = launched.child.kill().await;
                 launched.child.wait().await
             },
         };
-        match status {
-            Ok(status) if status.success() => self.emit(Event::Log("[launcher] O jogo fechou.".into())),
-            Ok(status) => self.emit(Event::Log(format!("[launcher] O jogo fechou com erro ({status})."))),
-            Err(error) => self.emit(Event::Log(format!("[launcher] Perdi o contato com o jogo: {error}"))),
-        }
-        self.set_state(RunState::Idle);
+        let line = match status {
+            Ok(status) if status.success() => "[launcher] O jogo fechou.".to_string(),
+            Ok(status) => format!("[launcher] O jogo fechou com erro ({status})."),
+            Err(error) => format!("[launcher] Perdi o contato com o jogo: {error}"),
+        };
+        self.emit(Event::Log { game: Some(game.id), line });
+        let mut games = self.games.lock().unwrap();
+        games.closed(game.id);
+        self.kills.lock().unwrap().remove(&game.id);
+        self.emit_games(&games);
     }
 }
 
-/// Sends the game's output to the interface, one line per event.
-async fn forward_output(shared: Arc<Shared>, output: impl AsyncRead + Unpin, token: Arc<str>) {
+/// Sends one game's output to the interface, one line per event.
+async fn forward_output(shared: Arc<Shared>, game: GameId, output: impl AsyncRead + Unpin, token: Arc<str>) {
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
     loop {
@@ -520,7 +702,7 @@ async fn forward_output(shared: Arc<Shared>, output: impl AsyncRead + Unpin, tok
             Ok(0) | Err(_) => return,
             Ok(_) => {
                 let text = String::from_utf8_lossy(&line);
-                shared.emit(Event::Log(launch::redact(text.trim_end(), &token)));
+                shared.emit(Event::Log { game: Some(game), line: launch::redact(text.trim_end(), &token) });
             },
         }
     }
@@ -584,8 +766,7 @@ mod tests {
         };
 
         assert!(matches!(next(), Event::Config(config) if config == Config::default()));
-        assert!(matches!(next(), Event::Account(None)));
-        assert!(matches!(next(), Event::State(RunState::Idle)));
+        assert!(matches!(next(), Event::Accounts { list, expired } if list == Accounts::default() && expired.is_empty()));
 
         backend.send(Command::LoadMods);
         assert!(matches!(next(), Event::Mods(None)));
@@ -608,10 +789,143 @@ mod tests {
             waker.recv_timeout(std::time::Duration::from_secs(10)).expect("backend acordou");
             backend.poll().expect("evento")
         };
-        for _ in 0..3 {
+        for _ in 0..2 {
             next(&backend);
         }
         (backend, next)
+    }
+
+    #[tokio::test]
+    async fn a_second_game_leaves_the_folder_alone() {
+        let (_temp, dirs) = dirs();
+        let instance = dirs.instance("1.21.11");
+        std::fs::create_dir_all(&instance).unwrap();
+        let lock = Lock {
+            mc_version: "1.21.11".into(),
+            inputs: vec!["sodium".into()],
+            entries: vec![mods::LockEntry {
+                project_id: "AANobbMI".into(),
+                title: "Sodium".into(),
+                version_id: "v1".into(),
+                version_number: "0.6.0".into(),
+                filename: "sodium.jar".into(),
+                sha1: "0".repeat(40),
+                url: "https://cdn.modrinth.com/sodium.jar".into(),
+                from_pack: true,
+            }],
+            skipped: Vec::new(),
+            conflicts: Vec::new(),
+        };
+        lock.save(&instance).unwrap();
+
+        let progress: Progress = Arc::new(|_| {});
+        let prepared =
+            prepare_instance(&http::client(), &dirs, &Pack::embedded(), &Config::default(), "1.21.11", true, &progress)
+                .await
+                .unwrap();
+
+        assert_eq!(prepared, lock);
+        assert!(!instance.join("mods").exists());
+        assert!(!instance.join("servers.dat").exists());
+    }
+
+    #[test]
+    fn playing_with_an_unknown_account_is_an_error() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs);
+
+        backend.send(Command::Play { account: Uuid::from_u128(9), connect: false });
+
+        assert!(matches!(next(&backend), Event::Error(message) if message == "Não achei essa conta."));
+    }
+
+    #[test]
+    fn killing_a_game_that_is_not_open_does_nothing() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs);
+
+        backend.send(Command::Kill(42));
+        backend.send(Command::LoadMods);
+
+        assert!(matches!(next(&backend), Event::Mods(None)));
+    }
+
+    #[test]
+    fn removing_an_account_that_is_not_listed_does_nothing() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs.clone());
+
+        backend.send(Command::RemoveAccount(Uuid::from_u128(9)));
+        backend.send(Command::LoadMods);
+
+        assert!(matches!(next(&backend), Event::Mods(None)));
+        assert!(!dirs.accounts_file().exists());
+    }
+
+    fn accounts_event(event: Event) -> (Accounts, Vec<uuid::Uuid>) {
+        match event {
+            Event::Accounts { list, expired } => (list, expired),
+            other => panic!("esperava as contas, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offline_accounts_are_added_selected_and_removed() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs.clone());
+
+        backend.send(Command::AddOffline("Alt_01".into()));
+        let (list, expired) = accounts_event(next(&backend));
+        assert_eq!(list.accounts.len(), 1);
+        assert_eq!(list.accounts[0].kind, crate::accounts::AccountKind::Offline);
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_01"));
+        assert!(expired.is_empty());
+        assert_eq!(Accounts::load(&dirs), list);
+        let first = list.accounts[0].uuid;
+
+        backend.send(Command::AddOffline("Alt_02".into()));
+        let (list, _) = accounts_event(next(&backend));
+        assert_eq!(list.accounts.len(), 2);
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_02"));
+
+        backend.send(Command::SelectAccount(first));
+        let (list, _) = accounts_event(next(&backend));
+        assert_eq!(list.selected().map(|account| account.uuid), Some(first));
+
+        backend.send(Command::RemoveAccount(first));
+        let (list, _) = accounts_event(next(&backend));
+        assert_eq!(list.accounts.len(), 1);
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_02"));
+        assert_eq!(Accounts::load(&dirs), list);
+    }
+
+    #[test]
+    fn a_bad_nick_is_an_error_and_changes_nothing() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs.clone());
+
+        backend.send(Command::AddOffline("ab".into()));
+        assert!(matches!(next(&backend), Event::Error(message) if message == "O nick precisa ter de 3 a 16 caracteres."));
+        assert!(!dirs.accounts_file().exists());
+    }
+
+    #[test]
+    fn the_list_on_disk_is_announced_at_start() {
+        let (_temp, dirs) = dirs();
+        let mut list = Accounts::default();
+        list.add_offline("Alt_01").unwrap();
+        list.save(&dirs).unwrap();
+
+        let (woke, waker) = std::sync::mpsc::channel();
+        let backend = Backend::start(dirs, Pack::embedded(), None, move || {
+            let _ = woke.send(());
+        });
+        let next = || {
+            waker.recv_timeout(std::time::Duration::from_secs(10)).expect("backend acordou");
+            backend.poll().expect("evento")
+        };
+        assert!(matches!(next(), Event::Config(_)));
+        assert_eq!(accounts_event(next()).0, list);
     }
 
     #[test]

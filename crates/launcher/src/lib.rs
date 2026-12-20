@@ -11,6 +11,8 @@ pub mod mods;
 pub mod servers;
 pub mod ping;
 pub mod launch;
+pub mod accounts;
 pub mod account;
+pub mod games;
 pub mod backend;
 pub mod update;

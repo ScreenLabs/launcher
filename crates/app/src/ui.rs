@@ -1,10 +1,13 @@
 //! The window: the navigation sidebar, one screen on the dark sheet.
 
+mod accounts;
 mod logs;
 pub mod model;
 mod mods;
 mod play;
 mod settings;
+#[cfg(test)]
+mod testing;
 
 use std::{
     path::PathBuf,
@@ -13,15 +16,15 @@ use std::{
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke, StrokeKind};
 use launcher::{
-    account::IS_DEV_CLIENT_ID,
-    backend::{Backend, Command, Event, RunState},
+    account::{IS_DEV_CLIENT_ID, MICROSOFT_LOGIN},
+    backend::{Backend, Command, Event},
     dirs::Dirs,
     pack::{Pack, Published},
     update::Outcome,
 };
 
 use crate::theme::{self, Art};
-use model::{Model, ServerStatus};
+use model::{LogView, Model, ServerStatus};
 
 const WINDOW_TITLE: &str = "Screen Launcher";
 const PING_EVERY: Duration = Duration::from_secs(30);
@@ -90,26 +93,37 @@ struct App {
     model: Model,
     tab: Tab,
     mods_view: mods::View,
+    /// Whose log the Logs screen shows.
+    log_view: LogView,
     last_ping: Instant,
     search_text: String,
     java_text: String,
+    /// What is typed in a nick field (the Play screen's or the Settings one).
+    nick_text: String,
+    /// The nick field is open on the Play screen.
+    offline_form: bool,
+    /// The Settings nick field scrolls into view and takes the focus the next
+    /// time it is drawn ("+ Conta offline" in the menu leads there).
+    focus_nick: bool,
+    /// [`MICROSOFT_LOGIN`], kept here so tests can draw the screens of a build without it.
+    microsoft_login: bool,
 }
 
 impl App {
     fn new(ctx: &egui::Context, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
-        let wake = {
-            let ctx = ctx.clone();
-            move || ctx.request_repaint()
-        };
         let published = Published::configured(&dirs);
-        let backend = Backend::start(dirs.clone(), pack.clone(), published, wake);
+        let backend = Backend::start(dirs.clone(), pack.clone(), published, waker(ctx));
         backend.send(Command::Ping);
         backend.send(Command::LoadMods);
         backend.send(Command::RefreshPack);
         if let Some(exe) = &exe {
             backend.send(Command::CheckUpdate { exe: exe.clone() });
         }
+        App::with_backend(ctx, backend, dirs, pack, exe)
+    }
 
+    /// The window's state around a backend that is already running. Sends nothing.
+    fn with_backend(ctx: &egui::Context, backend: Backend, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
         App {
             backend,
             dirs,
@@ -119,9 +133,14 @@ impl App {
             model: Model::default(),
             tab: first_screen().0,
             mods_view: first_screen().1,
+            log_view: LogView::Launcher,
             last_ping: Instant::now(),
             search_text: String::new(),
             java_text: String::new(),
+            nick_text: String::new(),
+            offline_form: false,
+            focus_nick: false,
+            microsoft_login: MICROSOFT_LOGIN,
         }
     }
 
@@ -136,28 +155,32 @@ impl App {
 
     fn take_events(&mut self) {
         for line in crate::logbuf::LAUNCHER_LOG.take() {
-            self.model.apply(Event::Log(line));
+            self.model.apply(Event::Log { game: None, line });
         }
         while let Some(event) = self.backend.poll() {
-            match &event {
-                Event::LoginUrl(url) => {
-                    if let Err(error) = open::that(url) {
-                        log::warn!("não consegui abrir o navegador: {error}");
-                    }
-                },
-                Event::Config(config) => {
-                    self.java_text = config.java_path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
-                },
-                Event::Pack(pack) => {
-                    // The server or the version in effect may have changed with it.
-                    self.pack = pack.clone();
-                    self.backend.send(Command::Ping);
-                    self.backend.send(Command::LoadMods);
-                },
-                _ => {},
-            }
-            self.model.apply(event);
+            self.on_event(event);
         }
+    }
+
+    fn on_event(&mut self, event: Event) {
+        match &event {
+            Event::LoginUrl(Some(url)) => {
+                if let Err(error) = open::that(url) {
+                    log::warn!("não consegui abrir o navegador: {error}");
+                }
+            },
+            Event::Config(config) => {
+                self.java_text = config.java_path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
+            },
+            Event::Pack(pack) => {
+                // The server or the version in effect may have changed with it.
+                self.pack = pack.clone();
+                self.backend.send(Command::Ping);
+                self.backend.send(Command::LoadMods);
+            },
+            _ => {},
+        }
+        self.model.apply(event);
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -193,10 +216,10 @@ impl App {
             Some(Outcome::Installed { version }) => {
                 ui.add_space(8.0);
                 ui.label(theme::text(format!("v{version} instalada"), 12.5).color(theme::white(0xd8)));
-                let idle = self.model.state == RunState::Idle;
+                let idle = self.model.idle();
                 let restart = ui
                     .add_enabled(idle, theme::menu_button("Reiniciar para atualizar", width))
-                    .on_disabled_hover_text("Feche o jogo primeiro");
+                    .on_disabled_hover_text("Feche os jogos primeiro");
                 if restart.clicked() {
                     self.restart(ui.ctx());
                 }
@@ -268,21 +291,7 @@ impl App {
                 },
             });
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                pill(ui, |ui| match &self.model.account {
-                    // Laid out from the right: the name goes in first so it ends up after the square.
-                    Some(account) => {
-                        ui.label(theme::bold(&account.name, 13.5));
-                        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), egui::Sense::hover());
-                        ui.painter().rect_filled(rect, 6.0, theme::PRIMARY);
-                        let initial = account.name.chars().next().unwrap_or('?').to_uppercase().to_string();
-                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(12.0), theme::ON_INK);
-                    },
-                    None => {
-                        ui.label(theme::muted("Sem conta", 13.5));
-                    },
-                });
-            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| accounts::menu(self, ui));
         });
         ui.add_space(16.0);
     }
@@ -308,10 +317,10 @@ impl App {
             });
         ui.add_space(12.0);
     }
-}
 
-impl eframe::App for App {
-    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    /// Takes what the backend sent and pings the server now and then. Runs
+    /// before every frame is drawn.
+    fn tick(&mut self, ctx: &egui::Context) {
         self.take_events();
         if self.last_ping.elapsed() >= PING_EVERY {
             self.backend.send(Command::Ping);
@@ -320,7 +329,8 @@ impl eframe::App for App {
         ctx.request_repaint_after(PING_EVERY.saturating_sub(self.last_ping.elapsed()));
     }
 
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    /// The whole window, on the root `Ui`.
+    fn draw(&mut self, ui: &mut egui::Ui) {
         theme::paint_texture(ui, &self.art.frame, ui.max_rect(), 0);
 
         egui::Panel::left("menu")
@@ -348,17 +358,45 @@ impl eframe::App for App {
     }
 }
 
+/// eframe's frame handle is not needed: both halves live on `App` itself, so
+/// tests can run them without a window.
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.tick(ctx);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.draw(ui);
+    }
+}
+
+/// Asks for a new frame; the backend calls it after every event.
+fn waker(ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
+    let ctx = ctx.clone();
+    move || ctx.request_repaint()
+}
+
 /// The big title of a screen, a line under it, and room on the right for
-/// whatever the screen wants there.
+/// whatever the screen wants there, level with that line. The right side goes
+/// in first, so a long line wraps in the room it leaves instead of running
+/// under it.
 fn heading(ui: &mut egui::Ui, title: &str, subtitle: &str, right: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(theme::bold(title, 36.0));
-            ui.label(theme::muted(subtitle, 15.0));
-        });
-        ui.with_layout(Layout::right_to_left(Align::BOTTOM), right);
-    });
+    let (title, subtitle) = (theme::bold(title, 36.0), theme::muted(subtitle, 15.0));
+    let first_line = ui.ctx().fonts_mut(|fonts| fonts.row_height(&theme::bold_font(36.0)) + fonts.row_height(&egui::FontId::proportional(15.0)));
+    let room = ui.available_rect_before_wrap();
+
+    let controls_room = room.with_max_y(room.top() + first_line);
+    let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(controls_room).layout(Layout::right_to_left(Align::Max)));
+    right(&mut controls);
+    let controls = controls.min_rect();
+
+    let text_right = if controls.width() > 0.0 { controls.left() - ui.spacing().item_spacing.x } else { room.right() };
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(room.with_max_x(text_right)).layout(Layout::top_down(Align::Min)));
+    text.spacing_mut().item_spacing.y = 0.0;
+    text.label(title);
+    text.add(egui::Label::new(subtitle).wrap());
+
+    ui.advance_cursor_after_rect(text.min_rect() | controls);
     ui.add_space(14.0);
 }
 
@@ -398,15 +436,17 @@ fn section(ui: &mut egui::Ui, label: &str) {
 
 /// An outlined capsule, for the status line and the account.
 fn pill<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    egui::Frame::NONE
-        .stroke(Stroke::new(1.0, theme::HAIRLINE_2))
-        .corner_radius(255)
-        .inner_margin(Margin::symmetric(14, 7))
+    pill_frame()
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
             ui.horizontal(contents).inner
         })
         .inner
+}
+
+/// The capsule's outline, for a pill that does more than show its contents.
+fn pill_frame() -> egui::Frame {
+    egui::Frame::NONE.stroke(Stroke::new(1.0, theme::HAIRLINE_2)).corner_radius(255).inner_margin(Margin::symmetric(14, 7))
 }
 
 fn divider(ui: &mut egui::Ui) {
@@ -485,6 +525,8 @@ enum Icon {
     Sliders,
     /// An arrow pointing up and out, for what opens in the browser.
     Outward,
+    /// The mark beside the selected account. None of the fonts has `✓`.
+    Check,
 }
 
 impl Icon {
@@ -511,6 +553,9 @@ impl Icon {
                     stroke,
                 ));
                 painter.add(egui::Shape::line(vec![at(8.5, 11.0), at(8.5, 6.5), at(10.0, 4.0), at(14.0, 4.0), at(15.5, 6.5), at(15.5, 11.0)], stroke));
+            },
+            Icon::Check => {
+                painter.add(egui::Shape::line(vec![at(4.5, 12.5), at(9.5, 17.5), at(19.5, 6.5)], Stroke::new(2.2, color)));
             },
             Icon::Outward => {
                 line((6.0, 18.0), (18.0, 6.0));

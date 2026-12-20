@@ -377,16 +377,26 @@ fn waker(ctx: &egui::Context) -> impl Fn() + Send + Sync + 'static {
 }
 
 /// The big title of a screen, a line under it, and room on the right for
-/// whatever the screen wants there.
+/// whatever the screen wants there, level with that line. The right side goes
+/// in first, so a long line wraps in the room it leaves instead of running
+/// under it.
 fn heading(ui: &mut egui::Ui, title: &str, subtitle: &str, right: impl FnOnce(&mut egui::Ui)) {
-    ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(theme::bold(title, 36.0));
-            ui.label(theme::muted(subtitle, 15.0));
-        });
-        ui.with_layout(Layout::right_to_left(Align::BOTTOM), right);
-    });
+    let (title, subtitle) = (theme::bold(title, 36.0), theme::muted(subtitle, 15.0));
+    let first_line = ui.ctx().fonts_mut(|fonts| fonts.row_height(&theme::bold_font(36.0)) + fonts.row_height(&egui::FontId::proportional(15.0)));
+    let room = ui.available_rect_before_wrap();
+
+    let controls_room = room.with_max_y(room.top() + first_line);
+    let mut controls = ui.new_child(egui::UiBuilder::new().max_rect(controls_room).layout(Layout::right_to_left(Align::Max)));
+    right(&mut controls);
+    let controls = controls.min_rect();
+
+    let text_right = if controls.width() > 0.0 { controls.left() - ui.spacing().item_spacing.x } else { room.right() };
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(room.with_max_x(text_right)).layout(Layout::top_down(Align::Min)));
+    text.spacing_mut().item_spacing.y = 0.0;
+    text.label(title);
+    text.add(egui::Label::new(subtitle).wrap());
+
+    ui.advance_cursor_after_rect(text.min_rect() | controls);
     ui.add_space(14.0);
 }
 

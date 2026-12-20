@@ -12,13 +12,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.log_view = LogView::Launcher;
     }
     let label = views.iter().find(|(view, _)| *view == app.log_view).map(|(_, label)| label.as_str()).unwrap_or_default();
+    let games_kept = views.len() > 1;
     let log = app.model.log(app.log_view);
     let has_lines = !log.is_empty();
-    let subtitle = match log.len() {
-        0 => "O que o Minecraft escrever enquanto roda aparece aqui.".to_string(),
-        1 => format!("1 linha de {label}."),
-        lines => format!("{lines} linhas de {label}."),
-    };
+    let subtitle = subtitle(app.log_view, label, log.len(), games_kept);
+    let empty = empty_text(app.log_view, games_kept);
     let (mut clear, mut copy) = (false, false);
     let mut chosen = app.log_view;
     heading(ui, "Logs", &subtitle, |ui| {
@@ -44,7 +42,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         ui.set_min_size(size - egui::vec2(42.0, 34.0));
         let log = app.model.log(app.log_view);
         if log.is_empty() {
-            ui.label(theme::muted("Nada por aqui ainda. Abra o jogo e volte.", 14.0));
+            ui.label(theme::muted(empty, 14.0));
             return;
         }
         let row_height = ui.text_style_height(&TextStyle::Monospace);
@@ -68,6 +66,30 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
 }
 
+/// Where the games' logs are, said on the launcher's own: the selector does
+/// not move by itself, so a player whose game just closed is told where to look.
+const SELECTOR: &str = "O log de cada jogo fica no seletor ao lado.";
+
+/// The line under the title. `games_kept`: the selector offers a game's log.
+fn subtitle(view: LogView, label: &str, lines: usize, games_kept: bool) -> String {
+    let count = match (view, lines) {
+        (LogView::Launcher, 0) => return format!("Aqui fica o que o próprio launcher registra. {SELECTOR}"),
+        (LogView::Game(_), 0) => format!("Nenhuma linha de {label}."),
+        (_, 1) => format!("1 linha de {label}."),
+        (_, lines) => format!("{lines} linhas de {label}."),
+    };
+    if view == LogView::Launcher && games_kept { format!("{count} {SELECTOR}") } else { count }
+}
+
+/// What the log's card says while it has no line.
+fn empty_text(view: LogView, games_kept: bool) -> &'static str {
+    match view {
+        LogView::Game(_) => "Esse jogo ainda não escreveu nada.",
+        LogView::Launcher if games_kept => "Nada do launcher por aqui. O log dos jogos está no seletor.",
+        LogView::Launcher => "Nada por aqui ainda. Quando um jogo abrir, o log dele aparece no seletor.",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use eframe::egui::accesskit::Role;
@@ -75,7 +97,7 @@ mod tests {
     use launcher::{backend::Event, games::GameId};
 
     use super::*;
-    use crate::ui::testing::{app, button, count, game, harness, is_enabled, offline};
+    use crate::ui::testing::{app, button, count, game, harness, is_enabled, offline, window};
 
     fn log(game: Option<GameId>, line: &str) -> Event {
         Event::Log { game, line: line.into() }
@@ -108,14 +130,83 @@ mod tests {
         assert_eq!(harness.get_by_role(Role::ComboBox).value().as_deref(), Some("Launcher"));
     }
 
+    /// The Logs screen once promised the game's output on the launcher's log.
+    const OLD_PROMISE: &str = "O que o Minecraft escrever enquanto roda aparece aqui.";
+    const EMPTY_LAUNCHER: &str = "Aqui fica o que o próprio launcher registra. O log de cada jogo fica no seletor ao lado.";
+    const NO_GAME_YET: &str = "Nada por aqui ainda. Quando um jogo abrir, o log dele aparece no seletor.";
+    const GAMES_IN_THE_SELECTOR: &str = "Nada do launcher por aqui. O log dos jogos está no seletor.";
+    const SILENT_GAME: &str = "Esse jogo ainda não escreveu nada.";
+
     #[test]
-    fn an_empty_log_keeps_its_texts() {
+    fn an_empty_launcher_log_before_any_game() {
         let mut harness = harness(show, |_| {});
         harness.run_steps(2);
-        assert_eq!(count(&harness, "O que o Minecraft escrever enquanto roda aparece aqui."), 1);
-        assert_eq!(count(&harness, "Nada por aqui ainda. Abra o jogo e volte."), 1);
+        assert_eq!(count(&harness, EMPTY_LAUNCHER), 1);
+        assert_eq!(count(&harness, NO_GAME_YET), 1);
+        assert_eq!(count(&harness, GAMES_IN_THE_SELECTOR), 0);
+        assert_eq!(count(&harness, OLD_PROMISE), 0);
         assert!(!is_enabled(&button(&harness, "Copiar tudo")));
         assert!(!is_enabled(&button(&harness, "Limpar")));
+    }
+
+    #[test]
+    fn an_empty_launcher_log_points_at_the_games() {
+        for closed in [false, true] {
+            let mut harness = harness(show, |app| {
+                app.model.apply(Event::Games(vec![game(1, &offline("Alt_01"))]));
+                app.model.apply(log(Some(1), "linha do jogo um"));
+                if closed {
+                    app.model.apply(Event::Games(vec![]));
+                }
+            });
+            harness.run_steps(2);
+            assert_eq!(count(&harness, EMPTY_LAUNCHER), 1, "closed: {closed}");
+            assert_eq!(count(&harness, GAMES_IN_THE_SELECTOR), 1, "closed: {closed}");
+            assert_eq!(count(&harness, NO_GAME_YET), 0, "closed: {closed}");
+            assert_eq!(count(&harness, OLD_PROMISE), 0, "closed: {closed}");
+        }
+    }
+
+    #[test]
+    fn a_game_that_wrote_nothing_yet() {
+        let mut harness = harness(show, |app| {
+            app.model.apply(Event::Games(vec![game(1, &offline("Alt_01"))]));
+            app.log_view = LogView::Game(1);
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, SILENT_GAME), 1);
+        assert_eq!(count(&harness, "Nenhuma linha de Alt_01 · 1.21.11."), 1);
+        for gone in [OLD_PROMISE, EMPTY_LAUNCHER, NO_GAME_YET, GAMES_IN_THE_SELECTOR] {
+            assert_eq!(count(&harness, gone), 0, "{gone}");
+        }
+    }
+
+    #[test]
+    fn the_line_under_the_title_stays_clear_of_the_selector() {
+        // The window's starting width and its narrowest.
+        for width in [1060.0, 900.0] {
+            let mut harness = harness(window, |app| app.tab = crate::ui::Tab::Logs);
+            harness.set_size(egui::vec2(width, 690.0));
+            harness.run_steps(3);
+            let line = harness.get_by_label(EMPTY_LAUNCHER).rect();
+            let selector = harness.get_by_role(Role::ComboBox).rect();
+            assert!(line.right() < selector.left(), "{width}: {line:?} runs under {selector:?}");
+            assert!(selector.top() < line.bottom() && selector.bottom() > line.top(), "{width}: the selector is beside the line");
+        }
+    }
+
+    #[test]
+    fn the_launcher_log_points_at_a_crashed_games_log() {
+        let mut harness = harness(show, |app| {
+            app.model.apply(Event::Games(vec![game(1, &offline("Alt_01"))]));
+            app.model.apply(log(Some(1), "java.lang.OutOfMemoryError"));
+            app.model.apply(Event::Games(vec![]));
+            app.model.apply(log(None, "linha do launcher"));
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "1 linha de Launcher. O log de cada jogo fica no seletor ao lado."), 1);
+        assert_eq!(count(&harness, "linha do launcher"), 1);
+        assert_eq!(count(&harness, OLD_PROMISE), 0);
     }
 
     #[test]
@@ -196,7 +287,7 @@ mod tests {
         assert_eq!(model.launcher_log.len(), 1);
         assert_eq!(count(&harness, "linha do jogo um"), 0);
         assert!(!is_enabled(&button(&harness, "Limpar")));
-        assert_eq!(count(&harness, "Nada por aqui ainda. Abra o jogo e volte."), 1);
+        assert_eq!(count(&harness, SILENT_GAME), 1);
     }
 
     #[test]

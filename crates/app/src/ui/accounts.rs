@@ -18,6 +18,8 @@ pub(super) const NICK_HINT: &str = "Nick, de 3 a 16 caracteres";
 pub fn menu(app: &mut App, ui: &mut egui::Ui) {
     let label = pill_label(&app.model);
     let mut pill = pill_frame().begin(ui);
+    // The whole pill is the button: pressing on the name must not start selecting it.
+    pill.content_ui.style_mut().interaction.selectable_labels = false;
     pill.content_ui.spacing_mut().item_spacing.x = 7.0;
     pill.content_ui.horizontal(|ui| match &label {
         // Laid out from the right: the name goes in first so it ends up after the square.
@@ -76,6 +78,9 @@ fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
     }
     let inside = rect.shrink2(egui::vec2(10.0, 0.0));
     let mut line = ui.new_child(UiBuilder::new().max_rect(inside).layout(Layout::left_to_right(Align::Center)));
+    // A selectable label senses clicks and sits on top of the row, so a click
+    // on the name or the tag would select text instead of the account.
+    line.style_mut().interaction.selectable_labels = false;
     line.spacing_mut().item_spacing.x = 7.0;
     check_mark(&mut line, row.selected);
     line.label(theme::bold(&row.name, 14.0));
@@ -297,12 +302,21 @@ fn nick_check(accounts: &Accounts, typed: &str) -> NickCheck {
 
 #[cfg(test)]
 mod tests {
-    use eframe::egui::accesskit::{Role, Toggled};
-    use egui_kittest::kittest::{NodeT, Queryable};
+    use eframe::egui::{
+        CursorIcon,
+        accesskit::{Role, Toggled},
+    };
+    use egui_kittest::{
+        Harness,
+        kittest::{NodeT, Queryable},
+    };
     use launcher::accounts::Account;
 
     use super::*;
-    use crate::ui::testing::{app, button, count, game, harness, is_enabled, microsoft, nick_field, offline, step_until, window, with_accounts};
+    use crate::ui::testing::{
+        TestApp, app, button, click_at, count, cursor, game, harness, is_enabled, microsoft, nick_field, offline, press_at, release_at,
+        step_until, text, window, with_accounts,
+    };
 
     const LENGTH: &str = "O nick precisa ter de 3 a 16 caracteres.";
     const CHARACTERS: &str = "Use só letras sem acento, números e _.";
@@ -486,6 +500,84 @@ mod tests {
         assert_eq!(saved.selected().map(|account| account.name.as_str()), Some("Alt_01"));
         harness.run_steps(3);
         assert_eq!(count(&harness, "Gerenciar contas"), 0, "the menu closed");
+    }
+
+    /// Alt_01 and Alt_02 on the real backend, Alt_02 selected, and the menu open.
+    fn menu_open_on_two_accounts() -> Harness<'static, Option<TestApp>> {
+        let mut harness = harness(window, |app| {
+            app.backend.send(Command::AddOffline("Alt_01".into()));
+            app.backend.send(Command::AddOffline("Alt_02".into()));
+        });
+        step_until(&mut harness, |app| app.model.accounts.accounts.len() == 2);
+        harness.run_steps(2);
+        button(&harness, "Alt_02").click();
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Gerenciar contas"), 1, "the menu is open");
+        harness
+    }
+
+    /// A click at `pos` picks Alt_01: the selection is saved and the menu closes.
+    fn click_picks_alt_01(harness: &mut Harness<'static, Option<TestApp>>, pos: egui::Pos2) {
+        harness.hover_at(pos);
+        harness.run_steps(2);
+        assert_eq!(cursor(harness), CursorIcon::PointingHand, "the row is one button, text included");
+        click_at(harness, pos);
+        step_until(harness, |app| app.model.selected_account().is_some_and(|account| account.name == "Alt_01"));
+        let saved = app(harness).saved_accounts();
+        assert_eq!(saved.selected().map(|account| account.name.as_str()), Some("Alt_01"));
+        harness.run_steps(3);
+        assert_eq!(count(harness, "Gerenciar contas"), 0, "the menu closed");
+    }
+
+    #[test]
+    fn clicking_an_accounts_name_in_the_menu_selects_it() {
+        let mut harness = menu_open_on_two_accounts();
+        let name = text(&harness, "Alt_01").rect().center();
+        click_picks_alt_01(&mut harness, name);
+    }
+
+    #[test]
+    fn clicking_an_accounts_tag_in_the_menu_selects_it() {
+        let mut harness = menu_open_on_two_accounts();
+        let row = text(&harness, "Alt_01").rect().center().y;
+        let tag = harness
+            .query_all_by_role_and_label(Role::Label, "offline")
+            .map(|node| node.rect().center())
+            .min_by(|a, b| (a.y - row).abs().total_cmp(&(b.y - row).abs()))
+            .expect("the rows are tagged");
+        assert!((tag.y - row).abs() < 1.0, "Alt_01's own tag");
+        click_picks_alt_01(&mut harness, tag);
+    }
+
+    #[test]
+    fn pressing_the_name_in_the_pill_opens_the_menu() {
+        for (accounts, name) in [(vec![offline("Alt_01")], "Alt_01"), (vec![], "Sem conta")] {
+            let mut harness = harness(window, |app| with_accounts(app, &accounts));
+            harness.run_steps(2);
+            let pos = text(&harness, name).rect().center();
+            press_at(&harness, pos);
+            harness.run_steps(2);
+            assert_eq!(cursor(&harness), CursorIcon::PointingHand, "{name}: holding the button does not start selecting the text");
+            release_at(&harness, pos);
+            harness.run_steps(2);
+            assert_eq!(count(&harness, "Gerenciar contas"), 1, "{name}: the menu opened");
+        }
+    }
+
+    #[test]
+    fn a_click_on_a_menu_items_text_counts() {
+        for item in ["+ Conta offline", "Gerenciar contas"] {
+            let mut harness = harness(window, |_| {});
+            harness.run_steps(2);
+            button(&harness, "Sem conta").click();
+            harness.run_steps(2);
+            // The items fill the menu's width: their text is at the left, not in the middle.
+            let rect = button(&harness, item).rect();
+            click_at(&harness, egui::pos2(rect.left() + 20.0, rect.center().y));
+            harness.run_steps(3);
+            assert!(app(&mut harness).tab == Tab::Settings, "{item}");
+            assert_eq!(count(&harness, "Gerenciar contas"), 0, "{item}: the menu closed");
+        }
     }
 
     #[test]

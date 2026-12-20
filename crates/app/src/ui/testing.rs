@@ -154,6 +154,35 @@ pub fn is_enabled(node: &egui_kittest::Node<'_>) -> bool {
     !node.accesskit_node().is_disabled()
 }
 
+/// The text with this label, which must be the only one. Its node is the
+/// text itself, so clicking it clicks where a player aims, not the middle
+/// of whatever row or button it sits on.
+pub fn text<'h>(harness: &'h Harness<'_, Option<TestApp>>, label: &'h str) -> egui_kittest::Node<'h> {
+    harness.get_by_role_and_label(Role::Label, label)
+}
+
+/// Moves the pointer to `pos` and presses the main button there, without letting go.
+pub fn press_at(harness: &Harness<'_, Option<TestApp>>, pos: egui::Pos2) {
+    harness.hover_at(pos);
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+}
+
+/// Lets go of the main button at `pos`.
+pub fn release_at(harness: &Harness<'_, Option<TestApp>>, pos: egui::Pos2) {
+    harness.event(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+}
+
+/// A click at `pos`, the way a player's mouse does it.
+pub fn click_at(harness: &Harness<'_, Option<TestApp>>, pos: egui::Pos2) {
+    press_at(harness, pos);
+    release_at(harness, pos);
+}
+
+/// The cursor the last frame asked for.
+pub fn cursor(harness: &Harness<'_, Option<TestApp>>) -> egui::CursorIcon {
+    harness.output().platform_output.cursor_icon
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

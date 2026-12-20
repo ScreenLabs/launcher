@@ -110,7 +110,12 @@ impl Model {
             Event::Config(config) => self.config = config,
             Event::Accounts { list, expired } => {
                 self.accounts = list;
-                self.expired = expired.into_iter().collect();
+                let expired: HashSet<Uuid> = expired.into_iter().collect();
+                // A session that no longer needs a login: the "expirou" message is old news.
+                if !self.expired.is_subset(&expired) {
+                    self.error = None;
+                }
+                self.expired = expired;
             },
             Event::LoginUrl(url) => self.login_url = url,
             Event::Progress { label, done, total } => self.progress = Some(Progress { label, done, total }),
@@ -531,6 +536,27 @@ mod tests {
         assert_eq!(model.selected_account(), Some(&a));
         assert!(model.needs_login(b.uuid));
         assert!(!model.needs_login(a.uuid));
+    }
+
+    #[test]
+    fn logging_in_again_clears_the_expired_session_error() {
+        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into(), kind: AccountKind::Microsoft };
+        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into(), kind: AccountKind::Microsoft };
+        let list = Accounts { selected: Some(a.uuid), accounts: vec![a.clone(), b.clone()] };
+        let expired = "a sessão expirou; entre de novo com a conta Microsoft";
+
+        let mut model = Model::default();
+        model.apply(Event::Accounts { list: list.clone(), expired: vec![a.uuid, b.uuid] });
+        model.apply(Event::Error(expired.into()));
+        model.apply(Event::Accounts { list: list.clone(), expired: vec![a.uuid, b.uuid] });
+        assert_eq!(model.error.as_deref(), Some(expired), "nothing changed: the message stays");
+
+        model.apply(Event::Accounts { list: list.clone(), expired: vec![b.uuid] });
+        assert_eq!(model.error, None, "A logged in again");
+
+        model.apply(Event::Error("sem internet".into()));
+        model.apply(Event::Accounts { list, expired: vec![a.uuid, b.uuid] });
+        assert_eq!(model.error.as_deref(), Some("sem internet"), "a session that ends clears nothing");
     }
 
     #[test]

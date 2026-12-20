@@ -106,12 +106,36 @@ pub enum XboxAuthenticateError {
     ConnectionError(#[from] reqwest::Error),
     #[error("Serialization error")]
     SerializationError,
-    #[error("Non-OK Http Status: {0}")]
-    NonOkHttpStatus(reqwest::StatusCode),
+    /// A service of the chain answered something other than 200: its name
+    /// and the status, so the message says which step refused the login.
+    #[error("{0} answered {1}")]
+    NonOkHttpStatus(&'static str, reqwest::StatusCode),
+    /// Mojang answers this to an application id it has not approved for the
+    /// Minecraft API. Nothing the player does changes it.
+    #[error("Mojang has not approved this application id")]
+    AppNotApproved,
     #[error("Missing xbox user identity")]
     MissingXui,
     #[error("Missing userhash")]
     MissingUhs,
+}
+
+pub const XBOX_LIVE: &str = "Xbox Live";
+pub const XSTS: &str = "Xbox (XSTS)";
+pub const MINECRAFT_LOGIN: &str = "Minecraft (login)";
+pub const MINECRAFT_PROFILE: &str = "Minecraft (profile)";
+
+/// What a refusal from `login_with_xbox` means. An application id Mojang has
+/// not approved gets 403 with "Invalid app registration" in the body; any
+/// other refusal keeps its status.
+fn minecraft_login_refusal(status: reqwest::StatusCode, body: &[u8]) -> XboxAuthenticateError {
+    let unapproved = status == reqwest::StatusCode::FORBIDDEN
+        && String::from_utf8_lossy(body).to_ascii_lowercase().contains("invalid app registration");
+    if unapproved {
+        XboxAuthenticateError::AppNotApproved
+    } else {
+        XboxAuthenticateError::NonOkHttpStatus(MINECRAFT_LOGIN, status)
+    }
 }
 
 impl XboxAuthenticateError {
@@ -233,7 +257,7 @@ impl Authenticator {
         let response = self.client.post(constants::XBOX_AUTHENTICATE_URL).json(&request).send().await?;
 
         if response.status() != reqwest::StatusCode::OK {
-            return Err(XboxAuthenticateError::NonOkHttpStatus(response.status()));
+            return Err(XboxAuthenticateError::NonOkHttpStatus(XBOX_LIVE, response.status()));
         }
 
         let bytes = response.bytes().await?;
@@ -261,7 +285,7 @@ impl Authenticator {
         let response = self.client.post(constants::XSTS_AUTHORIZE_URL).json(&request).send().await?;
 
         if response.status() != reqwest::StatusCode::OK {
-            return Err(XboxAuthenticateError::NonOkHttpStatus(response.status()));
+            return Err(XboxAuthenticateError::NonOkHttpStatus(XSTS, response.status()));
         }
 
         let bytes = response.bytes().await?;
@@ -296,8 +320,12 @@ impl Authenticator {
 
         let response = self.client.post(constants::MINECRAFT_LOGIN_WITH_XBOX_URL).json(&request).send().await?;
 
-        if response.status() != reqwest::StatusCode::OK {
-            return Err(XboxAuthenticateError::NonOkHttpStatus(response.status()));
+        let status = response.status();
+        if status != reqwest::StatusCode::OK {
+            // The body says why, and holds no token.
+            let body = response.bytes().await.unwrap_or_default();
+            log::warn!("login_with_xbox answered {status}: {}", String::from_utf8_lossy(&body).chars().take(300).collect::<String>());
+            return Err(minecraft_login_refusal(status, &body));
         }
 
         let bytes = response.bytes().await?;
@@ -323,11 +351,39 @@ impl Authenticator {
             .await?;
 
         if response.status() != reqwest::StatusCode::OK {
-            return Err(XboxAuthenticateError::NonOkHttpStatus(response.status()));
+            return Err(XboxAuthenticateError::NonOkHttpStatus(MINECRAFT_PROFILE, response.status()));
         }
 
         let bytes = response.bytes().await?;
 
         serde_json::from_slice(&bytes).map_err(|_| XboxAuthenticateError::SerializationError)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What Mojang sends to an application id it has not approved.
+    const UNAPPROVED: &[u8] = br#"{"path":"/authentication/login_with_xbox","errorMessage":"Invalid app registration, see https://aka.ms/AppRegInfo for more information"}"#;
+
+    #[test]
+    fn an_unapproved_application_is_told_apart() {
+        let error = minecraft_login_refusal(reqwest::StatusCode::FORBIDDEN, UNAPPROVED);
+        assert!(matches!(error, XboxAuthenticateError::AppNotApproved), "{error:?}");
+    }
+
+    #[test]
+    fn another_refusal_keeps_its_status_and_names_the_service() {
+        for (status, body) in [
+            (reqwest::StatusCode::FORBIDDEN, &b"<html>blocked</html>"[..]),
+            (reqwest::StatusCode::FORBIDDEN, &b""[..]),
+            (reqwest::StatusCode::UNAUTHORIZED, UNAPPROVED),
+            (reqwest::StatusCode::TOO_MANY_REQUESTS, &b"{}"[..]),
+        ] {
+            let error = minecraft_login_refusal(status, body);
+            assert!(matches!(error, XboxAuthenticateError::NonOkHttpStatus(MINECRAFT_LOGIN, got) if got == status), "{error:?}");
+            assert_eq!(error.to_string(), format!("Minecraft (login) answered {status}"));
+        }
     }
 }

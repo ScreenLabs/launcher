@@ -1,8 +1,10 @@
 //! The instances: the list of them, the window that makes a new one and,
 //! inside one, what it holds.
 
+use std::path::Path;
+
 use chrono::{DateTime, Utc};
-use eframe::egui::{self, Align, Layout, Margin};
+use eframe::egui::{self, Align, Layout, Margin, Stroke};
 use launcher::{
     backend::Command,
     instances::{self, Instance, Listed, NameError},
@@ -10,7 +12,7 @@ use launcher::{
     versions::Offered,
 };
 
-use super::{App, heading, model::ago, picture, progress, tag};
+use super::{App, Tab, heading, model::ago, mods, picture, play, progress, segmented, segmented_width, settings::section, tag};
 use crate::theme;
 
 const MODAL_WIDTH: f32 = 340.0;
@@ -30,6 +32,16 @@ pub enum View {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
     Content(Kind),
+    Worlds,
+    Settings,
+}
+
+/// What is typed in the name field of an instance's settings.
+#[derive(Default)]
+pub struct Rename {
+    /// The instance the text is for: another one starts with its own name.
+    pub instance: String,
+    pub text: String,
 }
 
 /// What is typed in the window that makes an instance.
@@ -49,6 +61,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 /// The window that makes an instance, over whatever screen is showing.
 pub fn new_modal(app: &mut App, ui: &egui::Ui) {
     if let Some(command) = new_window(app, ui) {
+        app.backend.send(command);
+    }
+}
+
+/// The window that asks before an instance is deleted, over whatever screen is showing.
+pub fn delete_modal(app: &mut App, ui: &egui::Ui) {
+    if let Some(command) = delete_window(app, ui) {
         app.backend.send(command);
     }
 }
@@ -176,8 +195,18 @@ fn detail(listed: &Listed, now: DateTime<Utc>) -> String {
     parts.join(" · ")
 }
 
-/// The selected instance, opened.
-fn inside(app: &mut App, ui: &mut egui::Ui, _part: Part, asked: &mut Vec<Command>) {
+/// The parts of an opened instance, as its row of choices names them.
+const PARTS: [(Part, &str); 5] = [
+    (Part::Content(Kind::Mod), "Mods"),
+    (Part::Content(Kind::Resourcepack), "Texturas"),
+    (Part::Content(Kind::Shader), "Shaders"),
+    (Part::Worlds, "Mundos"),
+    (Part::Settings, "Ajustes"),
+];
+
+/// The selected instance, opened: the way back, its name with "Jogar"
+/// beside it, and one of its parts.
+fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>) {
     let Some(instance) = app.model.current().cloned() else {
         // Nothing to be inside of: the instance went away.
         app.instances_view = View::List;
@@ -186,8 +215,314 @@ fn inside(app: &mut App, ui: &mut egui::Ui, _part: Part, asked: &mut Vec<Command
     if ui.add(egui::Button::new(theme::muted("‹ Instâncias", 13.5)).frame(false)).clicked() {
         app.instances_view = View::List;
     }
-    heading(ui, &instance.name, &format!("Fabric {}", instance.minecraft), |_| {});
+    let mut play = false;
+    heading(ui, &instance.name, &format!("Fabric {}", instance.minecraft), |ui| {
+        play = ui.add(theme::primary_button("Jogar")).clicked();
+    });
+    if play {
+        // The Play screen has the rest: the progress, or what is missing to play.
+        app.tab = Tab::Play;
+        asked.extend(play::play_command(app));
+    }
+
+    // Where the content is shown, the choice between the installed and the
+    // search goes at the end of the same line when the window has the room
+    // for both, and on a line of its own when it does not.
+    let switch = match part {
+        Part::Content(kind) => Some(kind),
+        Part::Worlds | Part::Settings => None,
+    };
+    let both = |kind| segmented_width(ui, &PARTS) + ui.spacing().item_spacing.x + segmented_width(ui, &mods::views(kind));
+    let one_line = switch.is_some_and(|kind| ui.available_width() >= both(kind));
+    let mut chosen = part;
+    ui.horizontal(|ui| {
+        segmented(ui, &mut chosen, &PARTS);
+        if let Some(kind) = switch.filter(|_| one_line) {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| mods::view_switch(app, ui, kind));
+        }
+    });
+    if let Some(kind) = switch.filter(|_| !one_line) {
+        ui.horizontal(|ui| mods::view_switch(app, ui, kind));
+    }
+    ui.add_space(10.0);
+    if chosen != part {
+        app.instances_view = View::Inside(chosen);
+        if chosen == Part::Worlds {
+            asked.push(Command::LoadWorlds(instance.id.clone()));
+        }
+    }
+
+    match part {
+        Part::Content(kind) => asked.extend(mods::content(app, ui, kind)),
+        Part::Worlds => worlds(app, ui, &instance),
+        Part::Settings => settings(app, ui, &instance, asked),
+    }
 }
+
+/// The instance's worlds and screenshots, as the backend last listed them.
+/// They are only shown: the folders open in the system's file manager.
+fn worlds(app: &mut App, ui: &mut egui::Ui, instance: &Instance) {
+    let folder = app.dirs.instance(&instance.id);
+    let mut open = None;
+    egui::ScrollArea::vertical().id_salt("mundos").auto_shrink(false).show(ui, |ui| {
+        // An answer about another instance says nothing about this one.
+        let listed = app.model.worlds.as_ref().filter(|worlds| worlds.instance == instance.id);
+        section(
+            ui,
+            "Mundos",
+            "Os mundos desta instância, o mexido por último primeiro.",
+            |ui| {
+                if ui.button("Abrir pasta dos mundos").clicked() {
+                    open = Some(folder.join("saves"));
+                }
+            },
+            |ui| {
+                let Some(listed) = listed else {
+                    ui.spinner();
+                    return;
+                };
+                ui.add_space(6.0);
+                if listed.worlds.is_empty() {
+                    ui.label(theme::muted(NO_WORLDS, 14.0));
+                }
+                for (index, world) in listed.worlds.iter().enumerate() {
+                    if index > 0 {
+                        ui.separator();
+                    }
+                    let touched = world.modified.map(|modified| format!("mexido {}", ago(modified.elapsed().unwrap_or_default())));
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(26.0);
+                        mods::name_line(ui, &world.name, touched.as_deref().unwrap_or_default(), |_| {});
+                    });
+                }
+            },
+        );
+        ui.add_space(4.0);
+        let screenshots = match listed.map(|listed| listed.screenshots) {
+            None => String::new(),
+            Some(0) => "Nenhuma captura de tela".to_string(),
+            Some(1) => "1 captura de tela".to_string(),
+            Some(many) => format!("{many} capturas de tela"),
+        };
+        section(
+            ui,
+            "Capturas de tela",
+            &screenshots,
+            |ui| {
+                if ui.button("Abrir pasta").clicked() {
+                    open = Some(folder.join("screenshots"));
+                }
+            },
+            |_| {},
+        );
+        ui.add_space(14.0);
+    });
+    if let Some(folder) = open {
+        open_folder(app, &folder);
+    }
+}
+
+/// Shows a folder of an instance in the system's file manager. A folder
+/// the game did not make yet is made first, so there is something to show.
+fn open_folder(app: &mut App, folder: &Path) {
+    if let Err(error) = std::fs::create_dir_all(folder).and_then(|()| open::that(folder)) {
+        app.model.error = Some(format!("Não consegui abrir a pasta: {error}"));
+    }
+}
+
+/// What can be changed in an instance, and the way to delete it.
+fn settings(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked: &mut Vec<Command>) {
+    if app.rename.instance != instance.id {
+        app.rename = Rename { instance: instance.id.clone(), text: instance.name.clone() };
+    }
+    let folder = app.dirs.instance(&instance.id);
+    let mut open = false;
+    egui::ScrollArea::vertical().id_salt("ajustes-da-instancia").auto_shrink(false).show(ui, |ui| {
+        rename(app, ui, instance, asked);
+        ui.add_space(4.0);
+        section(
+            ui,
+            "Versão do Minecraft",
+            "Para outra versão, crie outra instância.",
+            |ui| {
+                ui.label(theme::bold(&instance.minecraft, 14.5));
+            },
+            |_| {},
+        );
+        ui.add_space(4.0);
+        memory(app, ui, instance, asked);
+        ui.add_space(4.0);
+        section(
+            ui,
+            "Pasta",
+            "Mundos, texturas, capturas de tela e opções desta instância ficam aqui.",
+            |ui| open = ui.button("Abrir pasta").clicked(),
+            |ui| {
+                let path = egui::RichText::new(folder.display().to_string()).monospace().color(theme::MUTED);
+                ui.add(egui::Label::new(path).truncate());
+            },
+        );
+        ui.add_space(4.0);
+        delete(app, ui, instance);
+        ui.add_space(14.0);
+    });
+    if open {
+        open_folder(app, &folder);
+    }
+}
+
+/// The name field. Enter counts as "Renomear", which is there to be used
+/// when the name changed and serves.
+fn rename(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked: &mut Vec<Command>) {
+    let others: Vec<Instance> = app.model.instances.iter().map(|listed| listed.instance.clone()).collect();
+    let name = instances::check_name(&app.rename.text, &others, Some(&instance.id));
+    let changed = name.as_ref().is_ok_and(|name| *name != instance.name);
+    let (mut clicked, mut entered) = (false, false);
+    section(
+        ui,
+        "Nome",
+        "Como a instância aparece no launcher. A pasta dela continua a mesma.",
+        |ui| clicked = ui.add_enabled(changed, egui::Button::new("Renomear")).clicked(),
+        |ui| {
+            let field = egui::TextEdit::singleline(&mut app.rename.text).margin(Margin::symmetric(12, 8)).desired_width(f32::INFINITY);
+            let field = ui.add(field);
+            entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            match &name {
+                Ok(_) | Err(NameError::Empty) => {},
+                Err(reason) => {
+                    ui.label(theme::text(reason.to_string(), 13.0).color(theme::BAD));
+                },
+            }
+        },
+    );
+    if let Ok(name) = name
+        && changed
+        && (clicked || entered)
+    {
+        asked.push(Command::RenameInstance { id: instance.id.clone(), name });
+    }
+}
+
+/// The instance's own memory: the switch leaves it with what Ajustes says,
+/// and off shows a slider of its own. The backend is told when the switch
+/// turns and when the slider is let go.
+fn memory(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked: &mut Vec<Command>) {
+    let mut shared = instance.memory_mb.is_none();
+    let mut own = instance.memory_mb.unwrap_or(app.model.config.memory_mb);
+    let mut let_go = false;
+    section(
+        ui,
+        "Memória",
+        "O quanto de memória o Minecraft pode usar nesta instância.",
+        |ui| {
+            play::toggle(ui, &mut shared, "Usar a memória de Ajustes");
+            ui.label(theme::muted("Usar a memória de Ajustes", 13.5));
+        },
+        |ui| {
+            if instance.memory_mb.is_none() {
+                return;
+            }
+            ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(120.0);
+            let response = ui.add(egui::Slider::new(&mut own, instances::MEMORY_MB).step_by(512.0).suffix(" MB"));
+            let_go = response.drag_stopped() || (response.changed() && !response.dragged());
+        },
+    );
+
+    let wanted = (!shared).then_some(own);
+    let turned = shared != instance.memory_mb.is_none();
+    // The window's copy follows at once: the slider is drawn from it.
+    if wanted != instance.memory_mb
+        && let Some(current) = app.model.current_mut()
+    {
+        current.memory_mb = wanted;
+    }
+    if turned || let_go {
+        asked.push(Command::SetInstanceMemory { id: instance.id.clone(), memory_mb: wanted });
+    }
+}
+
+/// The way to the window that deletes the instance, with the reason in
+/// place of the explanation while it cannot be deleted.
+fn delete(app: &mut App, ui: &mut egui::Ui, instance: &Instance) {
+    let reason = kept_because(app, instance);
+    let mut ask = false;
+    section(
+        ui,
+        "Apagar instância",
+        reason.unwrap_or("Apaga a pasta inteira: mundos, opções e mods."),
+        |ui| ask = ui.add_enabled(reason.is_none(), danger_button("Apagar…")).clicked(),
+        |_| {},
+    );
+    if ask {
+        app.deleting = Some(instance.id.clone());
+    }
+}
+
+/// Why this instance cannot be deleted right now, when it cannot. The
+/// backend refuses the same cases; here the player is told before asking.
+fn kept_because(app: &App, instance: &Instance) -> Option<&'static str> {
+    if app.model.games.iter().any(|game| game.instance == instance.id) {
+        return Some("Feche o jogo desta instância primeiro.");
+    }
+    if app.model.preparing {
+        return Some("Espere o launcher terminar o que está fazendo.");
+    }
+    let covered = |instance: &Instance| app.pack.covers(&instance.minecraft);
+    let another = app.model.instances.iter().any(|listed| listed.instance.id != instance.id && covered(&listed.instance));
+    (covered(instance) && !another).then_some("É a única instância da Rede Screen; o launcher precisa de uma.")
+}
+
+/// A button for what cannot be undone.
+fn danger_button(label: &str) -> egui::Button<'static> {
+    let outline = Stroke::new(1.0, theme::faded(theme::BAD, 110));
+    egui::Button::new(theme::bold(label, 14.0).color(theme::BAD)).fill(theme::faded(theme::BAD, 26)).stroke(outline)
+}
+
+/// Draws the window that asks before an instance is deleted, when it is
+/// open: what goes away with it, by name and by number. "Apagar instância"
+/// comes back as the command to send; "Cancelar", Esc or a click outside
+/// close it with nothing done.
+fn delete_window(app: &mut App, ui: &egui::Ui) -> Option<Command> {
+    let id = app.deleting.clone()?;
+    let Some(listed) = app.model.instances.iter().find(|listed| listed.instance.id == id) else {
+        // It went away while the window was open: nothing left to ask about.
+        app.deleting = None;
+        return None;
+    };
+    let frame = egui::Frame::popup(ui.style()).inner_margin(Margin::same(22)).corner_radius(18);
+    let (mut delete, mut close) = (false, false);
+    let modal = egui::Modal::new(egui::Id::unique("delete-instance")).frame(frame).show(ui.ctx(), |ui| {
+        ui.set_width(MODAL_WIDTH);
+        ui.add(egui::Label::new(theme::bold(format!("Apagar {}?", listed.instance.name), 20.0)).wrap());
+        ui.add(egui::Label::new(theme::muted(what_is_lost(listed.worlds), 13.5)).wrap());
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            delete = ui.add(danger_button("Apagar instância")).clicked();
+            close = ui.add(egui::Button::new(theme::muted("Cancelar", 14.0)).frame(false)).clicked();
+        });
+    });
+
+    if delete {
+        app.deleting = None;
+        app.instances_view = View::List;
+        return Some(Command::DeleteInstance(id));
+    }
+    if close || modal.should_close() {
+        app.deleting = None;
+    }
+    None
+}
+
+/// What goes away with an instance that has this many worlds.
+fn what_is_lost(worlds: usize) -> String {
+    match worlds {
+        0 => "As opções e os mods desta instância são apagados e não voltam.".to_string(),
+        1 => "O mundo, as opções e os mods desta instância são apagados e não voltam.".to_string(),
+        many => format!("Os {many} mundos, as opções e os mods desta instância são apagados e não voltam."),
+    }
+}
+
+const NO_WORLDS: &str = "Nenhum mundo ainda. Os mundos que você criar no jogo aparecem aqui.";
 
 /// Draws the window that makes an instance, when it is open: a name and a
 /// Minecraft version. Enter counts as "Criar", which comes back as the
@@ -272,12 +607,20 @@ mod tests {
 
     use eframe::egui::accesskit::Role;
     use egui_kittest::{Harness, kittest::Queryable};
-    use launcher::{backend::Event, games::GameInfo};
+    use launcher::{
+        backend::Event,
+        games::GameInfo,
+        instances::World,
+        mods::{Lock, LockEntry},
+    };
 
     use super::*;
     use crate::ui::{
         Tab,
-        testing::{TestApp, app, button, count, game, harness, instance, is_enabled, offline, step_until, text, window, with_instances},
+        testing::{
+            TestApp, app, button, count, current, game, harness, instance, is_enabled, offline, step_until, text, window, with_accounts,
+            with_instances,
+        },
     };
 
     /// The screen and the new instance window, with what they ask for kept
@@ -289,6 +632,7 @@ mod tests {
             let mut sent = list.borrow_mut();
             sent.extend(screen(app, ui));
             sent.extend(new_window(app, ui));
+            sent.extend(delete_window(app, ui));
         };
         let mut harness = harness(draw, |app| {
             app.tab = Tab::Instances;
@@ -510,5 +854,333 @@ mod tests {
             assert!(tag.left() >= name.right(), "{label} starts at {}, the name ends at {}", tag.left(), name.right());
             assert!(tag.right() <= open.left(), "{label} ends at {}, the button starts at {}", tag.right(), open.left());
         }
+    }
+
+    fn inside(part: Part, setup: impl FnOnce(&mut App)) -> (Harness<'static, Option<TestApp>>, Rc<RefCell<Vec<Command>>>) {
+        recording(|app| {
+            setup(app);
+            app.instances_view = View::Inside(part);
+        })
+    }
+
+    fn entry(kind: Kind, project: &str, title: &str) -> LockEntry {
+        LockEntry {
+            project_id: project.into(),
+            title: title.into(),
+            version_id: "v".into(),
+            version_number: "1.0".into(),
+            filename: format!("{project}.jar"),
+            sha1: "0".repeat(40),
+            url: "http://127.0.0.1:9/never".into(),
+            from_pack: false,
+            kind,
+        }
+    }
+
+    fn two_of_the_network() -> [Instance; 2] {
+        [instance("rede-screen", "Rede Screen", "1.21.11"), instance("criativo", "Criativo", "26.4")]
+    }
+
+    #[test]
+    fn inside_an_instance_the_content_is_the_same_screen() {
+        let (mut harness, sent) = inside(Part::Content(Kind::Mod), |app| {
+            current(app).extra_mods = vec!["m1".into()];
+            current(app).extra_resourcepacks = vec!["r1".into()];
+            let entries = vec![entry(Kind::Mod, "m1", "Minimapa"), entry(Kind::Resourcepack, "r1", "Faithful 64x")];
+            app.model.lock = Some(Lock { mc_version: "1.21.11".into(), entries, ..Lock::default() });
+        });
+        text(&harness, "Rede Screen");
+        text(&harness, "Fabric 1.21.11");
+        text(&harness, "Minimapa");
+        button(&harness, "Remover");
+        assert_eq!(count(&harness, "Faithful 64x"), 0);
+        assert_eq!(count(&harness, "Nova instância"), 0, "the list is not what is showing");
+
+        button(&harness, "Texturas").click();
+        harness.run_steps(2);
+        assert_eq!(app(&mut harness).instances_view, View::Inside(Part::Content(Kind::Resourcepack)));
+        text(&harness, "Faithful 64x");
+        assert_eq!(count(&harness, "Minimapa"), 0);
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+
+        button(&harness, "Buscar no Modrinth").click();
+        harness.run_steps(2);
+        assert!(
+            matches!(sent.borrow().as_slice(), [Command::Search { kind: Kind::Resourcepack, query, offset: 0 }] if query.is_empty()),
+            "{:?}",
+            sent.borrow()
+        );
+    }
+
+    #[test]
+    fn the_way_back_leads_to_the_list() {
+        let (mut harness, _) = inside(Part::Content(Kind::Mod), |_| {});
+        button(&harness, "‹ Instâncias").click();
+        harness.run_steps(2);
+        assert_eq!(app(&mut harness).instances_view, View::List);
+        button(&harness, "Nova instância");
+    }
+
+    #[test]
+    fn the_play_button_inside_plays_this_instance() {
+        let account = offline("Alt_01");
+        let wanted = account.uuid;
+        let (mut harness, sent) = inside(Part::Content(Kind::Mod), move |app| with_accounts(app, &[account]));
+        button(&harness, "Jogar").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::Play { account, connect: true }] if *account == wanted), "{:?}", sent.borrow());
+        assert!(app(&mut harness).tab == Tab::Play);
+
+        // Without an account the Play screen is where one is made: nothing is asked for.
+        let (mut harness, sent) = inside(Part::Worlds, |_| {});
+        sent.borrow_mut().clear();
+        button(&harness, "Jogar").click();
+        harness.run_steps(2);
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        assert!(app(&mut harness).tab == Tab::Play);
+    }
+
+    #[test]
+    fn worlds_are_asked_for_and_listed() {
+        let (mut harness, sent) = inside(Part::Content(Kind::Mod), |_| {});
+        button(&harness, "Mundos").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::LoadWorlds(id)] if id == "rede-screen"), "{:?}", sent.borrow());
+        assert_eq!(app(&mut harness).instances_view, View::Inside(Part::Worlds));
+        assert_eq!(count(&harness, NO_WORLDS), 0, "nothing is said before the answer");
+
+        let answer = |worlds: Vec<World>, screenshots| Event::Worlds { instance: "rede-screen".into(), worlds, screenshots };
+        app(&mut harness).model.apply(answer(Vec::new(), 0));
+        harness.run_steps(2);
+        text(&harness, NO_WORLDS);
+        text(&harness, "Nenhuma captura de tela");
+
+        let touched = std::time::SystemTime::now() - std::time::Duration::from_secs(185 * 60);
+        let worlds = vec![World { name: "Sobrevivência".into(), modified: Some(touched) }, World { name: "Criativo".into(), modified: None }];
+        app(&mut harness).model.apply(answer(worlds, 2));
+        harness.run_steps(2);
+        text(&harness, "Sobrevivência");
+        text(&harness, "mexido há 3 h");
+        text(&harness, "Criativo");
+        text(&harness, "2 capturas de tela");
+        assert_eq!(count(&harness, NO_WORLDS), 0);
+
+        // The answer about another instance is not about this one.
+        let other = Event::Worlds { instance: "outra".into(), worlds: vec![World { name: "Alheio".into(), modified: None }], screenshots: 1 };
+        app(&mut harness).model.apply(other);
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Alheio"), 0);
+        assert_eq!(count(&harness, "1 captura de tela"), 0);
+    }
+
+    #[test]
+    fn renaming_asks_only_for_a_name_that_serves() {
+        let (mut harness, sent) = inside(Part::Settings, |app| {
+            with_instances(app, &[instance("a", "Sobrevivência", "1.21.11"), instance("b", "Criativo", "1.21.11")]);
+        });
+        assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("Sobrevivência"), "the field starts with the name");
+        assert!(!is_enabled(&button(&harness, "Renomear")), "nothing changed yet");
+
+        app(&mut harness).rename.text = "criativo".into();
+        harness.run_steps(2);
+        text(&harness, "Já existe uma instância com esse nome.");
+        assert!(!is_enabled(&button(&harness, "Renomear")));
+
+        app(&mut harness).rename.text = "   ".into();
+        harness.run_steps(2);
+        assert!(!is_enabled(&button(&harness, "Renomear")));
+        assert_eq!(count(&harness, &NameError::Empty.to_string()), 0);
+
+        // Its own name written another way is no one else's.
+        app(&mut harness).rename.text = "  SOBREVIVÊNCIA ".into();
+        harness.run_steps(2);
+        assert!(is_enabled(&button(&harness, "Renomear")));
+        assert!(sent.borrow().is_empty());
+        button(&harness, "Renomear").click();
+        harness.run_steps(2);
+        assert!(
+            matches!(sent.borrow().as_slice(), [Command::RenameInstance { id, name }] if id == "a" && name == "SOBREVIVÊNCIA"),
+            "{:?}",
+            sent.borrow()
+        );
+    }
+
+    #[test]
+    fn the_name_field_is_of_the_instance_on_screen() {
+        let (mut harness, _) = inside(Part::Settings, |app| {
+            with_instances(app, &[instance("a", "Sobrevivência", "1.21.11"), instance("b", "Criativo", "1.21.11")]);
+        });
+        app(&mut harness).rename.text = "meio digitado".into();
+        app(&mut harness).model.selected = Some("b".into());
+        harness.run_steps(2);
+        assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("Criativo"));
+        text(&harness, "Para outra versão, crie outra instância.");
+    }
+
+    #[test]
+    fn an_instance_memory_of_its_own_is_sent() {
+        let (mut harness, sent) = inside(Part::Settings, |app| app.model.config.memory_mb = 6144);
+        assert_eq!(harness.query_all_by_role(Role::Slider).count(), 0, "it uses the memory of Ajustes");
+        harness.get_by_role(Role::Switch).click();
+        harness.run_steps(2);
+        assert!(
+            matches!(sent.borrow().as_slice(), [Command::SetInstanceMemory { id, memory_mb: Some(6144) }] if id == "rede-screen"),
+            "{:?}",
+            sent.borrow()
+        );
+        assert_eq!(harness.query_all_by_role(Role::Slider).count(), 1, "its own memory can now be set");
+
+        sent.borrow_mut().clear();
+        harness.get_by_role(Role::Switch).click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::SetInstanceMemory { id, memory_mb: None }] if id == "rede-screen"), "{:?}", sent.borrow());
+        assert_eq!(harness.query_all_by_role(Role::Slider).count(), 0);
+    }
+
+    #[test]
+    fn what_is_lost_is_said_by_how_many_worlds_there_are() {
+        assert_eq!(what_is_lost(0), "As opções e os mods desta instância são apagados e não voltam.");
+        assert_eq!(what_is_lost(1), "O mundo, as opções e os mods desta instância são apagados e não voltam.");
+        assert_eq!(what_is_lost(2), "Os 2 mundos, as opções e os mods desta instância são apagados e não voltam.");
+        assert_eq!(what_is_lost(14), "Os 14 mundos, as opções e os mods desta instância são apagados e não voltam.");
+    }
+
+    #[test]
+    fn deleting_names_the_worlds_and_asks_once() {
+        let (mut harness, sent) = inside(Part::Settings, |app| {
+            with_instances(app, &two_of_the_network());
+            app.model.instances[1].worlds = 2;
+            app.model.selected = Some("criativo".into());
+        });
+        assert_eq!(count(&harness, "Apagar Criativo?"), 0);
+        button(&harness, "Apagar…").click();
+        harness.run_steps(3);
+        text(&harness, "Apagar Criativo?");
+        text(&harness, "Os 2 mundos, as opções e os mods desta instância são apagados e não voltam.");
+        assert!(sent.borrow().is_empty(), "asking is not deleting");
+
+        button(&harness, "Apagar instância").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::DeleteInstance(id)] if id == "criativo"), "{:?}", sent.borrow());
+        let app = app(&mut harness);
+        assert!(app.deleting.is_none(), "the window closes");
+        assert_eq!(app.instances_view, View::List);
+    }
+
+    #[test]
+    fn cancelling_the_delete_leaves_everything() {
+        let (mut harness, sent) = inside(Part::Settings, |app| with_instances(app, &two_of_the_network()));
+        button(&harness, "Apagar…").click();
+        harness.run_steps(3);
+        button(&harness, "Cancelar").click();
+        harness.run_steps(2);
+        assert!(sent.borrow().is_empty());
+        let app = app(&mut harness);
+        assert!(app.deleting.is_none());
+        assert_eq!(app.instances_view, View::Inside(Part::Settings));
+    }
+
+    #[test]
+    fn the_only_network_instance_and_one_in_use_cannot_be_deleted() {
+        let (harness, _) = inside(Part::Settings, |_| {});
+        assert!(!is_enabled(&button(&harness, "Apagar…")));
+        text(&harness, "É a única instância da Rede Screen; o launcher precisa de uma.");
+
+        // One outside the pack beside it changes nothing for the network's.
+        let (harness, _) = inside(Part::Settings, |app| {
+            with_instances(app, &[instance("rede-screen", "Rede Screen", "1.21.11"), instance("antiga", "Antiga", "1.20.1")]);
+        });
+        assert!(!is_enabled(&button(&harness, "Apagar…")));
+
+        let (harness, _) = inside(Part::Settings, |app| {
+            with_instances(app, &two_of_the_network());
+            let open = GameInfo { instance: "rede-screen".into(), ..game(1, &offline("Alt_01")) };
+            app.model.apply(Event::Games(vec![open]));
+        });
+        assert!(!is_enabled(&button(&harness, "Apagar…")));
+        text(&harness, "Feche o jogo desta instância primeiro.");
+
+        let (harness, _) = inside(Part::Settings, |app| {
+            with_instances(app, &two_of_the_network());
+            app.model.preparing = true;
+        });
+        assert!(!is_enabled(&button(&harness, "Apagar…")));
+        text(&harness, "Espere o launcher terminar o que está fazendo.");
+
+        let (harness, _) = inside(Part::Settings, |app| with_instances(app, &two_of_the_network()));
+        assert!(is_enabled(&button(&harness, "Apagar…")));
+        text(&harness, "Apaga a pasta inteira: mundos, opções e mods.");
+    }
+
+    #[test]
+    fn going_inside_without_an_instance_shows_the_list() {
+        let (mut harness, _) = inside(Part::Settings, |app| with_instances(app, &[]));
+        assert_eq!(app(&mut harness).instances_view, View::List);
+        button(&harness, "Nova instância");
+    }
+
+    #[test]
+    fn the_parts_and_the_switch_never_overlap() {
+        let draw = |width: f32| {
+            let mut harness = harness(window, |app| {
+                app.tab = Tab::Instances;
+                app.instances_view = View::Inside(Part::Content(Kind::Resourcepack));
+                with_instances(app, &[instance("w", &"W".repeat(32), "1.21.11")]);
+            });
+            harness.set_size(egui::vec2(width, 600.0));
+            harness.run_steps(3);
+            harness
+        };
+        // The menu has an "Ajustes" and a "Jogar" of its own, further left.
+        let rightmost = |harness: &Harness<'_, Option<TestApp>>, label: &str| {
+            let all = harness.query_all_by_role_and_label(Role::Button, label).map(|node| node.rect());
+            all.max_by(|a, b| a.left().total_cmp(&b.left())).expect("a button")
+        };
+
+        // Wide enough, the two share a line: the switch at its end.
+        let harness = draw(1060.0);
+        let (last_part, installed) = (rightmost(&harness, "Ajustes"), button(&harness, "Instaladas").rect());
+        assert!((installed.center().y - last_part.center().y).abs() <= 1.0, "{installed:?} {last_part:?}");
+        assert!(installed.left() >= last_part.right(), "the switch starts at {}, the parts end at {}", installed.left(), last_part.right());
+        assert!(button(&harness, "Buscar no Modrinth").rect().right() <= 1020.0);
+
+        // In the smallest window the switch goes under the parts. The sheet's
+        // contents end 40 short of the window's 900.
+        let harness = draw(900.0);
+        let (last_part, installed) = (rightmost(&harness, "Ajustes"), button(&harness, "Instaladas").rect());
+        assert!(last_part.right() <= 860.0, "the parts end at {}", last_part.right());
+        assert!(installed.top() >= last_part.bottom(), "{installed:?} {last_part:?}");
+        assert!(button(&harness, "Buscar no Modrinth").rect().right() <= 860.0);
+
+        // "Jogar" keeps its place beside a name too long for one line.
+        let play = rightmost(&harness, "Jogar");
+        assert!(play.right() <= 860.0, "Jogar ends at {}", play.right());
+        let name = harness.query_by_label_contains("WWWW").expect("the name").rect();
+        assert!(name.right() <= play.left(), "the name ends at {}, Jogar starts at {}", name.right(), play.left());
+    }
+
+    #[test]
+    fn another_instance_taking_the_place_starts_at_its_first_part() {
+        let ctx = egui::Context::default();
+        let mut test = TestApp::new(&ctx);
+        let app = &mut test.app;
+        let list = |selected: &str| Event::Instances {
+            list: two_of_the_network().into_iter().map(|instance| Listed { instance, mods: None, worlds: 0 }).collect(),
+            selected: Some(selected.into()),
+        };
+        app.on_event(list("rede-screen"));
+        app.instances_view = View::Inside(Part::Worlds);
+
+        // The same one again (a rename, a mod added): the player stays where they are.
+        app.on_event(list("rede-screen"));
+        assert_eq!(app.instances_view, View::Inside(Part::Worlds));
+
+        // The launcher moved to another one: its worlds were never asked for.
+        app.on_event(list("criativo"));
+        assert_eq!(app.instances_view, View::Inside(Part::Content(Kind::Mod)));
+
+        app.instances_view = View::List;
+        app.on_event(list("rede-screen"));
+        assert_eq!(app.instances_view, View::List, "the list stays the list");
     }
 }

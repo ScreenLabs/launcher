@@ -72,18 +72,31 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, kind: Kind) {
 /// Draws the screen. What the player asked for comes back instead of being
 /// sent, so the screen can be drawn with nothing behind it.
 fn screen(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
+    let subtitle = subtitle(kind, app.covered(), app.model.current().map(|instance| instance.name.as_str()));
+    heading(ui, super::Tab::Content(kind).title(), &subtitle, |ui| view_switch(app, ui, kind));
+    ui.add_space(10.0);
+    content(app, ui, kind)
+}
+
+/// What [`view_switch`] offers for `kind`.
+pub fn views(kind: Kind) -> [(View, &'static str); 2] {
+    let installed = if kind == Kind::Resourcepack { "Instaladas" } else { "Instalados" };
+    [(View::Installed, installed), (View::Modrinth, "Buscar no Modrinth")]
+}
+
+/// The choice between what is installed and the Modrinth search.
+pub fn view_switch(app: &mut App, ui: &mut egui::Ui, kind: Kind) {
+    segmented(ui, &mut app.mods_view, &views(kind));
+}
+
+/// Everything under the title: what is installed of `kind` in the selected
+/// instance, or the search. The same on this screen and inside an instance.
+pub fn content(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
     let mut asked = Vec::new();
     if app.model.search.kind != kind {
         app.search_text.clear();
         app.model.search = Search { kind, ..Search::default() };
     }
-
-    let subtitle = subtitle(kind, app.covered(), app.model.current().map(|instance| instance.name.as_str()));
-    let installed_label = if kind == Kind::Resourcepack { "Instaladas" } else { "Instalados" };
-    heading(ui, super::Tab::Content(kind).title(), &subtitle, |ui| {
-        segmented(ui, &mut app.mods_view, &[(View::Installed, installed_label), (View::Modrinth, "Buscar no Modrinth")]);
-    });
-    ui.add_space(10.0);
 
     if app.model.preparing {
         progress(ui, &app.model);
@@ -128,7 +141,7 @@ fn row(ui: &mut egui::Ui, first: bool, icon: Option<&egui::TextureHandle>, title
 /// The rest of a line: a name and a detail on the left, `right` at the far
 /// end. The right side goes in first and the text is cut to the room it
 /// leaves, so a long name never pushes a button out of the card.
-fn name_line(ui: &mut egui::Ui, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
+pub fn name_line(ui: &mut egui::Ui, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
         right(ui);
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {

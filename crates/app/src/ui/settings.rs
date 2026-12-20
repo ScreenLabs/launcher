@@ -3,11 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Layout, RichText};
+use launcher::instances::MEMORY_MB;
 
 use super::{App, accounts, heading};
 use crate::theme;
-
-const MEMORY_MB: std::ops::RangeInclusive<u32> = 1024..=16384;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     heading(ui, "Ajustes", "Memória, Java, pasta do jogo e contas.", |_| {});

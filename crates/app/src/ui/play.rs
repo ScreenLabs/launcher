@@ -133,10 +133,24 @@ fn line(situation: &Situation, connect: bool, address: &str) -> Option<String> {
     }
 }
 
+/// Whether a game of the selected instance goes straight into the server:
+/// what the player chose, and only the network's instances have its server.
+fn connects(app: &App) -> bool {
+    app.model.config.connect_on_launch && app.covered()
+}
+
+/// What the big button would ask for right now, when it is there to be
+/// clicked: the game of the selected account in the selected instance.
+pub fn play_command(app: &App) -> Option<Command> {
+    match situation(&app.model, app.microsoft_login, app.offline_form) {
+        Situation::Ready(account) => Some(Command::Play { account: account.uuid, connect: connects(app) }),
+        _ => None,
+    }
+}
+
 /// The button's card. What its buttons ask the backend for is returned.
 fn action(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
-    // Only the network's instances have its server to go straight into.
-    let connect = app.model.config.connect_on_launch && app.covered();
+    let connect = connects(app);
     let situation = situation(&app.model, app.microsoft_login, app.offline_form);
     let line = line(&situation, connect, &app.pack.server.address).unwrap_or_default();
     match situation {
@@ -299,7 +313,7 @@ fn options(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
     let current = app.model.current().map(|instance| instance.id.clone());
     let label = app.model.current().map(|instance| instance_label(&instance.name, &instance.minecraft)).unwrap_or_default();
     let mut chosen = current.clone();
-    let mut connect = app.model.config.connect_on_launch && covered;
+    let mut connect = connects(app);
     let straight_in = match covered {
         true => format!("O jogo abre e já conecta em {}.", app.pack.server.address),
         false => "Esta instância não é de uma versão da Rede Screen: o jogo abre no menu.".to_string(),
@@ -332,7 +346,7 @@ fn options(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
 }
 
 /// An on/off switch.
-fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) {
+pub fn toggle(ui: &mut egui::Ui, on: &mut bool, label: &str) {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(42.0, 24.0), egui::Sense::click());
     if response.clicked() {
         *on = !*on;

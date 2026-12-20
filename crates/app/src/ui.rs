@@ -112,6 +112,10 @@ struct App {
     instances_view: instances::View,
     /// The window that makes an instance, while it is open.
     new_instance: Option<instances::NewInstance>,
+    /// The instance the window that asks before deleting is about, while it is open.
+    deleting: Option<String>,
+    /// The name being typed in an instance's settings.
+    rename: instances::Rename,
     /// Whose log the Logs screen shows.
     log_view: LogView,
     last_ping: Instant,
@@ -176,6 +180,8 @@ impl App {
             mods_view: first_screen().1,
             instances_view: instances::View::List,
             new_instance: None,
+            deleting: None,
+            rename: instances::Rename::default(),
             log_view: LogView::Launcher,
             last_ping: Instant::now(),
             search_text: String::new(),
@@ -257,6 +263,13 @@ impl App {
                 let image = egui::ColorImage::from_rgba_unmultiplied([ICON_SIDE, ICON_SIDE], pixels);
                 let icon = self.ctx.load_texture(format!("icon-{project}"), image, egui::TextureOptions::LINEAR);
                 self.icons.insert(project.clone(), icon);
+            },
+            Event::Instances { selected, .. } => {
+                // Inside an instance, another one taking its place starts at its
+                // first part: the worlds on screen were asked for the old one.
+                if *selected != self.model.selected && matches!(self.instances_view, instances::View::Inside(_)) {
+                    self.instances_view = instances::View::Inside(instances::Part::Content(Kind::Mod));
+                }
             },
             Event::Pack(pack) => {
                 // The server or the version in effect may have changed with it.
@@ -526,6 +539,7 @@ impl App {
         });
         accounts::offline_modal(self, ui);
         instances::new_modal(self, ui);
+        instances::delete_modal(self, ui);
     }
 }
 
@@ -682,6 +696,16 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(
                 }
             });
         });
+}
+
+/// How wide [`segmented`] draws these choices, at the most: each label is
+/// measured as the picked one, which is the bold one.
+fn segmented_width<T>(ui: &egui::Ui, options: &[(T, &str)]) -> f32 {
+    let padding = ui.spacing().button_padding.x * 2.0;
+    let label = |text: &str| ui.painter().layout_no_wrap(text.to_string(), theme::bold_font(13.5), theme::INK).size().x;
+    let buttons: f32 = options.iter().map(|(_, text)| label(text) + padding).sum();
+    // Between the buttons, and the frame around them: its margin and its line.
+    buttons + 2.0 * options.len().saturating_sub(1) as f32 + 2.0 * (4.0 + 1.0)
 }
 
 /// What the launcher is busy with on the dark sheet, as a bar when it can be counted.

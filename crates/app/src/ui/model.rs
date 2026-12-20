@@ -228,6 +228,13 @@ impl Model {
         self.instances.iter().map(|listed| &listed.instance).find(|instance| &instance.id == selected)
     }
 
+    /// The selected instance as the window holds it, for what is changed
+    /// here before the backend is told (a slider being dragged).
+    pub fn current_mut(&mut self) -> Option<&mut Instance> {
+        let selected = self.selected.as_ref()?;
+        self.instances.iter_mut().map(|listed| &mut listed.instance).find(|instance| &instance.id == selected)
+    }
+
     /// What the player put in the selected instance.
     pub fn extras(&self) -> Extras<'_> {
         self.current().map(Instance::extras).unwrap_or_default()

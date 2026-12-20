@@ -149,9 +149,7 @@ pub fn instance(id: &str, name: &str, minecraft: &str) -> Instance {
 
 /// The selected instance as the model holds it, to change what a test needs in it.
 pub fn current(app: &mut App) -> &mut Instance {
-    let selected = app.model.selected.clone().expect("an instance is selected");
-    let listed = app.model.instances.iter_mut().find(|listed| listed.instance.id == selected).expect("the selected instance is listed");
-    &mut listed.instance
+    app.model.current_mut().expect("an instance is selected and listed")
 }
 
 /// Draws frames until `done` holds, giving the backend time to answer in between.

@@ -19,3 +19,4 @@ pub mod account;
 pub mod games;
 pub mod backend;
 pub mod update;
+pub mod versions;

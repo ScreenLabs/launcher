@@ -56,9 +56,15 @@ O instalador não pede administrador nem pergunta a pasta:
 - Desinstalar remove o programa e os atalhos, mas mantém seus dados em
   `%APPDATA%\RedeScreen` (instâncias, mundos, mods).
 - Instalar por cima de uma instalação existente atualiza o executável.
+- Com o launcher aberto, o instalador e o desinstalador se recusam a seguir e
+  pedem para fechá-lo (em modo silencioso, saem com erro sem mexer em nada).
 
-O endereço fixo da última versão (vale a partir da primeira release `v…`):
+O endereço fixo da última versão:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-setup-windows-x64.exe`
+
+Esse endereço vale a partir da primeira versão do launcher publicada depois da
+`0.1.0`: a `v0.1.0` saiu sem o instalador, e uma versão já publicada não é
+publicada de novo.
 
 Para gerar um instalador na mão, precisa do [Inno Setup 6](https://jrsoftware.org/isinfo.php)
 (`winget install -e --id JRSoftware.InnoSetup`):
@@ -285,9 +291,7 @@ troca o mod na próxima vez que abrir o jogo, sem launcher novo.
 **Subir a versão é publicar para todos os jogadores.** Mudança no mod sem subir
 a versão não sai: a release daquela versão já existe.
 
-O download é feito sem login, então só funciona com o repositório público.
-Enquanto ele estiver privado, quem não tiver o jar exato na pasta `mods` vê o
-erro de download e o jogo não abre.
+O download é feito sem login, e o repositório é público.
 
 ### O que foi e o que não foi provado
 
@@ -344,8 +348,8 @@ pack que seria publicado, sem publicar.
 
 O launcher só é publicado se o segredo `SCREEN_MSA_CLIENT_ID` existir no
 repositório (veja [O ID da Microsoft](#o-id-da-microsoft)). Sem ele o workflow
-avisa e segue; com ele definido, o próximo push ou uma execução manual publica.
-O mod e o pack não dependem disso.
+avisa e segue. O segredo já está definido e a `v0.1.0` foi publicada com ele. O
+mod e o pack não dependem disso.
 
 ### O que o launcher faz ao abrir
 
@@ -368,11 +372,11 @@ Nenhuma dessas falhas impede de abrir ou de jogar: vão para a tela Logs. Só as
 releases `v…` são marcadas como "latest" no GitHub, o que também dá um endereço
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
-(e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esse endereço e
-a atualização só passam a valer na primeira release `v…`: até lá o "latest" do
-repositório é a `mod-0.1.0`, e o launcher só registra que não achou o
-`latest.json`. Uma release criada à mão e marcada como "latest" corta a
-atualização do mesmo jeito, até a próxima `v…`.
+(e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esses endereços valem desde a
+`v0.1.0`, que é a "latest" do repositório. Uma release criada à mão e marcada
+como "latest" corta a atualização, até a próxima `v…`. O workflow não refaz uma
+release que já existe: o que muda no launcher só chega aos jogadores com uma
+versão nova em `Cargo.toml`.
 
 Só o commit na ponta do `main` publica. Rodar o workflow à mão em outro branch,
 ou rodar de novo uma execução antiga, faz o primeiro job, avisa e para.
@@ -407,14 +411,17 @@ O último gera o ícone do executável e do instalador a partir do logo; o
 ## O ID da Microsoft
 
 O login precisa de um ID de aplicativo registrado na Microsoft (Azure) e
-aprovado pela Mojang para a API do Minecraft. A Screen ainda não tem o dela.
+aprovado pela Mojang para a API do Minecraft. O segredo `SCREEN_MSA_CLIENT_ID`
+está definido no repositório e a `v0.1.0` foi publicada com ele. Não se sabe
+daqui se a Mojang já aprovou esse ID; sem a aprovação, o login com a conta
+Microsoft não funciona no jogo.
 
 - Build de desenvolvimento (`cargo run`): usa o ID do Pandora Launcher só para
   dar para testar na sua máquina. A janela avisa com "build de desenvolvimento".
 - Build de release: usa o ID da Screen na variável `SCREEN_MSA_CLIENT_ID`. Sem
   ela o build compila mesmo assim, mas sem login Microsoft (nunca com o ID de
-  outro projeto). A publicação ainda espera o segredo, até o launcher ter conta
-  offline.
+  outro projeto). O `release.yml` só publica o launcher quando o
+  segredo existe.
 
 ```sh
 SCREEN_MSA_CLIENT_ID=<id da Screen> cargo build --release
@@ -435,13 +442,13 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 ## O que ainda falta
 
 - Só o Windows foi usado de verdade até agora. No macOS e no Linux o CI compila
-  e roda os testes, mas ninguém abriu a janela nem o jogo neles, e o build de
-  release desses sistemas nunca rodou no CI. Conte com ajustes.
-- O `release.yml` ainda não rodou nenhuma vez: ele só dispara no `main`. O que
-  foi provado é o que ele chama (o `xtask`, com o jar da release `mod-0.1.0`, dá
-  o mesmo pack que está aqui) e, no Windows, a atualização de ponta a ponta
-  contra um servidor local: baixar, conferir, trocar o executável e reiniciar
-  pelo botão. A troca do executável em macOS e Linux só passou pelos testes.
+  e roda os testes, mas ninguém abriu a janela nem o jogo neles. O build de
+  release dos três sistemas rodou no CI e gerou a `v0.1.0`. Conte com ajustes.
+- O `release.yml` já rodou no `main` e publicou o mod, o pack e a `v0.1.0`. A
+  atualização foi provada, no Windows, de ponta a ponta contra um servidor
+  local: baixar, conferir, trocar o executável e reiniciar pelo botão. A troca
+  do executável em macOS e Linux só passou pelos testes. Os passos do
+  instalador no `build.yml` e no `release.yml` nunca rodaram no CI.
 - A atualização não tem assinatura de código: o launcher confia no GitHub por
   https e no sha256 do `latest.json`. O Windows (SmartScreen) e o macOS
   (Gatekeeper) seguem reclamando do executável baixado à mão, e no Linux e no
@@ -460,7 +467,13 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   terminal não mostram saída nele. Use o build de desenvolvimento para isso.
 - O instalador só existe para o Windows. Foi provado numa máquina com Windows
   11: gerar, instalar em silêncio, instalar por cima e desinstalar em silêncio
-  com sobra de atualização (`.exe.old`). As telas do assistente (modo
+  com sobra de atualização (`.exe.old`, `.new`, `.new.part` e um sufixo
+  novo). Com o launcher aberto (simulado por um mutex com o mesmo nome), o
+  desinstalador e o instalador em silêncio saem com erro e deixam o
+  executável, o atalho e a entrada em "Apps instalados" como estavam; com ele
+  fechado, o desinstalador remove a pasta e os dados em `%APPDATA%\RedeScreen`
+  ficam. O instalador chega com a próxima versão do launcher, porque uma
+  versão já publicada não é publicada de novo. As telas do assistente (modo
   interativo) e os passos do CI que o geram nunca rodaram.
 - A versão que aparece em "Apps instalados" é a do instalador: a atualização
   automática troca o executável e não mexe nela.

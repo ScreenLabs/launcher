@@ -92,7 +92,7 @@ Para gerar um instalador na mão, precisa do [Inno Setup 6](https://jrsoftware.o
 
 ```powershell
 cargo build --release -p screen-launcher
-powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.2.0 -Exe target/release/screen-launcher.exe -OutDir target/dist
+powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.3.0 -Exe target/release/screen-launcher.exe -OutDir target/dist
 ```
 
 O resultado é `target\dist\screen-launcher-setup-windows-x64.exe`. Sem o
@@ -395,7 +395,7 @@ releases `v…` são marcadas como "latest" no GitHub, o que também dá um ende
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
 (e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esses endereços valem desde a
-`v0.1.0`; a "latest" do repositório hoje é a `v0.2.0`. Uma release criada à mão e marcada
+`v0.1.0`; a "latest" do repositório hoje é a `v0.3.0`. Uma release criada à mão e marcada
 como "latest" corta a atualização, até a próxima `v…`. O workflow não refaz uma
 release que já existe: o que muda no launcher só chega aos jogadores com uma
 versão nova em `Cargo.toml`.
@@ -471,13 +471,13 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 
 - Só o Windows foi usado de verdade até agora. No macOS e no Linux o CI compila
   e roda os testes, mas ninguém abriu a janela nem o jogo neles. O build de
-  release dos três sistemas rodou no CI e gerou a `v0.1.0` e a `v0.2.0`. Conte
-  com ajustes.
-- O `release.yml` já rodou no `main` e publicou o mod, o pack, a `v0.1.0` e a
-  `v0.2.0`. A atualização foi provada, no Windows, de ponta a ponta contra um
+  release dos três sistemas rodou no CI e gerou a `v0.1.0`, a `v0.2.0` e a `v0.3.0`. Conte com ajustes.
+- O `release.yml` já rodou no `main` e publicou o mod, o pack e as três versões do
+  launcher (`v0.1.0`, `v0.2.0`, `v0.3.0`). A atualização foi provada, no Windows, de ponta a ponta contra um
   servidor local: baixar, conferir, trocar o executável e reiniciar pelo botão.
   A troca do executável em macOS e Linux só passou pelos testes. Ninguém viu
-  ainda um launcher `v0.1.0` instalado se atualizar sozinho para a `v0.2.0`.
+  ainda um launcher instalado se atualizar sozinho de uma versão publicada
+  para a seguinte.
 - A atualização não tem assinatura de código: o launcher confia no GitHub por
   https e no sha256 do `latest.json`. O Windows (SmartScreen) e o macOS
   (Gatekeeper) seguem reclamando do executável baixado à mão, e no Linux e no
@@ -535,7 +535,7 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   que acontece depois que o clique em Jogar chega ao backend (a sessão, abrir
   o jogo, fechá-lo, um segundo jogo da mesma versão sem mexer nos mods) foi
   lido no código, não rodado. O login Microsoft com duas contas reais nunca
-  foi tentado. A `v0.2.0` foi publicada assim.
+  foi tentado. A `v0.2.0` e a `v0.3.0` foram publicadas assim.
 
 ## De onde vem o código
 

@@ -61,11 +61,11 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
             ui.label(theme::bold("Jogando…", 17.0));
             hint(ui, "O Minecraft está aberto. Boa partida!");
         },
-        RunState::Idle if app.model.account.is_none() && !MICROSOFT_LOGIN => {
+        RunState::Idle if needs_login(app) && !MICROSOFT_LOGIN => {
             ui.add_enabled(false, theme::hero_button("Entrar com Microsoft", 240.0));
             hint(ui, "O login com a Microsoft chega numa próxima versão.");
         },
-        RunState::Idle if app.model.account.is_none() => {
+        RunState::Idle if needs_login(app) => {
             if ui.add(theme::hero_button("Entrar com Microsoft", 240.0)).clicked() {
                 app.backend.send(Command::Login);
             }
@@ -93,6 +93,11 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
             self::hint(ui, &hint);
         },
     }
+}
+
+/// No account to play with: none selected, or its session ended.
+fn needs_login(app: &App) -> bool {
+    app.model.selected_account().is_none_or(|account| app.model.needs_login(account.uuid))
 }
 
 /// The line next to the big button; it wraps instead of pushing the card wider.

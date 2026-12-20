@@ -4,6 +4,7 @@
 //! blocks whoever is drawing the interface.
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
@@ -13,10 +14,11 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncRead, BufReader},
     sync::{Notify, mpsc::UnboundedSender},
 };
+use uuid::Uuid;
 
 use crate::{
     account::{self, AccountError},
-    accounts::{Account, Accounts},
+    accounts::Accounts,
     config::Config,
     dirs::Dirs,
     http,
@@ -32,8 +34,11 @@ use crate::{
 
 #[derive(Clone, Debug)]
 pub enum Command {
+    /// Adds a Microsoft account, or logs an existing one in again.
     Login,
-    Logout,
+    AddOffline(String),
+    SelectAccount(Uuid),
+    RemoveAccount(Uuid),
     /// Prepare everything and start the game; `connect` joins the server right away.
     Play { connect: bool },
     Kill,
@@ -56,9 +61,11 @@ pub enum Command {
 #[derive(Clone, Debug)]
 pub enum Event {
     Config(Config),
-    Account(Option<Account>),
-    /// The Microsoft page the player has to open to log in.
-    LoginUrl(String),
+    /// The accounts as they are now, and those whose session no longer works.
+    Accounts { list: Accounts, expired: Vec<Uuid> },
+    /// `Some`: the Microsoft page the player has to open to log in.
+    /// `None`: the login ended, either way.
+    LoginUrl(Option<String>),
     Progress { label: String, done: u64, total: u64 },
     State(RunState),
     /// One line of game output, already without the account token.
@@ -221,12 +228,15 @@ impl Backend {
                     .expect("runtime do backend");
                 runtime.block_on(async move {
                     let config = Config::load(&dirs);
+                    let accounts = Accounts::load(&dirs);
                     let shared = Arc::new(Shared {
                         client: http::client(),
                         dirs,
                         pack: Mutex::new(pack),
                         published,
                         config: Mutex::new(config.clone()),
+                        accounts: Mutex::new(accounts),
+                        expired: Mutex::new(HashSet::new()),
                         state: Mutex::new(RunState::Idle),
                         kill: Notify::new(),
                         login: Mutex::new(None),
@@ -234,7 +244,7 @@ impl Backend {
                         wake: Box::new(wake),
                     });
                     shared.emit(Event::Config(config));
-                    shared.emit(Event::Account(Accounts::load(&shared.dirs).selected().cloned()));
+                    shared.emit_accounts();
                     shared.emit(Event::State(RunState::Idle));
 
                     while let Some(command) = command_receiver.recv().await {
@@ -262,6 +272,9 @@ struct Shared {
     pack: Mutex<Pack>,
     published: Option<Published>,
     config: Mutex<Config>,
+    accounts: Mutex<Accounts>,
+    /// Accounts whose Microsoft session no longer works; cleared by logging in again.
+    expired: Mutex<HashSet<Uuid>>,
     state: Mutex<RunState>,
     kill: Notify,
     login: Mutex<Option<tokio::task::JoinHandle<()>>>,
@@ -351,6 +364,26 @@ impl Shared {
         self.emit(Event::Config(config));
     }
 
+    fn emit_accounts(&self) {
+        let list = self.accounts.lock().unwrap().clone();
+        let expired = self.expired.lock().unwrap().iter().copied().collect();
+        self.emit(Event::Accounts { list, expired });
+    }
+
+    /// Changes the list in memory, writes it down and tells the window. A
+    /// disk failure is reported, but the list in memory is what counts.
+    fn change_accounts(&self, change: impl FnOnce(&mut Accounts)) {
+        let saved = {
+            let mut accounts = self.accounts.lock().unwrap();
+            change(&mut accounts);
+            accounts.save(&self.dirs)
+        };
+        if let Err(error) = saved {
+            self.error(format!("não consegui salvar as contas: {error}"));
+        }
+        self.emit_accounts();
+    }
+
     fn handle(self: Arc<Self>, command: Command) {
         match command {
             Command::Login => {
@@ -362,35 +395,51 @@ impl Shared {
                 }
                 let shared = Arc::clone(&self);
                 let task = tokio::spawn(async move {
-                    let announce = |url: &str| shared.emit(Event::LoginUrl(url.to_string()));
+                    let announce = |url: &str| shared.emit(Event::LoginUrl(Some(url.to_string())));
                     match account::login(&shared.client, announce).await {
                         Ok(account) => {
-                            let mut accounts = Accounts::load(&shared.dirs);
-                            accounts.upsert(account.clone());
-                            if let Err(error) = accounts.save(&shared.dirs) {
-                                shared.error(error);
-                            }
-                            shared.emit(Event::Account(Some(account)));
+                            shared.expired.lock().unwrap().remove(&account.uuid);
+                            shared.change_accounts(|accounts| accounts.upsert(account));
                         },
                         Err(error) => shared.error(error),
                     }
+                    shared.emit(Event::LoginUrl(None));
                 });
                 *self.login.lock().unwrap() = Some(task);
             },
-            Command::Logout => {
-                tokio::spawn(async move {
-                    let mut accounts = Accounts::load(&self.dirs);
-                    if let Some(account) = accounts.selected().cloned() {
-                        accounts.remove(account.uuid);
-                        if let Err(error) = accounts.save(&self.dirs) {
-                            self.error(error);
-                        }
+            Command::AddOffline(nick) => {
+                // Checked first so a refused nick leaves the file alone.
+                let problem = self.accounts.lock().unwrap().nick_problem(&nick);
+                match problem {
+                    Some(problem) => self.error(problem),
+                    None => self.change_accounts(|accounts| {
+                        let _ = accounts.add_offline(&nick);
+                    }),
+                }
+            },
+            Command::SelectAccount(uuid) => {
+                let listed = self.accounts.lock().unwrap().get(uuid).is_some();
+                if listed {
+                    self.change_accounts(|accounts| {
+                        accounts.select(uuid);
+                    });
+                }
+            },
+            Command::RemoveAccount(uuid) => {
+                if *self.state.lock().unwrap() != RunState::Idle {
+                    self.error("Feche o jogo antes de remover a conta.");
+                    return;
+                }
+                let mut removed = None;
+                self.change_accounts(|accounts| removed = accounts.remove(uuid));
+                self.expired.lock().unwrap().remove(&uuid);
+                if let Some(account) = removed {
+                    tokio::spawn(async move {
                         if let Err(error) = account::forget(&account).await {
                             self.error(error);
                         }
-                    }
-                    self.emit(Event::Account(Accounts::load(&self.dirs).selected().cloned()));
-                });
+                    });
+                }
             },
             Command::Play { connect } => {
                 tokio::spawn(self.play(connect));
@@ -475,10 +524,11 @@ impl Shared {
         self.refresh_pack().await;
         let pack = self.pack();
         let config = self.config();
+        let account = self.accounts.lock().unwrap().selected().cloned();
         let launched = async {
             self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
-            let account = Accounts::load(&self.dirs).selected().cloned().ok_or(AccountError::NotLoggedIn)?;
-            let session = account::session(&self.client, &account).await?;
+            let account = account.as_ref().ok_or(AccountError::NotLoggedIn)?;
+            let session = account::session(&self.client, account).await?;
             let launched =
                 prepare_and_launch(&self.client, &self.dirs, &pack, &config, &session, connect, &self.progress()).await?;
             Ok::<_, LaunchError>((launched, session.secret().to_string()))
@@ -488,8 +538,9 @@ impl Shared {
         let (mut launched, token) = match launched {
             Ok(launched) => launched,
             Err(error) => {
-                if matches!(error, LaunchError::Account(AccountError::SessionExpired | AccountError::NotLoggedIn)) {
-                    self.emit(Event::Account(None));
+                if let (LaunchError::Account(AccountError::SessionExpired), Some(account)) = (&error, &account) {
+                    self.expired.lock().unwrap().insert(account.uuid);
+                    self.emit_accounts();
                 }
                 self.error(error);
                 self.set_state(RunState::Idle);
@@ -600,7 +651,7 @@ mod tests {
         };
 
         assert!(matches!(next(), Event::Config(config) if config == Config::default()));
-        assert!(matches!(next(), Event::Account(None)));
+        assert!(matches!(next(), Event::Accounts { list, expired } if list == Accounts::default() && expired.is_empty()));
         assert!(matches!(next(), Event::State(RunState::Idle)));
 
         backend.send(Command::LoadMods);
@@ -628,6 +679,72 @@ mod tests {
             next(&backend);
         }
         (backend, next)
+    }
+
+    fn accounts_event(event: Event) -> (Accounts, Vec<uuid::Uuid>) {
+        match event {
+            Event::Accounts { list, expired } => (list, expired),
+            other => panic!("esperava as contas, veio {other:?}"),
+        }
+    }
+
+    #[test]
+    fn offline_accounts_are_added_selected_and_removed() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs.clone());
+
+        backend.send(Command::AddOffline("Alt_01".into()));
+        let (list, expired) = accounts_event(next(&backend));
+        assert_eq!(list.accounts.len(), 1);
+        assert_eq!(list.accounts[0].kind, crate::accounts::AccountKind::Offline);
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_01"));
+        assert!(expired.is_empty());
+        assert_eq!(Accounts::load(&dirs), list);
+        let first = list.accounts[0].uuid;
+
+        backend.send(Command::AddOffline("Alt_02".into()));
+        let (list, _) = accounts_event(next(&backend));
+        assert_eq!(list.accounts.len(), 2);
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_02"));
+
+        backend.send(Command::SelectAccount(first));
+        let (list, _) = accounts_event(next(&backend));
+        assert_eq!(list.selected().map(|account| account.uuid), Some(first));
+
+        backend.send(Command::RemoveAccount(first));
+        let (list, _) = accounts_event(next(&backend));
+        assert_eq!(list.accounts.len(), 1);
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_02"));
+        assert_eq!(Accounts::load(&dirs), list);
+    }
+
+    #[test]
+    fn a_bad_nick_is_an_error_and_changes_nothing() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = started(dirs.clone());
+
+        backend.send(Command::AddOffline("ab".into()));
+        assert!(matches!(next(&backend), Event::Error(message) if message == "O nick precisa ter de 3 a 16 caracteres."));
+        assert!(!dirs.accounts_file().exists());
+    }
+
+    #[test]
+    fn the_list_on_disk_is_announced_at_start() {
+        let (_temp, dirs) = dirs();
+        let mut list = Accounts::default();
+        list.add_offline("Alt_01").unwrap();
+        list.save(&dirs).unwrap();
+
+        let (woke, waker) = std::sync::mpsc::channel();
+        let backend = Backend::start(dirs, Pack::embedded(), None, move || {
+            let _ = woke.send(());
+        });
+        let next = || {
+            waker.recv_timeout(std::time::Duration::from_secs(10)).expect("backend acordou");
+            backend.poll().expect("evento")
+        };
+        assert!(matches!(next(), Event::Config(_)));
+        assert_eq!(accounts_event(next()).0, list);
     }
 
     #[test]

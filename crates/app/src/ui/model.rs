@@ -1,16 +1,17 @@
 //! What the window knows, built only from the backend's events.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use launcher::{
     backend::{Event, RunState},
-    accounts::Account,
+    accounts::{Account, Accounts},
     config::Config,
     mods::Lock,
     ping::PingResult,
     update::Outcome,
 };
 use schema::modrinth::ModrinthHit;
+use uuid::Uuid;
 
 /// Game output kept for the Logs screen; older lines fall off the top.
 pub const MAX_LOG_LINES: usize = 4000;
@@ -40,7 +41,9 @@ pub struct Search {
 
 pub struct Model {
     pub config: Config,
-    pub account: Option<Account>,
+    pub accounts: Accounts,
+    /// Accounts whose Microsoft session ended; they have to log in again.
+    pub expired: HashSet<Uuid>,
     pub state: RunState,
     pub progress: Option<Progress>,
     pub server: ServerStatus,
@@ -58,7 +61,8 @@ impl Default for Model {
     fn default() -> Self {
         Model {
             config: Config::default(),
-            account: None,
+            accounts: Accounts::default(),
+            expired: HashSet::new(),
             state: RunState::Idle,
             progress: None,
             server: ServerStatus::Checking,
@@ -76,13 +80,11 @@ impl Model {
     pub fn apply(&mut self, event: Event) {
         match event {
             Event::Config(config) => self.config = config,
-            Event::Account(account) => {
-                if account.is_some() {
-                    self.login_url = None;
-                }
-                self.account = account;
+            Event::Accounts { list, expired } => {
+                self.accounts = list;
+                self.expired = expired.into_iter().collect();
             },
-            Event::LoginUrl(url) => self.login_url = Some(url),
+            Event::LoginUrl(url) => self.login_url = url,
             Event::Progress { label, done, total } => self.progress = Some(Progress { label, done, total }),
             Event::State(state) => {
                 self.state = state;
@@ -97,7 +99,6 @@ impl Model {
                 self.log(format!("[launcher/ERROR] {message}"));
                 self.error = Some(message);
                 self.search.waiting = false;
-                self.login_url = None;
             },
             Event::Server(Some(ping)) => self.server = ServerStatus::Online(ping),
             Event::Server(None) => self.server = ServerStatus::Offline,
@@ -117,6 +118,14 @@ impl Model {
                 self.search.total = result.total_hits;
             },
         }
+    }
+
+    pub fn selected_account(&self) -> Option<&Account> {
+        self.accounts.selected()
+    }
+
+    pub fn needs_login(&self, uuid: Uuid) -> bool {
+        self.expired.contains(&uuid)
     }
 
     fn log(&mut self, line: String) {
@@ -249,14 +258,32 @@ mod tests {
     }
 
     #[test]
-    fn logging_in_ends_the_wait_for_the_browser() {
+    fn the_login_page_is_remembered_until_the_login_ends() {
         let mut model = Model::default();
-        model.apply(Event::LoginUrl("https://login.example/abc".into()));
-        assert_eq!(model.login_url.as_deref(), Some("https://login.example/abc"));
+        let url = "https://login.example/abc".to_string();
+        model.apply(Event::LoginUrl(Some(url.clone())));
+        assert_eq!(model.login_url, Some(url.clone()));
 
-        model.apply(Event::Account(Some(Account { uuid: Default::default(), name: "Jogador".into(), kind: AccountKind::Microsoft })));
+        model.apply(Event::Error("x".into()));
+        assert_eq!(model.login_url, Some(url));
+
+        model.apply(Event::LoginUrl(None));
         assert_eq!(model.login_url, None);
-        assert_eq!(model.account.map(|account| account.name).as_deref(), Some("Jogador"));
+    }
+
+    #[test]
+    fn accounts_and_expired_sessions_come_from_the_backend() {
+        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into(), kind: AccountKind::Microsoft };
+        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into(), kind: AccountKind::Microsoft };
+        let list = Accounts { selected: Some(a.uuid), accounts: vec![a.clone(), b.clone()] };
+
+        let mut model = Model::default();
+        assert_eq!(model.selected_account(), None);
+        model.apply(Event::Accounts { list, expired: vec![b.uuid] });
+
+        assert_eq!(model.selected_account(), Some(&a));
+        assert!(model.needs_login(b.uuid));
+        assert!(!model.needs_login(a.uuid));
     }
 
     #[test]

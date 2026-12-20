@@ -118,24 +118,24 @@ fn folder(app: &mut App, ui: &mut egui::Ui) {
 
 fn account(app: &mut App, ui: &mut egui::Ui) {
     let idle = app.model.state == RunState::Idle;
-    let detail = match &app.model.account {
+    let detail = match app.model.selected_account() {
         Some(account) => format!("Você entrou como {}.", account.name),
         None => "Você ainda não entrou. O botão fica na tela Jogar.".to_string(),
     };
-    let logged_in = app.model.account.is_some();
+    let selected = app.model.selected_account().map(|account| account.uuid);
     let mut logout = false;
     section(
         ui,
         "Conta",
         &detail,
         |ui| {
-            if logged_in {
+            if selected.is_some() {
                 logout = ui.add_enabled(idle, egui::Button::new("Sair da conta")).clicked();
             }
         },
         |_| {},
     );
-    if logout {
-        app.backend.send(Command::Logout);
+    if let (true, Some(uuid)) = (logout, selected) {
+        app.backend.send(Command::RemoveAccount(uuid));
     }
 }

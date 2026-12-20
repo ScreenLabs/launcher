@@ -3602,6 +3602,7 @@ dependencies = [
  "open",
  "schema",
  "tokio",
+ "uuid",
  "windows",
  "winresource",
 ]

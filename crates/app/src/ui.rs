@@ -140,7 +140,7 @@ impl App {
         }
         while let Some(event) = self.backend.poll() {
             match &event {
-                Event::LoginUrl(url) => {
+                Event::LoginUrl(Some(url)) => {
                     if let Err(error) = open::that(url) {
                         log::warn!("não consegui abrir o navegador: {error}");
                     }
@@ -269,7 +269,7 @@ impl App {
             });
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                pill(ui, |ui| match &self.model.account {
+                pill(ui, |ui| match self.model.selected_account() {
                     // Laid out from the right: the name goes in first so it ends up after the square.
                     Some(account) => {
                         ui.label(theme::bold(&account.name, 13.5));

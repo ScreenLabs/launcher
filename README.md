@@ -598,8 +598,14 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   duplicar, importar nem exportar. Mods de outras fontes (CurseForge) e outros
   loaders (Forge, NeoForge, Quilt) seguem de fora.
 - Apagar uma instância não passa pela lixeira: a pasta some de vez. Se apagar
-  falhar no meio (um arquivo em uso), o que sobrou da pasta pode voltar a
-  aparecer como instância na próxima abertura.
+  parar no meio (um arquivo em uso por outro programa), a instância continua
+  na lista com o que sobrou, e dá para apagar de novo depois de fechar o que
+  usava a pasta. Isso só foi conferido em teste, com um arquivo preso de
+  propósito.
+- Trocar de instância enquanto o launcher prepara um jogo ou instala mods não
+  muda o que está sendo preparado: vale a instância que estava selecionada no
+  pedido. Conferido em teste para os mods; para o jogo, só a escolha da
+  instância (o teste não abre jogo).
 - Conferimos os ícones nas buscas de Mods, Texturas e Shaders no Windows.
   Um ícone animado mostra só
   o primeiro quadro. Abrindo o launcher sem internet, o que ainda não tem

@@ -5,10 +5,16 @@ use eframe::egui::{self, Align, Layout};
 use launcher::{
     backend::Command,
     mods::{IRIS_PROJECT, Kind, Lock, LockEntry},
+    pack::PackModSource,
 };
+use schema::modrinth::ModrinthHit;
 
-use super::{App, heading, model::Search, progress, segmented, tag};
+use super::{App, heading, model::Search, picture, progress, segmented, tag};
 use crate::theme;
+
+/// The side of the picture on a row of the installed list, and on a search hit.
+const INSTALLED_ICON: f32 = 28.0;
+const HIT_ICON: f32 = 40.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -96,13 +102,14 @@ fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
     asked
 }
 
-/// One item: name and a detail on the left, whatever fits the case on the right.
-fn row(ui: &mut egui::Ui, first: bool, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
+/// One item: its picture, name and a detail on the left, whatever fits the case on the right.
+fn row(ui: &mut egui::Ui, first: bool, icon: Option<&egui::TextureHandle>, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
     if !first {
         ui.separator();
     }
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
+        picture(ui, INSTALLED_ICON, icon, title);
         ui.label(theme::bold(title, 14.5));
         ui.label(theme::muted(detail, 13.0));
         ui.with_layout(Layout::right_to_left(Align::Center), right);
@@ -122,13 +129,15 @@ fn extras(ui: &mut egui::Ui, first: &mut bool, app: &App, kind: Kind) -> Option<
         let entry = lock.and_then(|lock| of_kind(&lock.entries, extra));
         let conflict = lock.and_then(|lock| of_kind(&lock.conflicts, extra));
         let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
+        // The lock knows the project by its id, whatever the player's list calls it.
+        let project = entry.as_ref().or(conflict.as_ref()).map_or(extra.as_str(), |entry| entry.project_id.as_str());
         let (title, detail) = match (&entry, &conflict) {
             (Some(entry), _) => (entry.title.as_str(), entry.version_number.as_str()),
             (None, Some(conflict)) => (conflict.title.as_str(), yours.as_str()),
             (None, None) if skipped => (extra.as_str(), "sem versão para este Minecraft"),
             (None, None) => (extra.as_str(), "entra na próxima vez que você jogar"),
         };
-        row(ui, *first, title, detail, |ui| {
+        row(ui, *first, app.icon_of(project), title, detail, |ui| {
             if ui.add_enabled(idle, egui::Button::new("Remover")).clicked() {
                 remove = Some(extra.clone());
             }
@@ -199,17 +208,21 @@ fn pack_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
     let Some(lock) = app.model.lock.as_ref() else {
         let version = app.mc_version();
         for wanted in app.pack.mods.iter().filter(|wanted| wanted.applies_to(&version)) {
-            row(ui, *first, wanted.label(), "baixa na primeira vez que você jogar", |ui| tag(ui, "do pack", theme::PRIMARY));
+            let icon = match &wanted.source {
+                PackModSource::Modrinth { modrinth, .. } => app.icon_of(modrinth),
+                PackModSource::Url { .. } => Some(&app.art.mark),
+            };
+            row(ui, *first, icon, wanted.label(), "baixa na primeira vez que você jogar", |ui| tag(ui, "do pack", theme::PRIMARY));
             *first = false;
         }
         return;
     };
     for entry in lock.of(Kind::Mod).filter(|entry| entry.from_pack) {
-        row(ui, *first, &entry.title, &entry.version_number, |ui| tag(ui, "do pack", theme::PRIMARY));
+        row(ui, *first, app.icon_of(&entry.project_id), &entry.title, &entry.version_number, |ui| tag(ui, "do pack", theme::PRIMARY));
         *first = false;
     }
     for entry in lock.conflicts.iter().filter(|entry| entry.from_pack) {
-        row(ui, *first, &entry.title, yours, |ui| tag(ui, "do pack", theme::PRIMARY));
+        row(ui, *first, app.icon_of(&entry.project_id), &entry.title, yours, |ui| tag(ui, "do pack", theme::PRIMARY));
         *first = false;
     }
 }
@@ -223,7 +236,7 @@ fn needed_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
     for entry in lock.of(Kind::Mod).filter(|entry| !entry.from_pack && !config.extra_mods.contains(&entry.project_id)) {
         let for_shaders = entry.project_id == IRIS_PROJECT && !config.extra_shaders.is_empty();
         let why = if for_shaders { "necessário para os shaders" } else { "necessário para outro mod" };
-        row(ui, *first, &entry.title, &entry.version_number, |ui| tag(ui, why, theme::MUTED));
+        row(ui, *first, app.icon_of(&entry.project_id), &entry.title, &entry.version_number, |ui| tag(ui, why, theme::MUTED));
         *first = false;
     }
 }
@@ -267,16 +280,13 @@ fn search(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
                 let id = hit.project_id.to_string();
                 let have = app.model.config.extras().of(kind).contains(&id)
                     || app.model.lock.as_ref().is_some_and(|lock| lock.entries.iter().chain(&lock.conflicts).any(|entry| entry.project_id == id));
-                row(ui, index == 0, hit.title.as_deref().unwrap_or(&id), &format!("por {}", hit.author), |ui| {
+                hit_row(ui, index == 0, app.icon_of(&id), hit, |ui| {
                     if have {
                         tag(ui, words.have, theme::GOOD);
                     } else if ui.add_enabled(idle, egui::Button::new("Adicionar")).clicked() {
                         add = Some(id.clone());
                     }
                 });
-                if let Some(description) = hit.description.as_deref() {
-                    ui.add(egui::Label::new(theme::muted(description, 13.0)).truncate());
-                }
             }
         });
     }
@@ -297,6 +307,28 @@ fn search(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
     if let Some(project) = add {
         asked.push(Command::Add { kind, project });
     }
+}
+
+/// One search hit: its icon, with the name, who made it and the description beside it.
+fn hit_row(ui: &mut egui::Ui, first: bool, icon: Option<&egui::TextureHandle>, hit: &ModrinthHit, right: impl FnOnce(&mut egui::Ui)) {
+    if !first {
+        ui.separator();
+    }
+    let title = hit.title.as_deref().unwrap_or(&hit.project_id);
+    ui.horizontal_top(|ui| {
+        picture(ui, HIT_ICON, icon, title);
+        ui.vertical(|ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(30.0);
+                ui.label(theme::bold(title, 14.5));
+                ui.label(theme::muted(format!("por {}", hit.author), 13.0));
+                ui.with_layout(Layout::right_to_left(Align::Center), right);
+            });
+            if let Some(description) = hit.description.as_deref() {
+                ui.add(egui::Label::new(theme::muted(description, 13.0)).truncate());
+            }
+        });
+    });
 }
 
 #[cfg(test)]
@@ -550,5 +582,58 @@ mod tests {
         assert!(app.icon_of("m1").is_some());
         assert!(app.icon_of("m2").is_none(), "an icon cut short is not a picture");
         assert!(app.icon_of("url:screen-0.1.0.jar").is_some(), "what the pack hosts itself wears the Screen mark");
+    }
+
+    #[test]
+    fn an_icon_arriving_does_not_move_the_list() {
+        // `edge` is a line that starts at the card's outer left edge. The card's margin is 20
+        // and the spacing 10, so a name after a 40 px icon starts 70 px in, after a 28 px one 58.
+        for (view, title, edge, room) in [(View::Modrinth, "Complementary", "Só aparecem mods", 62.0), (View::Installed, "Minimapa", "No Minecraft 1.21.11", 50.0)] {
+            let (mut harness, _) = content(|app| {
+                app.mods_view = view;
+                app.model.config.extra_mods = vec!["m1".into()];
+                app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar")]));
+                app.model.begin_search(Kind::Mod, "");
+                let result = ModrinthSearchResult { hits: [hit("s1", "Complementary", ModrinthProjectType::Mod)].into(), offset: 0, limit: 20, total_hits: 1 };
+                app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result });
+            });
+            let before = text(&harness, title).rect();
+            let edge = harness.query_by_label_contains(edge).expect("the line over the card").rect().left();
+            assert!(before.left() - edge >= room, "there is room for the icon before the name: {}", before.left() - edge);
+
+            for project in ["m1", "s1"] {
+                app(&mut harness).on_event(Event::Icon { project: project.into(), pixels: icon_pixels() });
+            }
+            harness.run_steps(2);
+            assert_eq!(text(&harness, title).rect(), before);
+        }
+    }
+
+    #[test]
+    fn a_search_hit_has_its_text_beside_the_icon_and_its_button_inside_the_card() {
+        let (harness, _) = content(|app| {
+            app.mods_view = View::Modrinth;
+            app.model.begin_search(Kind::Mod, "");
+            let mut long = hit("s1", "Complementary", ModrinthProjectType::Mod);
+            long.description = Some("uma descrição comprida ".repeat(20).into());
+            let result = ModrinthSearchResult { hits: [long, hit("s2", "BSL", ModrinthProjectType::Mod)].into(), offset: 0, limit: 20, total_hits: 2 };
+            app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result });
+        });
+        let title = text(&harness, "Complementary").rect();
+        let description = harness.query_by_label_contains("uma descrição comprida").expect("the description").rect();
+        let field = harness.get_by(|node| node.placeholder().is_some()).rect();
+        let add = harness.get_all_by_label("Adicionar").next().expect("a button").rect();
+
+        assert_eq!(description.left(), title.left(), "the description starts under the name");
+        assert!(description.top() >= title.bottom(), "and below it");
+        assert!(description.right() <= add.right(), "a long description is cut, not pushed out of the card");
+        assert!(add.right() < harness.ctx.content_rect().right() - 20.0, "the button stays inside the card");
+        assert!(add.left() > title.right(), "and clear of the name");
+        assert!(field.left() < title.left() - HIT_ICON, "the icon has its room before the text");
+
+        // The next hit starts below everything of the first one.
+        let next = text(&harness, "BSL").rect();
+        assert!(next.top() > description.bottom());
+        assert_eq!(next.left(), title.left());
     }
 }

@@ -603,6 +603,22 @@ fn tag(ui: &mut egui::Ui, text: &str, color: Color32) {
         .show(ui, |ui| ui.label(theme::bold(text, 12.0).color(color)));
 }
 
+/// The picture at the start of a row: `texture`, or the initial of `name` on
+/// a quiet square while there is none (no icon, or not fetched yet). It
+/// takes the same room either way, so nothing moves when the picture arrives.
+fn picture(ui: &mut egui::Ui, side: f32, texture: Option<&egui::TextureHandle>, name: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), egui::Sense::hover());
+    let radius = side * 0.25;
+    match texture {
+        Some(texture) => theme::paint_texture(ui, texture, rect, radius as u8),
+        None => {
+            let initial = name.chars().next().unwrap_or('?').to_uppercase().to_string();
+            ui.painter().rect_filled(rect, radius, theme::SURFACE_2);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(side * 0.5), theme::MUTED);
+        },
+    }
+}
+
 /// A row of choices where one is picked, like the panel's tabs.
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
     egui::Frame::NONE

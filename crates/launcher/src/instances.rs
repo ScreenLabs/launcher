@@ -232,6 +232,17 @@ pub fn selected<'a>(list: &'a [Instance], wanted: Option<&str>) -> Option<&'a In
     list.iter().find(|instance| Some(instance.id.as_str()) == wanted).or_else(|| list.first())
 }
 
+/// The instance a word of the terminal names: the one in that folder;
+/// failing that the one called that, whatever the case; failing that the
+/// first one, by name, of that Minecraft version.
+pub fn find<'a>(list: &'a [Instance], word: &str) -> Option<&'a Instance> {
+    let called = word.to_lowercase();
+    let by_folder = list.iter().find(|instance| instance.id == word);
+    let by_name = || list.iter().find(|instance| instance.name.to_lowercase() == called);
+    let by_version = || list.iter().filter(|instance| instance.minecraft == word).min_by_key(|instance| (instance.name.to_lowercase(), &instance.id));
+    by_folder.or_else(by_name).or_else(by_version)
+}
+
 /// The instance played most recently that is not `except`.
 pub fn played_last<'a>(list: &'a [Instance], except: &str) -> Option<&'a Instance> {
     list.iter().filter(|instance| instance.id != except && instance.last_played.is_some()).max_by_key(|instance| instance.last_played)
@@ -241,7 +252,7 @@ pub fn played_last<'a>(list: &'a [Instance], except: &str) -> Option<&'a Instanc
 pub const NETWORK_NAME: &str = "Rede Screen";
 
 /// `base`, or `base 2`, `base 3`… when instances are already called that.
-fn free_name(base: &str, list: &[Instance]) -> String {
+pub fn free_name(base: &str, list: &[Instance]) -> String {
     let free = |name: &str| check_name(name, list, None).is_ok();
     if free(base) {
         return base.to_string();
@@ -883,5 +894,27 @@ mod tests {
             listed(&dirs),
             [Listed { instance: played, mods: Some(2), worlds: 2 }, Listed { instance: fresh, mods: None, worlds: 0 }]
         );
+    }
+
+    #[test]
+    fn find_looks_at_the_folder_then_the_name_then_the_version() {
+        let new = |id: &str, name: &str, minecraft: &str| Instance::new(id.into(), name.into(), minecraft.into());
+        let list = [
+            new("1.21.11", "Minecraft 1.21.11", "1.21.11"),
+            new("rede-screen", "Rede Screen", "1.21.11"),
+            new("zebra", "Zebra", "26.4"),
+            new("criativo", "abelha", "26.4"),
+            // Called like another one's folder: the folder is looked at first.
+            new("outra", "zebra", "1.20.1"),
+        ];
+        let found = |word: &str| find(&list, word).map(|instance| instance.id.as_str());
+        assert_eq!(found("1.21.11"), Some("1.21.11"), "a folder, before any instance of that version");
+        assert_eq!(found("rede screen"), Some("rede-screen"), "a name, whatever the case");
+        assert_eq!(found("zebra"), Some("zebra"));
+        assert_eq!(found("ZEBRA"), Some("zebra"), "the first of two with one name, as the list has them");
+        assert_eq!(found("26.4"), Some("criativo"), "the first by name of that Minecraft version");
+        assert_eq!(found("1.20.1"), Some("outra"));
+        assert_eq!(found("nada"), None);
+        assert_eq!(found(""), None);
     }
 }

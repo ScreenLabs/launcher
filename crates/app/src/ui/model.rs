@@ -151,6 +151,8 @@ impl Model {
             Event::Mods(lock) => self.lock = lock,
             // The window keeps the pack itself; nothing here depends on it.
             Event::Pack(_) => {},
+            // Kept from the next change on; nothing reads them yet.
+            Event::Instances { .. } | Event::Versions(_) | Event::Worlds { .. } => {},
             Event::Update(outcome) => self.update = Some(outcome),
             Event::SearchResults { kind, query, offset, result } => {
                 if self.search.kind != kind || self.search.submitted.as_deref() != Some(&query) {

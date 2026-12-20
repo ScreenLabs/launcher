@@ -10,7 +10,10 @@ use launcher::{
     dirs::Dirs,
     http,
     install::{Progress, ProgressUpdate},
-    launch, mods, pack, ping, servers,
+    instances::{self, Instance},
+    launch, mods,
+    pack::{self, Pack},
+    ping, servers,
     update::{self, Outcome},
 };
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -49,7 +52,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
     let flags: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| a.starts_with("--")).collect();
     let mut words = arguments.iter().map(String::as_str).filter(|a| !a.starts_with("--"));
     let command = words.next();
-    let version = words.next();
+    let word = words.next();
 
     if command == Some("update") {
         return self_update().await;
@@ -59,13 +62,6 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
     let client = http::client();
     let pack = pack::load(&client, &dirs).await;
     let mut config = Config::load(&dirs);
-    if let Some(version) = version {
-        if !pack.versions.iter().any(|listed| listed == version) {
-            return Err(format!("o pack não lista a versão {version}; versões: {}", pack.versions.join(", ")));
-        }
-        config.version = Some(version.to_string());
-    }
-    let mc_version = pack.version_or_default(config.version.as_deref()).to_string();
 
     match command {
         Some("ping") => {
@@ -78,17 +74,22 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             Ok(())
         },
         Some("mods") => {
-            let lock = mods::resolve(&client, &pack, config.extras(), &mc_version, None).await.map_err(text)?;
+            let (instance, _) = choose_instance(&dirs, &pack, &mut config, word)?;
+            let lock = mods::resolve(&client, &pack, instance.extras(), &instance.minecraft, None).await.map_err(text)?;
             print_lock(&lock);
             Ok(())
         },
         Some("prepare") => {
-            let prepared = backend::prepare(&client, &dirs, &pack, &config, false, &progress_printer()).await.map_err(text)?;
-            println!("pronto: Minecraft {} em {}", prepared.mc_version, prepared.instance.display());
+            let (instance, options_from) = choose_instance(&dirs, &pack, &mut config, word)?;
+            let prepared =
+                backend::prepare(&client, &dirs, &pack, &config, &instance, options_from.as_deref(), false, &progress_printer())
+                    .await
+                    .map_err(text)?;
+            println!("pronto: {} (Minecraft {}) em {}", prepared.instance.name, prepared.instance.minecraft, prepared.folder.display());
             println!("  java:        {}", prepared.files.java.display());
             println!("  bibliotecas: {}", prepared.files.classpath.len());
             print_lock(&prepared.lock);
-            match servers::list_servers(&prepared.instance.join("servers.dat")) {
+            match servers::list_servers(&prepared.folder.join("servers.dat")) {
                 Some(list) => println!("  servidores:  {}", list.iter().map(|(n, ip)| format!("{n} ({ip})")).collect::<Vec<_>>().join(", ")),
                 None => println!("  servidores:  (lista ilegível)"),
             }
@@ -109,11 +110,22 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
                 account::session(&client, account).await.map_err(text)?
             };
             let connect = !flags.contains(&"--no-connect");
-            let mut launched =
-                backend::prepare_and_launch(&client, &dirs, &pack, &config, &session, connect, false, &progress_printer())
-                    .await
-                    .map_err(text)?;
-            println!("jogo iniciado (Minecraft {})", launched.mc_version);
+            let (instance, options_from) = choose_instance(&dirs, &pack, &mut config, word)?;
+            let mut launched = backend::prepare_and_launch(
+                &client,
+                &dirs,
+                &pack,
+                &config,
+                &instance,
+                options_from.as_deref(),
+                &session,
+                connect,
+                false,
+                &progress_printer(),
+            )
+            .await
+            .map_err(text)?;
+            println!("jogo iniciado: {} (Minecraft {})", launched.instance.name, launched.instance.minecraft);
 
             let token: Arc<str> = session.secret().into();
             let stdout = launched.child.stdout.take().map(|out| tokio::spawn(echo(out, Arc::clone(&token))));
@@ -131,6 +143,30 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
         },
         Some(other) => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
     }
+}
+
+/// The instance a command works on: the one called `word` (its folder or
+/// its name), or the selected one. The data folder is first left as the
+/// window leaves it when it opens: old version folders adopted, and an
+/// instance there for the network. The second value is the instance whose
+/// `options.txt` a new one starts with.
+fn choose_instance(dirs: &Dirs, pack: &Pack, config: &mut Config, word: Option<&str>) -> Result<(Instance, Option<String>), String> {
+    let selected = config.selected_instance.clone();
+    instances::adopt(dirs, config, pack);
+    instances::ensure_network(dirs, config, pack).map_err(text)?;
+    if config.selected_instance != selected {
+        config.save(dirs).map_err(text)?;
+    }
+    let list = instances::list(dirs);
+    let instance = match word {
+        Some(word) => list.iter().find(|instance| instance.id == word || instance.name.to_lowercase() == word.to_lowercase()).ok_or_else(|| {
+            let ids: Vec<&str> = list.iter().map(|instance| instance.id.as_str()).collect();
+            format!("não achei a instância \"{word}\"; instâncias: {}", ids.join(", "))
+        })?,
+        None => instances::selected(&list, config.selected_instance.as_deref()).ok_or("não há instância nenhuma")?,
+    };
+    let options_from = instances::played_last(&list, &instance.id).map(|played| played.id.clone());
+    Ok((instance.clone(), options_from))
 }
 
 /// The same update the window does when it opens, with the answer in words.

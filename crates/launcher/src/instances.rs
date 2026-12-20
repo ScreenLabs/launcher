@@ -329,6 +329,64 @@ pub fn ensure_network(dirs: &Dirs, config: &mut Config, pack: &Pack) -> Result<O
     Ok(Some(created))
 }
 
+/// A world of an instance: a folder of its `saves/`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct World {
+    pub name: String,
+    /// When the folder last changed, where the system says.
+    pub modified: Option<std::time::SystemTime>,
+}
+
+/// The instance's worlds, the one touched last first.
+pub fn worlds(dirs: &Dirs, id: &str) -> Vec<World> {
+    if !is_plain(id) {
+        return Vec::new();
+    }
+    let Ok(folders) = std::fs::read_dir(dirs.instance(id).join("saves")) else {
+        return Vec::new();
+    };
+    let mut worlds: Vec<World> = folders
+        .flatten()
+        .filter(|folder| folder.path().is_dir())
+        .map(|folder| World {
+            name: folder.file_name().to_string_lossy().into_owned(),
+            modified: folder.metadata().and_then(|metadata| metadata.modified()).ok(),
+        })
+        .collect();
+    worlds.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    worlds
+}
+
+/// How many screenshots the instance keeps.
+pub fn screenshots(dirs: &Dirs, id: &str) -> usize {
+    if !is_plain(id) {
+        return 0;
+    }
+    let Ok(files) = std::fs::read_dir(dirs.instance(id).join("screenshots")) else {
+        return 0;
+    };
+    files.flatten().filter(|file| file.path().is_file()).count()
+}
+
+/// An instance and what its row in the list says about its folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed {
+    pub instance: Instance,
+    /// Mods installed in it. `None`: nothing was installed yet.
+    pub mods: Option<usize>,
+    pub worlds: usize,
+}
+
+/// [`list`], with what each folder holds.
+pub fn listed(dirs: &Dirs) -> Vec<Listed> {
+    let describe = |instance: Instance| {
+        let mods = Lock::load(&dirs.instance(&instance.id)).map(|lock| lock.of(Kind::Mod).count());
+        let worlds = worlds(dirs, &instance.id).len();
+        Listed { instance, mods, worlds }
+    };
+    list(dirs).into_iter().map(describe).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -750,5 +808,80 @@ mod tests {
         put(&dirs, "x", "rede screen 1.21.11", "1.19.4");
         let again = ensure_network(&dirs, &mut config, &Pack::embedded()).unwrap().unwrap();
         assert_eq!(again.name, "Rede Screen 1.21.11 2");
+    }
+
+    fn entry(kind: Kind, project: &str) -> crate::mods::LockEntry {
+        crate::mods::LockEntry {
+            project_id: project.into(),
+            title: project.into(),
+            version_id: "v1".into(),
+            version_number: "1.0".into(),
+            filename: format!("{project}.jar"),
+            sha1: "0".repeat(40),
+            url: format!("https://cdn.modrinth.com/{project}.jar"),
+            from_pack: false,
+            kind,
+        }
+    }
+
+    #[test]
+    fn worlds_are_the_folders_of_saves_newest_first() {
+        let (_temp, dirs) = dirs();
+        put(&dirs, "a", "A", "1.21.11");
+        assert!(worlds(&dirs, "a").is_empty(), "no saves folder yet");
+        let saves = dirs.instance("a").join("saves");
+        std::fs::create_dir_all(saves.join("Antigo")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::fs::create_dir_all(saves.join("Novo")).unwrap();
+        std::fs::write(saves.join("nota.txt"), "não é um mundo").unwrap();
+
+        let found = worlds(&dirs, "a");
+
+        assert_eq!(found.iter().map(|world| world.name.as_str()).collect::<Vec<_>>(), ["Novo", "Antigo"]);
+        assert!(found.iter().all(|world| world.modified.is_some()));
+    }
+
+    #[test]
+    fn screenshots_are_counted() {
+        let (_temp, dirs) = dirs();
+        put(&dirs, "a", "A", "1.21.11");
+        assert_eq!(screenshots(&dirs, "a"), 0);
+        let folder = dirs.instance("a").join("screenshots");
+        std::fs::create_dir_all(folder.join("uma-pasta")).unwrap();
+        std::fs::write(folder.join("2026-12-20_10.00.00.png"), "x").unwrap();
+        std::fs::write(folder.join("2026-12-20_10.00.01.png"), "x").unwrap();
+        assert_eq!(screenshots(&dirs, "a"), 2);
+    }
+
+    #[test]
+    fn a_crooked_id_has_no_worlds() {
+        let (_temp, dirs) = dirs();
+        std::fs::create_dir_all(dirs.root.join("saves").join("fora")).unwrap();
+        std::fs::create_dir_all(dirs.root.join("screenshots")).unwrap();
+        std::fs::write(dirs.root.join("screenshots").join("fora.png"), "x").unwrap();
+        std::fs::create_dir_all(dirs.instances()).unwrap();
+        assert!(worlds(&dirs, "..").is_empty());
+        assert_eq!(screenshots(&dirs, ".."), 0);
+    }
+
+    #[test]
+    fn listed_counts_mods_and_worlds() {
+        let (_temp, dirs) = dirs();
+        let played = put(&dirs, "a", "Jogada", "1.21.11");
+        let fresh = put(&dirs, "b", "Nova", "26.4");
+        let lock = Lock {
+            mc_version: "1.21.11".into(),
+            entries: vec![entry(Kind::Mod, "sodium"), entry(Kind::Mod, "iris"), entry(Kind::Resourcepack, "faithful")],
+            ..Lock::default()
+        };
+        lock.save(&dirs.instance("a")).unwrap();
+        for world in ["um", "dois"] {
+            std::fs::create_dir_all(dirs.instance("a").join("saves").join(world)).unwrap();
+        }
+
+        assert_eq!(
+            listed(&dirs),
+            [Listed { instance: played, mods: Some(2), worlds: 2 }, Listed { instance: fresh, mods: None, worlds: 0 }]
+        );
     }
 }

@@ -9,6 +9,7 @@ pub mod rules;
 pub mod install;
 pub mod mods;
 pub mod servers;
+pub mod skins;
 pub mod ping;
 pub mod launch;
 pub mod accounts;

@@ -120,6 +120,8 @@ impl Model {
                 self.expired = expired;
             },
             Event::LoginUrl(url) => self.login_url = url,
+            // The window keeps the heads itself, as pictures.
+            Event::Head { .. } => {},
             Event::Progress { label, done, total } => self.progress = Some(Progress { label, done, total }),
             Event::Busy(busy) => {
                 self.preparing = busy;

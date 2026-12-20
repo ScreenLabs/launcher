@@ -26,6 +26,7 @@ nbt = { path = "crates/nbt" }
 launcher = { path = "crates/launcher" }
 
 anyhow = "1"
+base64 = "0.22"
 byteorder = "1.5"
 bytes = "1.10"
 cesu8 = "1.1"

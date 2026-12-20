@@ -17,6 +17,7 @@ pub(super) const NICK_HINT: &str = "Nick, de 3 a 16 caracteres";
 /// The pill at the top right and the menu it opens. Laid out from the right.
 pub fn menu(app: &mut App, ui: &mut egui::Ui) {
     let label = pill_label(&app.model);
+    let head = app.model.selected_account().and_then(|account| app.heads.get(&account.uuid)).cloned();
     let mut pill = pill_frame().begin(ui);
     // The whole pill is the button: pressing on the name must not start selecting it.
     pill.content_ui.style_mut().interaction.selectable_labels = false;
@@ -25,9 +26,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
         // Laid out from the right: the name goes in first so it ends up after the square.
         PillLabel::Account { initial, name } => {
             ui.label(theme::bold(name, 13.5));
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), Sense::hover());
-            ui.painter().rect_filled(rect, 6.0, theme::PRIMARY);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(12.0), theme::ON_INK);
+            avatar(ui, 20.0, head.as_ref(), initial);
         },
         PillLabel::NoAccount => {
             ui.label(theme::muted("Sem conta", 13.5));
@@ -47,7 +46,8 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
 fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     ui.set_width(MENU_WIDTH);
     for row in rows(&app.model) {
-        if menu_row(ui, &row).clicked() {
+        let head = app.heads.get(&row.uuid).cloned();
+        if menu_row(ui, &row, head.as_ref()).clicked() {
             app.backend.send(Command::SelectAccount(row.uuid));
             ui.close();
         }
@@ -68,9 +68,9 @@ fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// One account in the menu: the mark, the name, a dot while its game is
-/// open, and its tag on the right. The whole line is the button.
-fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
+/// One account in the menu: the mark, the head, the name, a dot while its game
+/// is open, and its tag on the right. The whole line is the button.
+fn menu_row(ui: &mut egui::Ui, row: &Row, head: Option<&egui::TextureHandle>) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.selected, &row.name));
     if response.hovered() {
@@ -83,6 +83,7 @@ fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
     line.style_mut().interaction.selectable_labels = false;
     line.spacing_mut().item_spacing.x = 7.0;
     check_mark(&mut line, row.selected);
+    avatar(&mut line, 18.0, head, &initial(&row.name));
     line.label(theme::bold(&row.name, 14.0));
     if row.playing {
         theme::dot(&mut line, theme::GOOD);
@@ -93,6 +94,24 @@ fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
         });
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The account's face: the head of its skin, or its initial on orange while
+/// there is none (no skin, or not fetched yet).
+fn avatar(ui: &mut egui::Ui, side: f32, head: Option<&egui::TextureHandle>, initial: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), Sense::hover());
+    match head {
+        Some(head) => theme::paint_texture(ui, head, rect, (side * 0.25) as u8),
+        None => {
+            ui.painter().rect_filled(rect, side * 0.3, theme::PRIMARY);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(side * 0.6), theme::ON_INK);
+        },
+    }
+}
+
+/// The letter that stands for an account without a head.
+fn initial(name: &str) -> String {
+    name.chars().next().unwrap_or('?').to_uppercase().to_string()
 }
 
 /// `✓` beside the selected account; the same room left empty beside the others,
@@ -222,7 +241,7 @@ impl PillLabel {
 fn pill_label(model: &Model) -> PillLabel {
     match model.selected_account() {
         Some(account) => PillLabel::Account {
-            initial: account.name.chars().next().unwrap_or('?').to_uppercase().to_string(),
+            initial: initial(&account.name),
             name: account.name.clone(),
         },
         None => PillLabel::NoAccount,
@@ -684,5 +703,55 @@ mod tests {
         assert_eq!(app(&mut harness).saved_accounts().accounts, []);
         harness.run_steps(2);
         assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
+    }
+
+    #[test]
+    fn a_head_from_the_backend_becomes_the_accounts_picture() {
+        use launcher::backend::Event;
+
+        let mut harness = harness(window, |app| {
+            three_accounts(app);
+        });
+        harness.run_steps(2);
+        let accounts = app(&mut harness).model.accounts.accounts.clone();
+        let head = vec![255; launcher::skins::SIDE * launcher::skins::SIDE * 4];
+
+        let window = app(&mut harness);
+        window.on_event(Event::Head { account: accounts[0].uuid, pixels: Some(head.clone()) });
+        window.on_event(Event::Head { account: accounts[1].uuid, pixels: Some(vec![1, 2, 3]) });
+        assert!(window.heads.contains_key(&accounts[0].uuid));
+        assert!(!window.heads.contains_key(&accounts[1].uuid), "a head cut short is not a picture");
+
+        // The pill and the menu draw with the picture, and still name the account.
+        harness.run_steps(2);
+        button(&harness, "Alt_01").click();
+        harness.run_steps(2);
+        assert!(count(&harness, "Jogador") > 0, "the menu opened with the other accounts");
+
+        let window = app(&mut harness);
+        window.on_event(Event::Head { account: accounts[0].uuid, pixels: None });
+        assert!(window.heads.is_empty(), "a skin that is gone takes its picture with it");
+    }
+
+    #[test]
+    fn each_head_is_asked_for_once_and_only_by_a_real_window() {
+        let ctx = egui::Context::default();
+        let mut test = TestApp::new(&ctx);
+        let app = &mut test.app;
+        let (a, b) = (offline("Alt_01"), microsoft(1, "Jogador"));
+        let list = |accounts: &[Account]| Accounts { selected: None, accounts: accounts.to_vec() };
+
+        assert!(app.heads_to_ask(&list(&[a.clone(), b.clone()])).is_empty(), "a test's window never reaches Mojang");
+
+        app.skin_heads = true;
+        assert_eq!(app.heads_to_ask(&list(&[a.clone(), b.clone()])), [a.uuid, b.uuid]);
+        assert!(app.heads_to_ask(&list(&[a.clone(), b.clone()])).is_empty());
+
+        // An account that leaves takes its picture; back in the list, it is asked for again.
+        let head = vec![255; launcher::skins::SIDE * launcher::skins::SIDE * 4];
+        app.on_event(launcher::backend::Event::Head { account: b.uuid, pixels: Some(head) });
+        assert!(app.heads_to_ask(&list(&[a.clone()])).is_empty());
+        assert!(app.heads.is_empty());
+        assert_eq!(app.heads_to_ask(&list(&[a, b.clone()])), [b.uuid]);
     }
 }

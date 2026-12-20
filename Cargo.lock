@@ -2146,11 +2146,13 @@ name = "launcher"
 version = "0.2.0"
 dependencies = [
  "auth",
+ "base64 0.22.1",
  "chrono",
  "directories",
  "futures",
  "hex",
  "hickory-resolver",
+ "image",
  "log",
  "md-5",
  "nbt",

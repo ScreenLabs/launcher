@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     account::{self, AccountError},
-    accounts::Accounts,
+    accounts::{Account, Accounts},
     config::Config,
     dirs::Dirs,
     games::{GameId, GameInfo, Games},
@@ -30,6 +30,7 @@ use crate::{
     pack::{Pack, Published},
     ping::{self, PingResult},
     servers::{self, ServerListChange},
+    skins::{self, Mojang},
     update::{self, Outcome},
 };
 
@@ -40,6 +41,9 @@ pub enum Command {
     AddOffline(String),
     SelectAccount(Uuid),
     RemoveAccount(Uuid),
+    /// Find the head of that account's skin; answers with [`Event::Head`],
+    /// first with the one kept from last time, then with a newer one if any.
+    LoadHead(Uuid),
     /// Prepare everything and start a game for `account`; `connect` joins
     /// the server right away.
     Play { account: Uuid, connect: bool },
@@ -67,6 +71,8 @@ pub enum Event {
     Config(Config),
     /// The accounts as they are now, and those whose session no longer works.
     Accounts { list: Accounts, expired: Vec<Uuid> },
+    /// The head of an account's skin: 8 by 8 pixels, RGBA. `None`: it has none.
+    Head { account: Uuid, pixels: Option<Vec<u8>> },
     /// `Some`: the Microsoft page the player has to open to log in.
     /// `None`: the login ended, either way.
     LoginUrl(Option<String>),
@@ -485,11 +491,18 @@ impl Shared {
                 // Before the list goes out, so it never names a removed account as expired.
                 self.expired.lock().unwrap().remove(&uuid);
                 self.accounts_changed(saved);
+                skins::forget(&self.dirs, uuid);
                 tokio::spawn(async move {
                     if let Err(error) = account::forget(&account).await {
                         self.error(error);
                     }
                 });
+            },
+            Command::LoadHead(uuid) => {
+                let found = self.accounts.lock().unwrap().get(uuid).cloned();
+                if let Some(account) = found {
+                    tokio::spawn(self.load_head(account));
+                }
             },
             Command::Play { account, connect } => {
                 tokio::spawn(self.play(account, connect));
@@ -551,6 +564,30 @@ impl Shared {
                     }
                 });
             },
+        }
+    }
+
+    /// Shows the head kept from last time, then asks Mojang whether the skin
+    /// changed. Without network the kept one stays; nothing here is an error
+    /// the player has to see.
+    async fn load_head(self: Arc<Self>, account: Account) {
+        let kept = skins::cached(&self.dirs, account.uuid);
+        if kept.is_some() {
+            self.emit(Event::Head { account: account.uuid, pixels: kept.clone() });
+        }
+        match skins::fetch(&self.client, &Mojang::official(), &account).await {
+            Ok(found) if found == kept => {},
+            Ok(Some(head)) => {
+                if let Err(error) = skins::store(&self.dirs, account.uuid, &head) {
+                    log::debug!("não consegui guardar a cabeça de {}: {error}", account.name);
+                }
+                self.emit(Event::Head { account: account.uuid, pixels: Some(head) });
+            },
+            Ok(None) => {
+                skins::forget(&self.dirs, account.uuid);
+                self.emit(Event::Head { account: account.uuid, pixels: None });
+            },
+            Err(error) => log::debug!("sem a skin de {}: {error}", account.name),
         }
     }
 

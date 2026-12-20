@@ -10,6 +10,7 @@ mod settings;
 mod testing;
 
 use std::{
+    collections::{HashMap, HashSet},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -17,12 +18,15 @@ use std::{
 use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke, StrokeKind};
 use launcher::{
     account::{IS_DEV_CLIENT_ID, MICROSOFT_LOGIN},
+    accounts::Accounts,
     backend::{Backend, Command, Event},
     dirs::Dirs,
     mods::Kind,
     pack::{Pack, Published},
+    skins::SIDE as HEAD_SIDE,
     update::Outcome,
 };
+use uuid::Uuid;
 
 use crate::theme::{self, Art};
 use model::{LogView, Model, ServerStatus};
@@ -110,6 +114,14 @@ struct App {
     focus_nick: bool,
     /// [`MICROSOFT_LOGIN`], kept here so tests can draw the screens of a build without it.
     microsoft_login: bool,
+    /// To turn the heads the backend sends into pictures.
+    ctx: egui::Context,
+    /// The head of each account's skin, for the accounts that have one.
+    heads: HashMap<Uuid, egui::TextureHandle>,
+    /// Accounts whose head was already asked for, so each is asked for once.
+    heads_asked: HashSet<Uuid>,
+    /// Whether heads are asked for at all: asking reaches Mojang, so a test's window does not.
+    skin_heads: bool,
 }
 
 impl App {
@@ -122,7 +134,9 @@ impl App {
         if let Some(exe) = &exe {
             backend.send(Command::CheckUpdate { exe: exe.clone() });
         }
-        App::with_backend(ctx, backend, dirs, pack, exe)
+        let mut app = App::with_backend(ctx, backend, dirs, pack, exe);
+        app.skin_heads = true;
+        app
     }
 
     /// The window's state around a backend that is already running. Sends nothing.
@@ -145,6 +159,10 @@ impl App {
             offline_form: false,
             focus_nick: false,
             microsoft_login: MICROSOFT_LOGIN,
+            ctx: ctx.clone(),
+            heads: HashMap::new(),
+            heads_asked: HashSet::new(),
+            skin_heads: false,
         }
     }
 
@@ -176,6 +194,20 @@ impl App {
             Event::Config(config) => {
                 self.java_text = config.java_path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
             },
+            Event::Accounts { list, .. } => {
+                for uuid in self.heads_to_ask(list) {
+                    self.backend.send(Command::LoadHead(uuid));
+                }
+            },
+            Event::Head { account, pixels: Some(pixels) } if pixels.len() == HEAD_SIDE * HEAD_SIDE * 4 => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([HEAD_SIDE, HEAD_SIDE], pixels);
+                // Eight pixels drawn much bigger: they stay squares, not a blur.
+                let head = self.ctx.load_texture(format!("head-{account}"), image, egui::TextureOptions::NEAREST);
+                self.heads.insert(*account, head);
+            },
+            Event::Head { account, .. } => {
+                self.heads.remove(account);
+            },
             Event::Pack(pack) => {
                 // The server or the version in effect may have changed with it.
                 self.pack = pack.clone();
@@ -185,6 +217,19 @@ impl App {
             _ => {},
         }
         self.model.apply(event);
+    }
+
+    /// The accounts of `list` whose head was not asked for yet, each handed
+    /// out once. An account that left the list loses its picture, and would be
+    /// asked for again if it came back.
+    fn heads_to_ask(&mut self, list: &Accounts) -> Vec<Uuid> {
+        let listed: HashSet<Uuid> = list.accounts.iter().map(|account| account.uuid).collect();
+        self.heads.retain(|uuid, _| listed.contains(uuid));
+        self.heads_asked.retain(|uuid| listed.contains(uuid));
+        if !self.skin_heads {
+            return Vec::new();
+        }
+        list.accounts.iter().map(|account| account.uuid).filter(|uuid| self.heads_asked.insert(*uuid)).collect()
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {

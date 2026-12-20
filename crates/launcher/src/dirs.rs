@@ -67,4 +67,9 @@ impl Dirs {
     pub fn accounts_file(&self) -> PathBuf {
         self.root.join("accounts.json")
     }
+
+    /// The heads of the accounts' skins, kept for a start without network.
+    pub fn heads(&self) -> PathBuf {
+        self.root.join("heads")
+    }
 }

@@ -257,6 +257,19 @@ impl Pack {
         Pack::parse(&self.to_json())
     }
 
+    /// Whether this is a version the pack is for. An instance of any other
+    /// version gets nothing from the pack.
+    pub fn covers(&self, mc_version: &str) -> bool {
+        self.versions.iter().any(|version| version == mc_version)
+    }
+
+    /// The pack's mods that go into `mc_version`: none when the pack does
+    /// not list it.
+    pub fn mods_for<'a>(&'a self, mc_version: &'a str) -> impl Iterator<Item = &'a PackMod> {
+        let covered = self.covers(mc_version);
+        self.mods.iter().filter(move |pack_mod| covered && pack_mod.applies_to(mc_version))
+    }
+
     /// The version to play: the one asked for when the pack lists it,
     /// otherwise the pack's default.
     pub fn version_or_default<'a>(&'a self, wanted: Option<&'a str>) -> &'a str {
@@ -270,6 +283,15 @@ impl Pack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pack_covers_only_the_versions_it_lists() {
+        let pack = Pack::embedded();
+        assert!(pack.covers("1.21.11"));
+        assert!(!pack.covers("1.20.1"));
+        assert!(pack.mods_for("1.21.11").count() >= 2);
+        assert_eq!(pack.mods_for("1.20.1").count(), 0, "not even the mods meant for every version of the pack");
+    }
 
     fn pack_json(patch: impl FnOnce(&mut serde_json::Value)) -> String {
         let mut value: serde_json::Value = serde_json::from_str(include_str!("../../../pack/screen.json")).unwrap();

@@ -8,10 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::{
-    dirs::Dirs,
-    mods::{Extras, Kind},
-};
+use crate::dirs::Dirs;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -78,20 +75,6 @@ impl Config {
 
     pub fn save(&self, dirs: &Dirs) -> io::Result<()> {
         write_json_atomic(&dirs.config_file(), self)
-    }
-
-    /// Everything the player put on top of the pack.
-    pub fn extras(&self) -> Extras<'_> {
-        Extras { mods: &self.extra_mods, resourcepacks: &self.extra_resourcepacks, shaders: &self.extra_shaders }
-    }
-
-    /// The player's list of one kind, to add to or take from.
-    pub fn extras_mut(&mut self, kind: Kind) -> &mut Vec<String> {
-        match kind {
-            Kind::Mod => &mut self.extra_mods,
-            Kind::Resourcepack => &mut self.extra_resourcepacks,
-            Kind::Shader => &mut self.extra_shaders,
-        }
     }
 }
 
@@ -163,19 +146,6 @@ mod tests {
         }
         let again = Config::load(&dirs);
         assert_eq!((again.memory_mb, again.connect_on_launch, again.version), (6144, false, None));
-    }
-
-    #[test]
-    fn each_kind_has_its_own_list() {
-        let mut config = Config::default();
-        config.extras_mut(Kind::Mod).push("sodium".into());
-        config.extras_mut(Kind::Resourcepack).push("faithful".into());
-        config.extras_mut(Kind::Shader).push("bsl".into());
-        assert_eq!((config.extra_mods.as_slice(), config.extra_resourcepacks.as_slice()), (&["sodium".to_string()][..], &["faithful".to_string()][..]));
-        for kind in Kind::ALL {
-            assert_eq!(config.extras().of(kind), &config.clone().extras_mut(kind)[..]);
-        }
-        assert_eq!(config.extras().of(Kind::Shader), ["bsl"]);
     }
 
     #[test]

@@ -50,7 +50,7 @@ fn memory(app: &mut App, ui: &mut egui::Ui) {
     section(
         ui,
         "Memória do jogo",
-        "O quanto de memória o Minecraft pode usar. 4096 MB dá conta do pack.",
+        "O padrão das instâncias; cada uma pode ter um valor próprio. 4096 MB dá conta do pack.",
         |_| {},
         |ui| {
             ui.spacing_mut().slider_width = (ui.available_width() - 110.0).max(120.0);
@@ -94,12 +94,13 @@ fn java(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn folder(app: &mut App, ui: &mut egui::Ui) {
-    let folder = app.dirs.instance(&app.mc_version());
+    // Until the first instance is there, the folder they all go in.
+    let folder = app.model.current().map_or_else(|| app.dirs.instances(), |instance| app.dirs.instance(&instance.id));
     let mut failure = None;
     section(
         ui,
         "Pasta do jogo",
-        "Mundos, texturas, capturas de tela e opções desta versão ficam aqui.",
+        "Mundos, texturas, capturas de tela e opções desta instância ficam aqui.",
         |ui| {
             if ui.button("Abrir pasta").clicked() {
                 failure = std::fs::create_dir_all(&folder).and_then(|()| open::that(&folder)).err();
@@ -112,5 +113,35 @@ fn folder(app: &mut App, ui: &mut egui::Ui) {
     );
     if let Some(error) = failure {
         app.model.error = Some(format!("Não consegui abrir a pasta do jogo: {error}"));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_kittest::kittest::Queryable;
+
+    use crate::ui::{
+        Tab,
+        testing::{count, harness, instance, window, with_instances},
+    };
+
+    #[test]
+    fn the_game_folder_is_the_selected_instances() {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Settings;
+            with_instances(app, &[instance("rede-screen", "Rede Screen", "1.21.11"), instance("criativo", "Criativo", "1.20.1")]);
+            app.model.selected = Some("criativo".into());
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Mundos, texturas, capturas de tela e opções desta instância ficam aqui."), 1);
+        assert!(harness.query_by_label_contains("criativo").is_some(), "the folder of the selected instance");
+        assert!(harness.query_by_label_contains("rede-screen").is_none());
+    }
+
+    #[test]
+    fn the_memory_is_the_default_of_every_instance() {
+        let mut harness = harness(window, |app| app.tab = Tab::Settings);
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "O padrão das instâncias; cada uma pode ter um valor próprio. 4096 MB dá conta do pack."), 1);
     }
 }

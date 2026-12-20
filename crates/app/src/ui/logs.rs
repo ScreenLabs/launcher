@@ -175,7 +175,7 @@ mod tests {
         });
         harness.run_steps(2);
         assert_eq!(count(&harness, SILENT_GAME), 1);
-        assert_eq!(count(&harness, "Nenhuma linha de Alt_01 · 1.21.11."), 1);
+        assert_eq!(count(&harness, "Nenhuma linha de Alt_01 · Minecraft 1.21.11."), 1);
         for gone in [OLD_PROMISE, EMPTY_LAUNCHER, NO_GAME_YET, GAMES_IN_THE_SELECTOR] {
             assert_eq!(count(&harness, gone), 0, "{gone}");
         }
@@ -225,15 +225,15 @@ mod tests {
 
         app(&mut harness).log_view = LogView::Game(2);
         harness.run_steps(2);
-        assert_eq!(harness.get_by_role(Role::ComboBox).value().as_deref(), Some("Alt_02 · 1.21.11"));
-        assert_eq!(count(&harness, "1 linha de Alt_02 · 1.21.11."), 1);
+        assert_eq!(harness.get_by_role(Role::ComboBox).value().as_deref(), Some("Alt_02 · Minecraft 1.21.11"));
+        assert_eq!(count(&harness, "1 linha de Alt_02 · Minecraft 1.21.11."), 1);
         assert_eq!(count(&harness, "linha do jogo dois"), 1);
         assert_eq!(count(&harness, "linha do jogo um"), 0);
         assert_eq!(count(&harness, "linha do launcher"), 0);
 
         app(&mut harness).log_view = LogView::Game(1);
         harness.run_steps(2);
-        assert_eq!(count(&harness, "2 linhas de Alt_01 · 1.21.11."), 1);
+        assert_eq!(count(&harness, "2 linhas de Alt_01 · Minecraft 1.21.11."), 1);
         assert_eq!(count(&harness, "linha do jogo um"), 1);
         assert_eq!(count(&harness, "outra do jogo um"), 1);
         assert_eq!(count(&harness, "linha do jogo dois"), 0);
@@ -250,9 +250,9 @@ mod tests {
             app.log_view = LogView::Game(1);
         });
         harness.run_steps(2);
-        let closed = "Alt_01 · 1.21.11 · fechado";
+        let closed = "Alt_01 · Minecraft 1.21.11 · fechado";
         assert_eq!(harness.get_by_role(Role::ComboBox).value().as_deref(), Some(closed));
-        assert_eq!(count(&harness, "1 linha de Alt_01 · 1.21.11 · fechado."), 1);
+        assert_eq!(count(&harness, "1 linha de Alt_01 · Minecraft 1.21.11 · fechado."), 1);
         assert_eq!(count(&harness, "linha do jogo um"), 1);
         assert_eq!(count(&harness, "linha do jogo dois"), 0);
     }
@@ -264,8 +264,8 @@ mod tests {
         harness.get_by_role(Role::ComboBox).click();
         harness.run_steps(3);
         // Open, the list names every log; the selected one is also the box's text.
-        assert_eq!(count(&harness, "Alt_02 · 1.21.11"), 1, "one list item");
-        harness.get_by_label("Alt_02 · 1.21.11").click();
+        assert_eq!(count(&harness, "Alt_02 · Minecraft 1.21.11"), 1, "one list item");
+        harness.get_by_label("Alt_02 · Minecraft 1.21.11").click();
         harness.run_steps(3);
         assert_eq!(app(&mut harness).log_view, LogView::Game(2));
         assert_eq!(count(&harness, "linha do jogo dois"), 1);

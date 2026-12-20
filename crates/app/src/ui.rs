@@ -131,9 +131,9 @@ struct App {
     icons: HashMap<String, egui::TextureHandle>,
     /// Projects whose icon was already asked for, so each is asked for once.
     icons_asked: HashSet<String>,
-    /// Whether heads and icons are asked for at all: asking reaches Mojang and
-    /// Modrinth, so a test's window does not.
-    pictures: bool,
+    /// Whether anything outside this machine is asked for at all: heads and
+    /// icons reach Mojang and Modrinth, so a test's window asks for none.
+    network: bool,
 }
 
 impl App {
@@ -147,7 +147,7 @@ impl App {
             backend.send(Command::CheckUpdate { exe: exe.clone() });
         }
         let mut app = App::with_backend(ctx, backend, dirs, pack, exe);
-        app.pictures = true;
+        app.network = true;
         app
     }
 
@@ -177,7 +177,7 @@ impl App {
             heads_asked: HashSet::new(),
             icons: HashMap::new(),
             icons_asked: HashSet::new(),
-            pictures: false,
+            network: false,
         }
     }
 
@@ -188,9 +188,16 @@ impl App {
         self.modal_nick.clear();
     }
 
-    /// The Minecraft version the play button would open right now.
+    /// The Minecraft version the play button would open right now: the
+    /// selected instance's. Before there is one, the pack's own.
     fn mc_version(&self) -> String {
-        self.pack.version_or_default(self.model.config.version.as_deref()).to_string()
+        self.model.current().map_or_else(|| self.pack.default_version.clone(), |instance| instance.minecraft.clone())
+    }
+
+    /// The pack applies to the selected instance: its mods go in, and its
+    /// server is there to be joined.
+    fn covered(&self) -> bool {
+        self.pack.covers(&self.mc_version())
     }
 
     fn save_config(&self) {
@@ -208,7 +215,7 @@ impl App {
 
     fn on_event(&mut self, event: Event) {
         // Each of these can put a project on screen that was not there before.
-        let lists_changed = matches!(event, Event::Mods(_) | Event::Pack(_) | Event::Config(_) | Event::SearchResults { .. });
+        let lists_changed = matches!(event, Event::Mods(_) | Event::Pack(_) | Event::Instances { .. } | Event::SearchResults { .. });
         match &event {
             Event::LoginUrl(Some(url)) => {
                 if let Err(error) = open::that(url) {
@@ -262,7 +269,7 @@ impl App {
         let listed: HashSet<Uuid> = list.accounts.iter().map(|account| account.uuid).collect();
         self.heads.retain(|uuid, _| listed.contains(uuid));
         self.heads_asked.retain(|uuid| listed.contains(uuid));
-        if !self.pictures {
+        if !self.network {
             return Vec::new();
         }
         list.accounts.iter().map(|account| account.uuid).filter(|uuid| self.heads_asked.insert(*uuid)).collect()
@@ -273,18 +280,18 @@ impl App {
     /// player added, and the search hits on screen. A hit comes with the
     /// address of its icon; a hit without one has no icon to ask for.
     fn icons_wanted(&self) -> Vec<IconRequest> {
+        let version = self.mc_version();
         let mut projects: Vec<&str> = match &self.model.lock {
             Some(lock) => lock.entries.iter().chain(&lock.conflicts).map(|entry| entry.project_id.as_str()).collect(),
             None => {
-                let version = self.mc_version();
-                let slugs = self.pack.mods.iter().filter(|wanted| wanted.applies_to(&version)).filter_map(|wanted| match &wanted.source {
+                let slugs = self.pack.mods_for(&version).filter_map(|wanted| match &wanted.source {
                     PackModSource::Modrinth { modrinth, .. } => Some(modrinth.as_str()),
                     PackModSource::Url { .. } => None,
                 });
                 slugs.collect()
             },
         };
-        let extras = self.model.config.extras();
+        let extras = self.model.extras();
         projects.extend(Kind::ALL.iter().flat_map(|kind| extras.of(*kind)).map(String::as_str));
 
         let installed = projects.into_iter().filter(|project| !hosted_by_the_pack(project)).map(|project| (project, None));
@@ -302,7 +309,7 @@ impl App {
 
     /// Those of `wanted` not asked for yet, each handed out once.
     fn icons_to_ask(&mut self, wanted: Vec<IconRequest>) -> Vec<IconRequest> {
-        if !self.pictures {
+        if !self.network {
             return Vec::new();
         }
         wanted.into_iter().filter(|request| self.icons_asked.insert(request.project.clone())).collect()

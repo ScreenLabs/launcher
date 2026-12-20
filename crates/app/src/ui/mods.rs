@@ -78,13 +78,9 @@ fn screen(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
         app.model.search = Search { kind, ..Search::default() };
     }
 
-    let subtitle = match kind {
-        Kind::Mod => "Mods do pack e os que você adicionou.",
-        Kind::Resourcepack => "Pacotes de recursos para mudar o visual do jogo.",
-        Kind::Shader => "Efeitos de luz e sombra para usar com o Iris.",
-    };
+    let subtitle = subtitle(kind, app.covered(), app.model.current().map(|instance| instance.name.as_str()));
     let installed_label = if kind == Kind::Resourcepack { "Instaladas" } else { "Instalados" };
-    heading(ui, super::Tab::Content(kind).title(), subtitle, |ui| {
+    heading(ui, super::Tab::Content(kind).title(), &subtitle, |ui| {
         segmented(ui, &mut app.mods_view, &[(View::Installed, installed_label), (View::Modrinth, "Buscar no Modrinth")]);
     });
     ui.add_space(10.0);
@@ -100,6 +96,21 @@ fn screen(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
         ui.add_space(14.0);
     });
     asked
+}
+
+/// The line under the title: what the screen lists, and of which instance.
+/// `covered`: the pack has mods for that instance's Minecraft version.
+fn subtitle(kind: Kind, covered: bool, instance: Option<&str>) -> String {
+    let what = match kind {
+        Kind::Mod if covered => "Mods do pack e os que você adicionou.",
+        Kind::Mod => "Os mods que você adicionou.",
+        Kind::Resourcepack => "Pacotes de recursos para mudar o visual do jogo.",
+        Kind::Shader => "Efeitos de luz e sombra para usar com o Iris.",
+    };
+    match instance {
+        Some(name) => format!("{what} Instância: {name}."),
+        None => what.to_string(),
+    }
 }
 
 /// One item: its picture, name and a detail on the left, whatever fits the case on the right.
@@ -136,7 +147,7 @@ fn extras(ui: &mut egui::Ui, first: &mut bool, app: &App, kind: Kind) -> Option<
     let yours = format!("já existe um arquivo seu com esse nome em {}/, fiquei com o seu", kind.folder());
     let mut remove = None;
 
-    for extra in app.model.config.extras().of(kind) {
+    for extra in app.model.extras().of(kind) {
         let entry = lock.and_then(|lock| of_kind(&lock.entries, extra));
         let conflict = lock.and_then(|lock| of_kind(&lock.conflicts, extra));
         let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
@@ -190,7 +201,7 @@ fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Comma
         ui.add_space(4.0);
         ui.add(egui::Label::new(theme::muted(turn_on, 13.0)).wrap());
     }
-    if kind == Kind::Shader && iris_is_missing(app.model.lock.as_ref(), &app.model.config.extra_shaders) {
+    if kind == Kind::Shader && iris_is_missing(app.model.lock.as_ref(), app.model.extras().shaders) {
         ui.add_space(4.0);
         let warning = format!(
             "O Iris ainda não tem versão para o Minecraft {}. Os shaders ficam baixados, mas não aparecem no jogo nesta versão.",
@@ -215,7 +226,7 @@ fn pack_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
     let yours = "já existe um arquivo seu com esse nome em mods/, fiquei com o seu";
     let Some(lock) = app.model.lock.as_ref() else {
         let version = app.mc_version();
-        for wanted in app.pack.mods.iter().filter(|wanted| wanted.applies_to(&version)) {
+        for wanted in app.pack.mods_for(&version) {
             let icon = match &wanted.source {
                 PackModSource::Modrinth { modrinth, .. } => app.icon_of(modrinth),
                 PackModSource::Url { .. } => Some(&app.art.mark),
@@ -240,9 +251,9 @@ fn needed_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
     let Some(lock) = app.model.lock.as_ref() else {
         return;
     };
-    let config = &app.model.config;
-    for entry in lock.of(Kind::Mod).filter(|entry| !entry.from_pack && !config.extra_mods.contains(&entry.project_id)) {
-        let for_shaders = entry.project_id == IRIS_PROJECT && !config.extra_shaders.is_empty();
+    let extras = app.model.extras();
+    for entry in lock.of(Kind::Mod).filter(|entry| !entry.from_pack && !extras.mods.contains(&entry.project_id)) {
+        let for_shaders = entry.project_id == IRIS_PROJECT && !extras.shaders.is_empty();
         let why = if for_shaders { "necessário para os shaders" } else { "necessário para outro mod" };
         row(ui, *first, app.icon_of(&entry.project_id), &entry.title, &entry.version_number, |ui| tag(ui, why, theme::MUTED));
         *first = false;
@@ -285,7 +296,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>
             ui.set_width(ui.available_width());
             for (index, hit) in found.hits.iter().enumerate() {
                 let id = hit.project_id.to_string();
-                let have = app.model.config.extras().of(kind).contains(&id)
+                let have = app.model.extras().of(kind).contains(&id)
                     || app.model.lock.as_ref().is_some_and(|lock| lock.entries.iter().chain(&lock.conflicts).any(|entry| entry.project_id == id));
                 hit_row(ui, index == 0, app.icon_of(&id), hit, |ui| {
                     if have {
@@ -347,7 +358,7 @@ mod tests {
     use super::*;
     use crate::ui::{
         Tab,
-        testing::{TestApp, app, button, count, harness, is_enabled, text, window},
+        testing::{TestApp, app, button, count, current, harness, instance, is_enabled, text, window, with_instances},
     };
 
     fn entry(kind: Kind, project: &str, title: &str, filename: &str) -> LockEntry {
@@ -399,6 +410,46 @@ mod tests {
     }
 
     #[test]
+    fn the_content_screens_say_which_instance_they_show() {
+        let (mut harness, _) = content(|app| with_instances(app, &[instance("criativo", "Criativo", "1.20.1")]));
+        text(&harness, "Os mods que você adicionou. Instância: Criativo.");
+        text(&harness, "No Minecraft 1.20.1");
+
+        app(&mut harness).tab = Tab::Content(Kind::Shader);
+        harness.run_steps(2);
+        text(&harness, "Efeitos de luz e sombra para usar com o Iris. Instância: Criativo.");
+
+        let (harness, _) = content(|_| {});
+        text(&harness, "Mods do pack e os que você adicionou. Instância: Rede Screen.");
+        text(&harness, "No Minecraft 1.21.11");
+    }
+
+    #[test]
+    fn an_instance_outside_the_pack_lists_no_pack_mods() {
+        let (harness, _) = content(|app| with_instances(app, &[instance("criativo", "Criativo", "1.20.1")]));
+        assert_eq!(count(&harness, "do pack"), 0);
+        text(&harness, "Nenhum mod ainda.");
+
+        let (harness, _) = content(|_| {});
+        assert!(count(&harness, "do pack") > 0, "the network's instance gets them");
+    }
+
+    #[test]
+    fn what_was_added_is_of_the_selected_instance_only() {
+        let (mut harness, _) = content(|app| {
+            let mut with = instance("criativo", "Criativo", "1.21.11");
+            with.extra_mods = vec!["m1".into()];
+            with_instances(app, &[instance("rede-screen", "Rede Screen", "1.21.11"), with]);
+        });
+        assert_eq!(count(&harness, "m1"), 0);
+
+        app(&mut harness).model.selected = Some("criativo".into());
+        harness.run_steps(2);
+        text(&harness, "m1");
+        button(&harness, "Remover");
+    }
+
+    #[test]
     fn mods_resource_packs_and_shaders_have_separate_tabs() {
         let mut harness = harness(window, |_| {});
         harness.run_steps(2);
@@ -423,8 +474,8 @@ mod tests {
     fn each_kind_lists_only_its_own_and_removes_from_its_own_list() {
         let (mut harness, asked) = content(|app| {
             app.tab = Tab::Content(Kind::Resourcepack);
-            app.model.config.extra_mods = vec!["m1".into()];
-            app.model.config.extra_resourcepacks = vec!["r1".into(), "r2".into()];
+            current(app).extra_mods = vec!["m1".into()];
+            current(app).extra_resourcepacks = vec!["r1".into(), "r2".into()];
             app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar"), entry(Kind::Resourcepack, "r1", "Faithful 64x", "faithful.zip")]));
         });
         text(&harness, "Faithful 64x");
@@ -446,7 +497,7 @@ mod tests {
     fn nothing_is_removed_while_a_game_is_open() {
         let (harness, _) = content(|app| {
             app.tab = Tab::Content(Kind::Shader);
-            app.model.config.extra_shaders = vec!["s1".into()];
+            current(app).extra_shaders = vec!["s1".into()];
             app.model.preparing = true;
         });
         assert!(!is_enabled(&button(&harness, "Remover")));
@@ -457,7 +508,7 @@ mod tests {
     fn iris_is_listed_as_there_for_the_shaders() {
         let iris = || lock(vec![entry(Kind::Mod, IRIS_PROJECT, "Iris Shaders", "iris.jar"), entry(Kind::Mod, "sod", "Sodium", "sodium.jar")]);
         let (harness, _) = content(|app| {
-            app.model.config.extra_shaders = vec!["s1".into()];
+            current(app).extra_shaders = vec!["s1".into()];
             app.model.lock = Some(iris());
         });
         assert_eq!(count(&harness, "necessário para os shaders"), 1);
@@ -481,7 +532,7 @@ mod tests {
 
         let (harness, _) = content(|app| {
             app.tab = Tab::Content(Kind::Shader);
-            app.model.config.extra_shaders = shaders;
+            current(app).extra_shaders = shaders;
             app.model.lock = Some(without);
         });
         assert!(harness.query_by_label_contains("O Iris ainda não tem versão para o Minecraft 1.21.11").is_some());
@@ -503,7 +554,7 @@ mod tests {
         let hits = [hit("s1", "Complementary", ModrinthProjectType::Shader), hit("s2", "BSL", ModrinthProjectType::Shader)];
         let result = ModrinthSearchResult { hits: hits.into(), offset: 0, limit: 20, total_hits: 2 };
         let app = app(&mut harness);
-        app.model.config.extra_shaders = vec!["s2".into()];
+        current(app).extra_shaders = vec!["s2".into()];
         // A late answer about mods is not what this screen is showing.
         app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result: result.clone() });
         assert!(app.model.search.hits.is_empty());
@@ -548,7 +599,7 @@ mod tests {
         // Before the first play there is no lock: the pack's Modrinth mods, by slug.
         assert_eq!(asked(&app.icons_wanted()), [("simple-voice-chat", None), ("fabric-api", None)]);
 
-        app.model.config.extra_shaders = vec!["s9".into()];
+        current(app).extra_shaders = vec!["s9".into()];
         let mut installed = lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar"), entry(Kind::Mod, "url:screen-0.1.0.jar", "Screen", "screen-0.1.0.jar")]);
         installed.conflicts = vec![entry(Kind::Resourcepack, "r1", "Faithful", "faithful.zip")];
         app.model.lock = Some(installed);
@@ -578,7 +629,7 @@ mod tests {
         let wanted = || vec![IconRequest { project: "m1".into(), url: None }, IconRequest { project: "m2".into(), url: None }];
         assert!(app.icons_to_ask(wanted()).is_empty(), "a test's window never reaches Modrinth");
 
-        app.pictures = true;
+        app.network = true;
         assert_eq!(asked(&app.icons_to_ask(wanted())), [("m1", None), ("m2", None)]);
         assert!(app.icons_to_ask(wanted()).is_empty(), "the list of installed comes again with every sync");
     }
@@ -603,7 +654,7 @@ mod tests {
         for (view, title, edge, room) in [(View::Modrinth, "Complementary", "Só aparecem mods", 62.0), (View::Installed, "Minimapa", "No Minecraft 1.21.11", 50.0)] {
             let (mut harness, _) = content(|app| {
                 app.mods_view = view;
-                app.model.config.extra_mods = vec!["m1".into()];
+                current(app).extra_mods = vec!["m1".into()];
                 app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar")]));
                 app.model.begin_search(Kind::Mod, "");
                 let result = ModrinthSearchResult { hits: [hit("s1", "Complementary", ModrinthProjectType::Mod)].into(), offset: 0, limit: 20, total_hits: 1 };
@@ -689,7 +740,7 @@ mod tests {
     fn a_long_detail_is_cut_and_leaves_remove_and_the_tag_in_the_card() {
         let harness = smallest_window(|app| {
             app.tab = Tab::Content(Kind::Resourcepack);
-            app.model.config.extra_resourcepacks = vec!["r1".into(), "r2".into()];
+            current(app).extra_resourcepacks = vec!["r1".into(), "r2".into()];
             let mut installed = lock(vec![entry(Kind::Resourcepack, "r2", "Faithful 64x", "faithful.zip")]);
             installed.conflicts = vec![entry(Kind::Resourcepack, "r1", "Um pacote de texturas", "pacote.zip")];
             app.model.lock = Some(installed);
@@ -706,7 +757,7 @@ mod tests {
     #[test]
     fn the_name_and_the_button_of_a_row_sit_on_one_line() {
         let (harness, _) = content(|app| {
-            app.model.config.extra_mods = vec!["m1".into()];
+            current(app).extra_mods = vec!["m1".into()];
             app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar")]));
         });
         let name = text(&harness, "Minimapa").rect();

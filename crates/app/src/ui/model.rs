@@ -10,9 +10,11 @@ use launcher::{
     backend::Event,
     config::Config,
     games::{GameId, GameInfo},
-    mods::{Kind, Lock},
+    instances::{Instance, Listed, World},
+    mods::{Extras, Kind, Lock},
     ping::PingResult,
     update::Outcome,
+    versions::Offered,
 };
 use schema::modrinth::ModrinthHit;
 use uuid::Uuid;
@@ -25,7 +27,7 @@ pub const MAX_LOG_LINES: usize = 4000;
 pub struct GameLog {
     pub id: GameId,
     pub account: Uuid,
-    /// "<account name> · <Minecraft version>".
+    /// "<account name> · <instance name and Minecraft version>".
     pub title: String,
     pub open: bool,
     pub lines: VecDeque<String>,
@@ -52,6 +54,14 @@ pub enum ServerStatus {
     Offline,
 }
 
+/// The worlds and screenshots of one instance, as the backend last listed them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worlds {
+    pub instance: String,
+    pub worlds: Vec<World>,
+    pub screenshots: usize,
+}
+
 #[derive(Default)]
 pub struct Search {
     /// What is being searched for: mods, resource packs or shaders.
@@ -65,6 +75,14 @@ pub struct Search {
 
 pub struct Model {
     pub config: Config,
+    /// Every instance, as it is on disk.
+    pub instances: Vec<Listed>,
+    /// The instance everything works on: what Jogar opens and what the
+    /// content screens show. The name of its folder.
+    pub selected: Option<String>,
+    /// The Minecraft versions an instance can be made for.
+    pub versions: Vec<Offered>,
+    pub worlds: Option<Worlds>,
     pub accounts: Accounts,
     /// Accounts whose Microsoft session ended; they have to log in again.
     pub expired: HashSet<Uuid>,
@@ -89,6 +107,10 @@ impl Default for Model {
     fn default() -> Self {
         Model {
             config: Config::default(),
+            instances: Vec::new(),
+            selected: None,
+            versions: Vec::new(),
+            worlds: None,
             accounts: Accounts::default(),
             expired: HashSet::new(),
             preparing: false,
@@ -151,8 +173,12 @@ impl Model {
             Event::Mods(lock) => self.lock = lock,
             // The window keeps the pack itself; nothing here depends on it.
             Event::Pack(_) => {},
-            // Kept from the next change on; nothing reads them yet.
-            Event::Instances { .. } | Event::Versions(_) | Event::Worlds { .. } => {},
+            Event::Instances { list, selected } => {
+                self.instances = list;
+                self.selected = selected;
+            },
+            Event::Versions(versions) => self.versions = versions,
+            Event::Worlds { instance, worlds, screenshots } => self.worlds = Some(Worlds { instance, worlds, screenshots }),
             Event::Update(outcome) => self.update = Some(outcome),
             Event::SearchResults { kind, query, offset, result } => {
                 if self.search.kind != kind || self.search.submitted.as_deref() != Some(&query) {
@@ -195,6 +221,18 @@ impl Model {
         std::iter::once((LogView::Launcher, "Launcher".to_string())).chain(games).collect()
     }
 
+    /// The selected instance. `None` for the moment a new install takes to
+    /// get its first one.
+    pub fn current(&self) -> Option<&Instance> {
+        let selected = self.selected.as_ref()?;
+        self.instances.iter().map(|listed| &listed.instance).find(|instance| &instance.id == selected)
+    }
+
+    /// What the player put in the selected instance.
+    pub fn extras(&self) -> Extras<'_> {
+        self.current().map(Instance::extras).unwrap_or_default()
+    }
+
     pub fn selected_account(&self) -> Option<&Account> {
         self.accounts.selected()
     }
@@ -225,7 +263,7 @@ impl Model {
             self.game_logs.push(GameLog {
                 id: game.id,
                 account: game.account.uuid,
-                title: format!("{} · {}", game.account.name, game.mc_version),
+                title: format!("{} · {}", game.account.name, instance_label(&game.instance_name, &game.mc_version)),
                 open: true,
                 lines: VecDeque::new(),
             });
@@ -249,13 +287,20 @@ impl Model {
     }
 }
 
+/// An instance in one line: its name and its Minecraft version, which is
+/// not said twice when the name already has it.
+pub fn instance_label(name: &str, minecraft: &str) -> String {
+    if name.contains(minecraft) { name.to_string() } else { format!("{name} · {minecraft}") }
+}
+
 /// How long ago something happened, the way a person would say it.
 pub fn ago(elapsed: Duration) -> String {
     let minutes = elapsed.as_secs() / 60;
     match minutes {
         0 => "agora".to_string(),
         1..60 => format!("há {minutes} min"),
-        _ => format!("há {} h", minutes / 60),
+        60..2880 => format!("há {} h", minutes / 60),
+        _ => format!("há {} d", minutes / 1440),
     }
 }
 
@@ -349,7 +394,7 @@ mod tests {
         assert_eq!(lines(&model.game_logs[0].lines), ["a"]);
         assert_eq!(lines(&model.game_logs[1].lines), ["b"]);
         assert_eq!(lines(&model.launcher_log), ["c"]);
-        assert_eq!(model.game_logs[0].title, "Miguel · 1.21.11");
+        assert_eq!(model.game_logs[0].title, "Miguel · Minecraft 1.21.11");
         assert_eq!(model.game_logs[1].account, alt().uuid);
         assert!(model.game_logs.iter().all(|log| log.open));
     }
@@ -367,8 +412,8 @@ mod tests {
             model.log_views(),
             [
                 (LogView::Launcher, "Launcher".to_string()),
-                (LogView::Game(1), "Miguel · 1.21.11 · fechado".to_string()),
-                (LogView::Game(2), "Alt_01 · 1.21.11".to_string()),
+                (LogView::Game(1), "Miguel · Minecraft 1.21.11 · fechado".to_string()),
+                (LogView::Game(2), "Alt_01 · Minecraft 1.21.11".to_string()),
             ]
         );
         assert_eq!(lines(model.log(LogView::Game(2))), ["b"]);
@@ -608,5 +653,53 @@ mod tests {
         let ping = PingResult { online: 195, max: 2026, latency_ms: 4, motd: String::new(), version: String::new() };
         model.apply(Event::Server(Some(ping)));
         assert!(matches!(model.server, ServerStatus::Online(PingResult { online: 195, .. })));
+    }
+
+    fn listed(id: &str, name: &str, minecraft: &str) -> Listed {
+        Listed { instance: Instance::new(id.into(), name.into(), minecraft.into()), mods: None, worlds: 0 }
+    }
+
+    #[test]
+    fn the_current_instance_follows_the_selection() {
+        let mut model = Model::default();
+        assert!(model.current().is_none());
+        assert!(Kind::ALL.iter().all(|kind| model.extras().of(*kind).is_empty()), "no instance, nothing added");
+
+        let mut list = vec![listed("a", "A", "1.21.11"), listed("b", "B", "1.20.1")];
+        list[1].instance.extra_mods = vec!["sodium".into()];
+        model.apply(Event::Instances { list: list.clone(), selected: Some("b".into()) });
+        assert_eq!(model.current().map(|instance| instance.id.as_str()), Some("b"));
+        assert_eq!(model.extras().mods, ["sodium"]);
+
+        model.apply(Event::Instances { list, selected: Some("a".into()) });
+        assert_eq!(model.current().map(|instance| instance.minecraft.as_str()), Some("1.21.11"));
+        assert!(model.extras().mods.is_empty());
+
+        model.apply(Event::Instances { list: Vec::new(), selected: None });
+        assert!(model.current().is_none());
+    }
+
+    #[test]
+    fn an_instance_is_called_by_its_name_and_its_version_once() {
+        assert_eq!(instance_label("Rede Screen", "1.21.11"), "Rede Screen · 1.21.11");
+        assert_eq!(instance_label("Minecraft 26.4", "26.4"), "Minecraft 26.4");
+    }
+
+    #[test]
+    fn versions_and_worlds_are_kept_as_they_come() {
+        let mut model = Model::default();
+        model.apply(Event::Versions(vec![Offered { minecraft: "26.4".into(), in_pack: true }]));
+        assert_eq!(model.versions.len(), 1);
+
+        let world = World { name: "Mundo".into(), modified: None };
+        model.apply(Event::Worlds { instance: "a".into(), worlds: vec![world.clone()], screenshots: 3 });
+        assert_eq!(model.worlds, Some(Worlds { instance: "a".into(), worlds: vec![world], screenshots: 3 }));
+    }
+
+    #[test]
+    fn long_ago_is_said_in_days() {
+        assert_eq!(ago(Duration::from_secs(47 * 3600)), "há 47 h");
+        assert_eq!(ago(Duration::from_secs(48 * 3600)), "há 2 d");
+        assert_eq!(ago(Duration::from_secs(30 * 24 * 3600)), "há 30 d");
     }
 }

@@ -12,7 +12,7 @@ use launcher::{
 
 use super::{
     App, accounts,
-    model::{Model, Progress, ago},
+    model::{Model, Progress, ago, instance_label},
     tag,
 };
 use crate::theme;
@@ -27,9 +27,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// Draws the screen. What the player asked for with the big button or a
-/// game's "Fechar jogo" comes back instead of going to the backend, so tests can
-/// see it without a game being downloaded or closed.
+/// Draws the screen. What the player asked for with the big button, a
+/// game's "Fechar jogo" or the instance chooser comes back instead of going
+/// to the backend, so tests can see it without a game being downloaded or closed.
 fn screen(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
     let mut asked = None;
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -46,21 +46,26 @@ fn screen(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
             }
         }
         ui.add_space(6.0);
-        options(app, ui);
+        if let Some(select) = options(app, ui) {
+            asked = Some(select);
+        }
         ui.add_space(14.0);
     });
     asked
 }
 
 fn hero(app: &App, ui: &mut egui::Ui) {
-    let mods = app.model.lock.as_ref().map_or(app.pack.mods.len(), |lock| lock.of(launcher::mods::Kind::Mod).count());
+    let version = app.mc_version();
+    // Before the first play nothing is installed: what the pack will put there.
+    let mods = app.model.lock.as_ref().map_or_else(|| app.pack.mods_for(&version).count(), |lock| lock.of(launcher::mods::Kind::Mod).count());
+    let name = app.model.current().map_or(app.pack.server.name.as_str(), |instance| instance.name.as_str());
     theme::hero(ui, &app.art.hero, |ui| {
         ui.set_width(ui.available_width());
         ui.add_space(82.0);
         ui.label(theme::bold("MINECRAFT  /  JAVA EDITION", 12.5).color(theme::PRIMARY));
-        ui.label(theme::bold(&app.pack.server.name, 40.0));
+        ui.add(egui::Label::new(theme::bold(name, 40.0)).truncate());
         let unit = if mods == 1 { "mod" } else { "mods" };
-        ui.label(theme::bold(format!("Fabric  {}    ·    {mods} {unit}", app.mc_version()), 15.0));
+        ui.label(theme::bold(format!("Fabric  {version}    ·    {mods} {unit}"), 15.0));
     });
 }
 
@@ -75,6 +80,8 @@ enum Situation {
     LoginAgain(Account),
     /// The selected account already has its game open.
     Playing(Account),
+    /// A new install, before its first instance is made: nothing to open yet.
+    Loading,
     /// The selected account can open a game.
     Ready(Account),
 }
@@ -108,6 +115,7 @@ fn situation(model: &Model, microsoft_login: bool, offline_form: bool) -> Situat
     }
     match model.game_of(account.uuid) {
         Some(_) => Situation::Playing(account.clone()),
+        None if model.current().is_none() => Situation::Loading,
         None => Situation::Ready(account.clone()),
     }
 }
@@ -121,18 +129,23 @@ fn line(situation: &Situation, connect: bool, address: &str) -> Option<String> {
         },
         Situation::Ready(account) if connect => Some(format!("Abre como {}. Conexão direta com {address}", account.name)),
         Situation::Ready(account) => Some(format!("Abre como {}. Iniciar pelo menu principal", account.name)),
-        Situation::Preparing | Situation::SignIn(_) => None,
+        Situation::Preparing | Situation::Loading | Situation::SignIn(_) => None,
     }
 }
 
 /// The button's card. What its buttons ask the backend for is returned.
 fn action(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
-    let connect = app.model.config.connect_on_launch;
+    // Only the network's instances have its server to go straight into.
+    let connect = app.model.config.connect_on_launch && app.covered();
     let situation = situation(&app.model, app.microsoft_login, app.offline_form);
     let line = line(&situation, connect, &app.pack.server.address).unwrap_or_default();
     match situation {
         Situation::Preparing => {
             preparing(ui, app.model.progress.as_ref());
+            None
+        },
+        Situation::Loading => {
+            preparing(ui, None);
             None
         },
         Situation::SignIn(kind) => sign_in(app, ui, kind),
@@ -240,7 +253,7 @@ fn open_games(games: &[GameInfo], ui: &mut egui::Ui) -> Option<GameId> {
                 if game.account.kind == AccountKind::Offline {
                     tag(ui, "offline", theme::MUTED);
                 }
-                ui.label(theme::muted(detail(&game.mc_version, game.started.elapsed()), 13.5));
+                ui.label(theme::muted(detail(&game.instance_name, &game.mc_version, game.started.elapsed()), 13.5));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Fechar jogo").clicked() {
                         close = Some(game.id);
@@ -249,21 +262,21 @@ fn open_games(games: &[GameInfo], ui: &mut egui::Ui) -> Option<GameId> {
             });
         }
         if shares_folder(games) {
-            ui.label(theme::muted("Os jogos da mesma versão dividem opções e mundos: vale o que o último gravar.", 13.0));
+            ui.label(theme::muted("Os jogos da mesma instância dividem opções e mundos: vale o que o último gravar.", 13.0));
         }
     });
     ui.ctx().request_repaint_after(CLOCK_EVERY);
     close
 }
 
-/// A game's version and how long it has been open.
-fn detail(mc_version: &str, elapsed: Duration) -> String {
-    format!("{mc_version} · {}", ago(elapsed))
+/// A game's instance and how long it has been open.
+fn detail(instance_name: &str, mc_version: &str, elapsed: Duration) -> String {
+    format!("{} · {}", instance_label(instance_name, mc_version), ago(elapsed))
 }
 
-/// Two or more games of the same version: they use the same game folder.
+/// Two or more games of the same instance: they use the same game folder.
 fn shares_folder(games: &[GameInfo]) -> bool {
-    games.iter().enumerate().any(|(index, game)| games[..index].iter().any(|before| before.mc_version == game.mc_version))
+    games.iter().enumerate().any(|(index, game)| games[..index].iter().any(|before| before.instance == game.instance))
 }
 
 /// One line of the options card: what it is on the left, the control on the right.
@@ -278,39 +291,44 @@ fn option(ui: &mut egui::Ui, title: &str, detail: &str, control: impl FnOnce(&mu
     });
 }
 
-fn options(app: &mut App, ui: &mut egui::Ui) {
+/// The two choices under the button. Picking another instance is asked of
+/// the backend, and comes back; the switch is saved right here.
+fn options(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
     let unlocked = !app.model.preparing;
-    let current = app.mc_version();
+    let covered = app.covered();
+    let current = app.model.current().map(|instance| instance.id.clone());
+    let label = app.model.current().map(|instance| instance_label(&instance.name, &instance.minecraft)).unwrap_or_default();
     let mut chosen = current.clone();
-    let mut connect = app.model.config.connect_on_launch;
-    let address = app.pack.server.address.clone();
+    let mut connect = app.model.config.connect_on_launch && covered;
+    let straight_in = match covered {
+        true => format!("O jogo abre e já conecta em {}.", app.pack.server.address),
+        false => "Esta instância não é de uma versão da Rede Screen: o jogo abre no menu.".to_string(),
+    };
 
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        option(ui, "Versão do Minecraft", "Cada versão tem a própria pasta, com mundos e opções.", |ui| {
-            ui.add_enabled_ui(unlocked, |ui| {
-                egui::ComboBox::from_id_salt("versao").width(120.0).selected_text(&current).show_ui(ui, |ui| {
-                    for version in &app.pack.versions {
-                        ui.selectable_value(&mut chosen, version.clone(), version);
+        option(ui, "Instância", "Cada instância tem a própria pasta, com mundos, mods e opções.", |ui| {
+            ui.add_enabled_ui(unlocked && current.is_some(), |ui| {
+                egui::ComboBox::from_id_salt("instancia").width(220.0).truncate().selected_text(label).show_ui(ui, |ui| {
+                    for listed in &app.model.instances {
+                        let instance = &listed.instance;
+                        ui.selectable_value(&mut chosen, Some(instance.id.clone()), instance_label(&instance.name, &instance.minecraft));
                     }
                 });
             });
         });
         ui.separator();
-        option(ui, "Entrar direto no servidor", &format!("O jogo abre e já conecta em {address}."), |ui| {
-            ui.add_enabled_ui(unlocked, |ui| toggle(ui, &mut connect, "Entrar direto no servidor"));
+        option(ui, "Entrar direto no servidor", &straight_in, |ui| {
+            ui.add_enabled_ui(unlocked && covered, |ui| toggle(ui, &mut connect, "Entrar direto no servidor"));
         });
     });
 
-    if chosen != current {
-        app.model.config.version = Some(chosen);
-        app.save_config();
-        app.backend.send(Command::LoadMods);
-    }
-    if connect != app.model.config.connect_on_launch {
+    // Outside the pack the switch only shows "off": what was chosen is kept.
+    if covered && connect != app.model.config.connect_on_launch {
         app.model.config.connect_on_launch = connect;
         app.save_config();
     }
+    chosen.filter(|chosen| Some(chosen) != current.as_ref()).map(Command::SelectInstance)
 }
 
 /// An on/off switch.
@@ -334,11 +352,12 @@ mod tests {
 
     use eframe::egui::accesskit::Role;
     use egui_kittest::{Harness, kittest::Queryable};
-    use launcher::backend::Event;
+    use launcher::{backend::Event, instances::Listed};
 
     use super::*;
-    use crate::ui::{
-        testing::{TestApp, app, button, count, game, harness, is_enabled, microsoft, nick_field, offline, step_until, window, with_accounts},
+    use crate::ui::testing::{
+        TestApp, app, button, count, game, harness, instance, is_enabled, microsoft, nick_field, offline, step_until, window, with_accounts,
+        with_instances,
     };
 
     const LENGTH: &str = "O nick precisa ter de 3 a 16 caracteres.";
@@ -346,7 +365,8 @@ mod tests {
     const NO_MICROSOFT: &str = "Escolha um nick para jogar. O login com a Microsoft chega numa próxima versão.";
     const LINKED: &str = "Use a conta vinculada ao Minecraft Java.";
     const PAGE_OPEN: &str = "Abri a página da Microsoft no navegador. É só terminar por lá!";
-    const SHARED: &str = "Os jogos da mesma versão dividem opções e mundos: vale o que o último gravar.";
+    const SHARED: &str = "Os jogos da mesma instância dividem opções e mundos: vale o que o último gravar.";
+    const OUTSIDE: &str = "Esta instância não é de uma versão da Rede Screen: o jogo abre no menu.";
     const URL: &str = "https://login.example/abc";
 
     /// The Play screen alone, with what its buttons ask for kept in a list
@@ -359,9 +379,10 @@ mod tests {
         (harness(draw, setup), sent)
     }
 
-    fn started(mc_version: &str, account: &Account, id: GameId, minutes_ago: u64) -> GameInfo {
+    /// A game of the instance in the folder `instance`, called "Rede Screen".
+    fn started(instance: &str, account: &Account, id: GameId, minutes_ago: u64) -> GameInfo {
         let started = Instant::now().checked_sub(Duration::from_secs(minutes_ago * 60)).unwrap();
-        GameInfo { mc_version: mc_version.into(), started, ..game(id, account) }
+        GameInfo { instance: instance.into(), instance_name: "Rede Screen".into(), started, ..game(id, account) }
     }
 
     #[test]
@@ -373,9 +394,14 @@ mod tests {
             setup(&mut model);
             situation(&model, microsoft_login, offline_form)
         };
-        let select = |model: &mut Model, account: &Account| {
+        let alone = |model: &mut Model, account: &Account| {
             model.accounts.accounts = vec![account.clone()];
             model.accounts.selected = Some(account.uuid);
+        };
+        let select = |model: &mut Model, account: &Account| {
+            alone(model, account);
+            model.instances = vec![Listed { instance: instance("rede-screen", "Rede Screen", "1.21.11"), mods: None, worlds: 0 }];
+            model.selected = Some("rede-screen".into());
         };
 
         assert_eq!(situation_of(&|_| {}, true, false), Situation::SignIn(SignIn::Choose));
@@ -395,6 +421,10 @@ mod tests {
             model.games = vec![game(1, &player)];
         };
         assert_eq!(situation_of(&other_playing, true, false), Situation::Ready(alt.clone()), "another account's game does not count");
+
+        // A new install has no instance for a moment: nothing to open yet.
+        assert_eq!(situation_of(&|model| alone(model, &alt), true, false), Situation::Loading);
+        assert_eq!(situation_of(&|_| {}, true, false), Situation::SignIn(SignIn::Choose), "an account can be made meanwhile");
 
         let expired = |model: &mut Model| {
             select(model, &player);
@@ -429,23 +459,95 @@ mod tests {
         assert_eq!(line(Situation::Playing(alt.clone()), false).as_deref(), playing);
         assert_eq!(line(Situation::LoginAgain(alt.clone()), true).as_deref(), Some("A sessão de Alt_01 expirou."));
         assert_eq!(line(Situation::Preparing, true), None);
+        assert_eq!(line(Situation::Loading, true), None);
         assert_eq!(line(Situation::SignIn(SignIn::Choose), true), None);
     }
 
     #[test]
-    fn the_shared_folder_line_needs_two_games_of_one_version() {
+    fn the_shared_folder_line_needs_two_games_of_one_instance() {
         let (a, b, c) = (offline("Alt_01"), offline("Alt_02"), offline("Alt_03"));
         assert!(!shares_folder(&[]));
-        assert!(!shares_folder(&[started("1.21.11", &a, 1, 0)]));
-        assert!(!shares_folder(&[started("1.21.11", &a, 1, 0), started("1.21.10", &b, 2, 0)]));
-        assert!(shares_folder(&[started("1.21.11", &a, 1, 0), started("1.21.11", &b, 2, 0)]));
-        assert!(shares_folder(&[started("1.21.10", &a, 1, 0), started("1.21.11", &b, 2, 0), started("1.21.10", &c, 3, 0)]));
+        assert!(!shares_folder(&[started("rede-screen", &a, 1, 0)]));
+        // Two instances of one Minecraft version are two folders.
+        assert!(!shares_folder(&[started("rede-screen", &a, 1, 0), started("criativo", &b, 2, 0)]));
+        assert!(shares_folder(&[started("rede-screen", &a, 1, 0), started("rede-screen", &b, 2, 0)]));
+        assert!(shares_folder(&[started("criativo", &a, 1, 0), started("rede-screen", &b, 2, 0), started("criativo", &c, 3, 0)]));
     }
 
     #[test]
-    fn a_game_line_says_the_version_and_when_it_opened() {
-        assert_eq!(detail("1.21.11", Duration::from_secs(20)), "1.21.11 · agora");
-        assert_eq!(detail("1.21.10", Duration::from_secs(3 * 60)), "1.21.10 · há 3 min");
+    fn open_games_name_their_instance() {
+        assert_eq!(detail("Rede Screen", "1.21.11", Duration::from_secs(20)), "Rede Screen · 1.21.11 · agora");
+        assert_eq!(detail("Minecraft 1.21.10", "1.21.10", Duration::from_secs(3 * 60)), "Minecraft 1.21.10 · há 3 min");
+    }
+
+    #[test]
+    fn the_play_screen_picks_an_instance_instead_of_a_version() {
+        let (mut harness, sent) = recording(|app| {
+            with_accounts(app, &[offline("Alt_01")]);
+            with_instances(app, &[instance("rede-screen", "Rede Screen", "1.21.11"), instance("criativo", "Criativo", "1.20.1")]);
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Versão do Minecraft"), 0);
+        assert_eq!(count(&harness, "Instância"), 1);
+        assert_eq!(count(&harness, "Cada instância tem a própria pasta, com mundos, mods e opções."), 1);
+        assert_eq!(harness.get_by_role(Role::ComboBox).value().as_deref(), Some("Rede Screen · 1.21.11"));
+
+        harness.get_by_role(Role::ComboBox).click();
+        harness.run_steps(3);
+        harness.get_by_label("Criativo · 1.20.1").click();
+        harness.run_steps(3);
+        assert!(matches!(sent.borrow().as_slice(), [Command::SelectInstance(id)] if id == "criativo"), "{:?}", sent.borrow());
+    }
+
+    #[test]
+    fn the_hero_names_the_instance_and_counts_its_mods() {
+        let mut harness = harness(window, |app| with_instances(app, &[instance("criativo", "Criativo", "1.20.1")]));
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Criativo"), 1);
+        assert_eq!(count(&harness, "Fabric  1.20.1    ·    0 mods"), 1, "the pack has nothing for this version");
+
+        let mut harness = self::harness(window, |_| {});
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Rede Screen"), 1);
+        assert!(harness.query_by_label_contains("Fabric  1.21.11    ·    ").is_some());
+        assert_eq!(count(&harness, "Fabric  1.21.11    ·    0 mods"), 0, "what the pack will install counts before the first play");
+    }
+
+    #[test]
+    fn an_instance_outside_the_pack_opens_at_the_menu() {
+        let account = offline("Alt_01");
+        let wanted = account.uuid;
+        let (mut harness, sent) = recording(move |app| {
+            with_accounts(app, &[account]);
+            with_instances(app, &[instance("antiga", "Antiga", "1.20.1")]);
+            app.model.config.connect_on_launch = true;
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Jogar no Screen"), 0);
+        assert_eq!(count(&harness, OUTSIDE), 1);
+        assert_eq!(count(&harness, "Abre como Alt_01. Iniciar pelo menu principal"), 1);
+        assert!(!is_enabled(&harness.get_by_role(Role::Switch)));
+
+        harness.get_by_role(Role::Switch).click();
+        harness.run_steps(2);
+        assert!(app(&mut harness).model.config.connect_on_launch, "what was chosen for the network's instances stays");
+
+        button(&harness, "Abrir Minecraft").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::Play { account, connect: false }] if *account == wanted), "{:?}", sent.borrow());
+    }
+
+    #[test]
+    fn without_an_instance_yet_there_is_no_play_button() {
+        let mut harness = harness(window, |app| {
+            with_accounts(app, &[offline("Alt_01")]);
+            with_instances(app, &[]);
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Preparando…"), 1);
+        for gone in ["Jogar no Screen", "Abrir Minecraft", "Entrar com Microsoft"] {
+            assert_eq!(count(&harness, gone), 0, "{gone}");
+        }
     }
 
     #[test]
@@ -545,7 +647,8 @@ mod tests {
         let mut harness = harness(window, |app| {
             let accounts = [offline("Alt_01"), microsoft(1, "Jogador"), offline("Alt_02")];
             with_accounts(app, &accounts);
-            app.model.apply(Event::Games(vec![started("1.21.11", &accounts[1], 1, 3), started("1.21.10", &accounts[2], 2, 0)]));
+            let other = GameInfo { instance_name: "Minecraft 1.21.10".into(), mc_version: "1.21.10".into(), ..started("minecraft-1-21-10", &accounts[2], 2, 0) };
+            app.model.apply(Event::Games(vec![started("rede-screen", &accounts[1], 1, 3), other]));
             app.model.error = Some("sem internet".into());
         });
         harness.run_steps(2);
@@ -555,14 +658,14 @@ mod tests {
         assert_eq!(count(&harness, "Jogador"), 1);
         assert_eq!(count(&harness, "Alt_02"), 1);
         assert_eq!(count(&harness, "offline"), 1, "only the offline account's game is tagged");
-        assert_eq!(count(&harness, "1.21.11 · há 3 min"), 1);
-        assert_eq!(count(&harness, "1.21.10 · agora"), 1);
+        assert_eq!(count(&harness, "Rede Screen · 1.21.11 · há 3 min"), 1);
+        assert_eq!(count(&harness, "Minecraft 1.21.10 · agora"), 1);
         assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Fechar jogo").count(), 2);
-        assert_eq!(count(&harness, SHARED), 0, "games of different versions share nothing");
+        assert_eq!(count(&harness, SHARED), 0, "games of different instances share nothing");
     }
 
     #[test]
-    fn games_of_one_version_are_told_they_share_the_folder() {
+    fn games_of_one_instance_are_told_they_share_the_folder() {
         let mut harness = harness(window, |app| {
             let accounts = [offline("Alt_01"), offline("Alt_02")];
             with_accounts(app, &accounts);

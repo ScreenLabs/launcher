@@ -31,23 +31,7 @@ pub fn client() -> reqwest::Client {
         .expect("cliente HTTP")
 }
 
-pub fn sha1_file(path: &Path) -> io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = Sha1::new();
-    io::copy(&mut file, &mut hasher)?;
-    Ok(hex::encode(hasher.finalize()))
-}
-
-pub fn sha256_file(path: &Path) -> io::Result<String> {
-    let mut file = std::fs::File::open(path)?;
-    let mut hasher = sha2::Sha256::new();
-    io::copy(&mut file, &mut hasher)?;
-    Ok(hex::encode(hasher.finalize()))
-}
-
-pub fn sha1_bytes(bytes: &[u8]) -> String {
-    hex::encode(Sha1::digest(bytes))
-}
+pub use manifest::hash::{sha1_bytes, sha1_file, sha256_file};
 
 /// Downloads `url` to `dest`. The bytes go to `<dest>.part` first and only
 /// take the final name after the sha1 matches, so `dest` is either absent or

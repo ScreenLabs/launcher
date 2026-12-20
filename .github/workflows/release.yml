@@ -73,13 +73,17 @@ jobs:
           java-version: 25
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-overwrite-existing: true
 
+      # Unit tests only cover version-independent core/dev packages, so run
+      # them once on the legacy build and assemble the modern jars directly.
       - name: Build and test
         working-directory: mod
         run: |
           ./gradlew build
-          ./gradlew -Pmodern=26.4 build
-          ./gradlew -Pmodern=26.4.1 build
+          ./gradlew -Pmodern=26.4 assemble
+          ./gradlew -Pmodern=26.4.1 assemble
 
       - name: Release
         shell: bash
@@ -97,8 +101,10 @@ jobs:
             --generate-notes
 
   # The pack launchers read when they open: pack/screen.json of this commit
-  # with one Screen jar per Minecraft version. Runs on every
-  # push, so an edit to the pack is published as well.
+  # with one Screen jar per Minecraft version. Runs on every push to main so
+  # an edit to the pack is published as well. Uses xtask without default
+  # features (only depends on the tiny `manifest` crate) so no rust-cache is
+  # needed.
   pack:
     name: pack
     needs: [plan, mod]
@@ -116,8 +122,6 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: Swatinem/rust-cache@v2
-
       - name: The released jars
         shell: bash
         env:
@@ -129,7 +133,7 @@ jobs:
       - name: Write the pack
         shell: bash
         run: |
-          cargo run -p xtask -- pack \
+          cargo run --profile xtask -p xtask --no-default-features -- pack \
             --base pack/screen.json \
             --jar "dist/screen-$MOD_VERSION.jar" \
             --mod-version "$MOD_VERSION" \
@@ -157,10 +161,12 @@ jobs:
             gh release upload pack dist/screen.json --clobber
           fi
 
+  # Starts in parallel with mod/pack; launcher-publish still gates on pack
+  # succeeding before making the launcher release public.
   launcher-draft:
     name: Stage launcher release
-    needs: [plan, pack]
-    if: ${{ !cancelled() && needs.pack.result == 'success' && needs.plan.outputs.release_launcher == 'true' && needs.plan.outputs.has_msa == 'true' }}
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.plan.outputs.release_launcher == 'true' && needs.plan.outputs.has_msa == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -176,6 +182,36 @@ jobs:
             gh release create "$LAUNCHER_DRAFT" --draft --target "$GITHUB_SHA" \
               --title "Screen Launcher $VERSION" --generate-notes
           fi
+
+  # Runs the full workspace test suite in parallel with launcher-build so
+  # release binaries never spend time compiling dev/kittest dependencies on
+  # all three operating systems.
+  launcher-test:
+    name: launcher ${{ needs.plan.outputs.launcher_version }} (tests)
+    needs: [plan]
+    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && needs.plan.outputs.release_launcher == 'true' && needs.plan.outputs.has_msa == 'true' }}
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: launcher
+          save-if: false
+
+      - name: Linux packages for the window
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb1-dev
+
+      - name: Tests
+        run: cargo test --workspace --lib --bins --tests
 
   launcher-build:
     name: launcher ${{ needs.plan.outputs.launcher_version }} (${{ matrix.name }})
@@ -210,16 +246,18 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
+      # Shares the warm cache maintained by build.yml on main, avoiding
+      # cold rebuilds and skipping redundant cache uploads on push releases.
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: launcher
+          save-if: ${{ github.event_name == 'workflow_dispatch' }}
 
       - name: Linux packages for the window
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb1-dev
-
-      - name: Tests
-        run: cargo test --workspace
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb1-dev
 
       - name: Release build
         env:
@@ -257,8 +295,8 @@ jobs:
   # draft by the Windows build and goes out with it.
   launcher-publish:
     name: launcher ${{ needs.plan.outputs.launcher_version }}
-    needs: [plan, launcher-build]
-    if: ${{ !cancelled() && needs.launcher-build.result == 'success' }}
+    needs: [plan, pack, launcher-test, launcher-build]
+    if: ${{ !cancelled() && needs.pack.result == 'success' && needs.launcher-test.result == 'success' && needs.launcher-build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -270,8 +308,6 @@ jobs:
           persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
 
       - name: Retrieve all three binaries for hashing
         env:
@@ -287,7 +323,7 @@ jobs:
       - name: Write latest.json
         shell: bash
         run: |
-          cargo run -p xtask -- manifest --version "$VERSION" --dir dist
+          cargo run --profile xtask -p xtask --no-default-features -- manifest --version "$VERSION" --dir dist
           cat dist/latest.json
           test "$(ls dist | wc -l)" -eq 4
 

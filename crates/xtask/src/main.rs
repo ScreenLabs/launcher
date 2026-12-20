@@ -3,8 +3,8 @@
 
 use std::{collections::BTreeMap, path::Path, process::ExitCode};
 
-use launcher::{
-    http,
+use manifest::{
+    hash,
     pack::{Pack, PackMod, PackModSource},
     update::{self, Asset, Manifest},
 };
@@ -21,6 +21,7 @@ Uso: cargo run -p xtask -- <comando>
 ";
 
 /// The sizes Windows asks an icon for, smallest first.
+#[cfg(feature = "icon")]
 const ICON_SIZES: [u32; 7] = [16, 24, 32, 48, 64, 128, 256];
 
 /// The platforms a launcher release can carry.
@@ -49,7 +50,10 @@ fn run(arguments: &[String]) -> Result<String, String> {
     match command.as_str() {
         "pack" => pack(Path::new(option("base")?), Path::new(option("jar")?), option("mod-version")?, option("minecraft")?, options.get("modern-dir").map(Path::new)),
         "manifest" => manifest(option("version")?, Path::new(option("dir")?)).map(|()| String::new()),
+        #[cfg(feature = "icon")]
         "icon" => icon(Path::new(option("mark")?), Path::new(option("out")?)).map(|()| String::new()),
+        #[cfg(not(feature = "icon"))]
+        "icon" => Err("o comando `icon` exige a feature `icon` (rode sem --no-default-features)".into()),
         other => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
     }
 }
@@ -69,13 +73,13 @@ fn options(arguments: &[String]) -> Result<BTreeMap<String, String>, String> {
 fn pack(base: &Path, jar: &Path, mod_version: &str, minecraft: &str, modern: Option<&Path>) -> Result<String, String> {
     let base_text = std::fs::read_to_string(base).map_err(|error| format!("{}: {error}", base.display()))?;
     let base_pack = Pack::parse(&base_text).map_err(|error| format!("{}: {error}", base.display()))?;
-    let sha1 = http::sha1_file(jar).map_err(|error| format!("{}: {error}", jar.display()))?;
+    let sha1 = hash::sha1_file(jar).map_err(|error| format!("{}: {error}", jar.display()))?;
     let mut pack = base_pack.with_screen_mod(mod_version, &sha1, minecraft).map_err(|error| error.to_string())?;
     if let Some(dir) = modern {
         for mc in ["26.4", "26.4.1"] {
             let filename = format!("screen-mc{mc}-{mod_version}.jar");
             let path = dir.join(&filename);
-            let sha1 = http::sha1_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+            let sha1 = hash::sha1_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
             let api = pack.mods.iter_mut().find(|entry| matches!(
                 &entry.source, PackModSource::Modrinth { modrinth, .. } if modrinth == "fabric-api"
             )).ok_or("o pack precisa de fabric-api")?;
@@ -110,7 +114,7 @@ fn manifest(version: &str, dir: &Path) -> Result<(), String> {
         if !path.is_file() {
             continue;
         }
-        let sha256 = http::sha256_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let sha256 = hash::sha256_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
         assets.insert(platform.to_string(), Asset { name, sha256 });
     }
     if assets.is_empty() {
@@ -127,6 +131,7 @@ fn manifest(version: &str, dir: &Path) -> Result<(), String> {
 /// Writes an `.ico` with every size in `ICON_SIZES`. Shrinking is smooth; the
 /// one size larger than the picture is enlarged with `Nearest` so pixel art
 /// stays sharp.
+#[cfg(feature = "icon")]
 fn icon(mark: &Path, out: &Path) -> Result<(), String> {
     use image::{
         ExtendedColorType, ImageReader,
@@ -152,7 +157,7 @@ fn icon(mark: &Path, out: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use launcher::pack::Pack;
+    use manifest::pack::Pack;
 
     use super::*;
 
@@ -246,7 +251,7 @@ mod tests {
         run(&arguments(&["manifest", "--version", "0.2.0", "--dir", text(temp.path())])).unwrap();
 
         let written = std::fs::read_to_string(temp.path().join("latest.json")).unwrap();
-        let manifest: launcher::update::Manifest = serde_json::from_str(&written).unwrap();
+        let manifest: manifest::update::Manifest = serde_json::from_str(&written).unwrap();
         assert_eq!(manifest.version, "0.2.0");
         assert_eq!(manifest.assets.keys().collect::<Vec<_>>(), ["linux-x64", "windows-x64"]);
         let windows = &manifest.assets["windows-x64"];
@@ -281,6 +286,7 @@ mod tests {
         assert!(!temp.path().join("latest.json").exists());
     }
 
+    #[cfg(feature = "icon")]
     #[test]
     fn icon_holds_every_size_windows_asks_for() {
         let temp = tempfile::tempdir().unwrap();
@@ -296,6 +302,7 @@ mod tests {
         assert_eq!(&bytes[..6], &[0, 0, 1, 0, 7, 0]);
     }
 
+    #[cfg(feature = "icon")]
     #[test]
     fn icon_from_a_missing_picture_is_an_error() {
         assert!(run(&arguments(&["icon", "--mark", "nope.png", "--out", "x.ico"])).is_err());

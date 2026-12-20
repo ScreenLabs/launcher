@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/auth", "crates/schema", "crates/nbt", "crates/launcher", "crates/app", "crates/xtask"]
+members = ["crates/manifest", "crates/auth", "crates/schema", "crates/nbt", "crates/launcher", "crates/app", "crates/xtask"]
 default-members = ["crates/app"]
 
 [workspace.package]
@@ -9,17 +9,30 @@ version = "0.4.0"
 license = "MIT"
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
 strip = true
 opt-level = "s"
+# Default thin-local LTO + 16 codegen units: ~2.5x faster builds and smaller
+# cached .rlib files than cross-crate ThinLTO with codegen-units = 1.
 # No `panic = "abort"`: reading a damaged servers.dat relies on catching a panic.
 
-# Dependencies are built optimised even in debug so the UI and sha1 stay fast.
+# Dependencies are built optimised even in debug so the UI and sha1 stay fast,
+# without debuginfo so link times and CI caches stay small.
 [profile.dev.package."*"]
 opt-level = 2
+debug = 0
+
+# Unoptimized, no-debuginfo profile for CI xtask runs (pack & manifest).
+[profile.xtask]
+inherits = "dev"
+opt-level = 0
+debug = 0
+
+[profile.xtask.package."*"]
+opt-level = 0
+debug = 0
 
 [workspace.dependencies]
+manifest = { path = "crates/manifest" }
 auth = { path = "crates/auth" }
 schema = { path = "crates/schema" }
 nbt = { path = "crates/nbt" }
@@ -30,16 +43,16 @@ base64 = "0.22"
 byteorder = "1.5"
 bytes = "1.10"
 cesu8 = "1.1"
-chrono = { version = "0.4", features = ["serde"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 directories = "6"
 enumset = { version = "1.1", features = ["serde"] }
-futures = "0.3"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 hex = "0.4"
 hickory-resolver = "0.25"
 httparse = "1.10"
 indexmap = { version = "2", features = ["serde"] }
 log = "0.4"
-num = "0.4"
+num-traits = "0.2"
 oauth2 = { version = "5", features = ["reqwest"] }
 once_cell = "1.21"
 open = "5"

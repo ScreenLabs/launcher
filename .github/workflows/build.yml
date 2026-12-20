@@ -4,11 +4,74 @@ on:
   push:
     # Branches only: a release tag is not a new thing to build.
     branches: ['**']
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+      - 'LICENSE*'
+      - 'NOTICE'
   pull_request:
+    paths-ignore:
+      - 'README.md'
+      - 'docs/**'
+      - 'LICENSE*'
+      - 'NOTICE'
   workflow_dispatch:
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 jobs:
+  # Decide which parts of the repo actually changed so launcher-only edits do
+  # not rebuild Gradle (or churn its 630 MB cache) and mod-only edits do not
+  # compile Rust on three operating systems.
+  changes:
+    name: changed paths
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.diff.outputs.rust }}
+      mod: ${{ steps.diff.outputs.mod }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect changed areas
+        id: diff
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          rust=true
+          mod=true
+          base=""
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            base="$PR_BASE"
+          elif [ "$EVENT_NAME" = "push" ] && [ "$PUSH_BEFORE" != "0000000000000000000000000000000000000000" ]; then
+            base="$PUSH_BEFORE"
+          fi
+
+          if [ -n "$base" ] && git cat-file -e "$base^{commit}" 2>/dev/null; then
+            changed="$(git diff --name-only "$base" "$GITHUB_SHA")"
+            echo "$changed"
+            rust=false
+            mod=false
+            if printf '%s\n' "$changed" | grep -qE '^(crates/|Cargo\.(toml|lock)|installer/|pack/|\.github/workflows/build\.yml|\.github/scripts/installer\.ps1)'; then
+              rust=true
+            fi
+            if printf '%s\n' "$changed" | grep -qE '^(mod/|pack/|crates/(manifest|xtask)/|\.github/workflows/build\.yml|\.github/scripts/versions\.sh)'; then
+              mod=true
+            fi
+          fi
+
+          echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
+          echo "mod=$mod" | tee -a "$GITHUB_OUTPUT"
+
   build:
+    needs: changes
+    if: needs.changes.outputs.rust == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -16,29 +79,35 @@ jobs:
           - name: windows-x64
             os: windows-latest
             binary: screen-launcher.exe
+          # Match release.yml's fixed Ubuntu so both workflows share one rust-cache.
           - name: linux-x64
-            os: ubuntu-latest
+            os: ubuntu-24.04
             binary: screen-launcher
           - name: macos-arm64
             os: macos-latest
             binary: screen-launcher
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: launcher
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Linux packages for the window
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb1-dev
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libxkbcommon-dev libwayland-dev libgl1-mesa-dev libxcb1-dev
 
       - name: Tests
-        run: cargo test --workspace
+        run: cargo test --workspace --lib --bins --tests
 
       # Screen's own Microsoft application id comes from the secret. Without it
       # (a fork, for example; an empty secret counts as missing) the build still
@@ -75,6 +144,8 @@ jobs:
 
   # The mod, and the pack a release of it would publish (printed, not published).
   mod:
+    needs: changes
+    if: needs.changes.outputs.mod == 'true'
     name: mod
     runs-on: ubuntu-latest
     steps:
@@ -87,17 +158,20 @@ jobs:
           java-version: 25
 
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
+          cache-overwrite-existing: true
 
+      # Unit tests only cover version-independent core/dev packages, so run
+      # them once on the legacy build and assemble the modern jars directly.
       - name: Build and test
         working-directory: mod
         run: |
           ./gradlew build
-          ./gradlew -Pmodern=26.4 build
-          ./gradlew -Pmodern=26.4.1 build
+          ./gradlew -Pmodern=26.4 assemble
+          ./gradlew -Pmodern=26.4.1 assemble
 
       - uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
 
       - name: The pack this build would publish
         shell: bash
@@ -106,7 +180,7 @@ jobs:
           eval "$versions"
           mkdir -p dist
           cp mod/build/26.4*/libs/screen-mc*-"$mod_version".jar dist/
-          cargo run -p xtask -- pack \
+          cargo run --profile xtask -p xtask --no-default-features -- pack \
             --base pack/screen.json \
             --jar "mod/build/libs/screen-$mod_version.jar" \
             --mod-version "$mod_version" \

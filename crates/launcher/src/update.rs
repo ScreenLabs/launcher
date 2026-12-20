@@ -6,12 +6,12 @@
 //! platform's file and puts it where the running executable is.
 
 use std::{
-    collections::BTreeMap,
     io,
     path::{Path, PathBuf},
 };
 
-use serde::{Deserialize, Serialize};
+pub use manifest::update::{Asset, Manifest, asset_name, asset_url, is_newer, is_version, manifest_url, page_url};
+use manifest::update::is_plain_name;
 
 use crate::http::{self, DownloadError};
 
@@ -48,38 +48,6 @@ pub fn platform() -> Option<&'static str> {
     }
 }
 
-/// The file name of a platform's executable in a release.
-pub fn asset_name(platform: &str) -> String {
-    let extension = if platform.starts_with("windows") { ".exe" } else { "" };
-    format!("screen-launcher-{platform}{extension}")
-}
-
-pub fn manifest_url(base: &str) -> String {
-    format!("{base}/latest/download/latest.json")
-}
-
-pub fn asset_url(base: &str, version: &str, name: &str) -> String {
-    format!("{base}/download/v{version}/{name}")
-}
-
-/// The page of a release, for a player to download it by hand.
-pub fn page_url(base: &str, version: &str) -> String {
-    format!("{base}/tag/v{version}")
-}
-
-/// `latest.json`: the newest release and its executables, by platform.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Manifest {
-    pub version: String,
-    pub assets: BTreeMap<String, Asset>,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
-pub struct Asset {
-    pub name: String,
-    pub sha256: String,
-}
-
 #[derive(thiserror::Error, Debug)]
 pub enum UpdateError {
     #[error(transparent)]
@@ -99,40 +67,6 @@ pub enum Found {
     /// There is a newer version, but no executable of it for this system.
     NoBuild { version: String },
     Asset { version: String, name: String, sha256: String },
-}
-
-/// Three numbers with dots between them, and nothing else.
-fn parse_version(text: &str) -> Option<[u64; 3]> {
-    let mut parts = text.split('.');
-    let mut numbers = [0_u64; 3];
-    for number in &mut numbers {
-        let part = parts.next()?;
-        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        *number = part.parse().ok()?;
-    }
-    parts.next().is_none().then_some(numbers)
-}
-
-/// Whether a version is one launchers can compare.
-pub fn is_version(text: &str) -> bool {
-    parse_version(text).is_some()
-}
-
-/// A version that can't be read is never newer, and nothing is newer than
-/// one: the launcher stays where it is instead of guessing.
-pub fn is_newer(candidate: &str, current: &str) -> bool {
-    match (parse_version(candidate), parse_version(current)) {
-        (Some(candidate), Some(current)) => candidate > current,
-        _ => false,
-    }
-}
-
-/// A name with no folder in it, so the download can only land next to the
-/// executable.
-fn is_plain_name(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
 }
 
 /// Reads `latest.json` and says whether it is ahead of `current`.

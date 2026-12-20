@@ -78,7 +78,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             Ok(())
         },
         Some("mods") => {
-            let lock = mods::resolve(&client, &pack, &config.extra_mods, &mc_version, None).await.map_err(text)?;
+            let lock = mods::resolve(&client, &pack, config.extras(), &mc_version, None).await.map_err(text)?;
             print_lock(&lock);
             Ok(())
         },
@@ -200,16 +200,17 @@ mod tests {
 }
 
 fn print_lock(lock: &mods::Lock) {
-    println!("mods para o Minecraft {}:", lock.mc_version);
+    println!("mods, texturas e shaders para o Minecraft {}:", lock.mc_version);
     for entry in &lock.entries {
         let owner = if entry.from_pack { "pack" } else { "extra" };
-        println!("  [{owner}] {} {} -> {} (sha1 {})", entry.title, entry.version_number, entry.filename, entry.sha1);
+        let folder = entry.kind.folder();
+        println!("  [{owner}] {} {} -> {folder}/{} (sha1 {})", entry.title, entry.version_number, entry.filename, entry.sha1);
     }
     for skipped in &lock.skipped {
         println!("  [fora] {skipped}: sem versão para este Minecraft");
     }
     for entry in &lock.conflicts {
-        println!("  [seu]  {}: mods/{} já existe e não é do launcher, ficou como está", entry.title, entry.filename);
+        println!("  [seu]  {}: {}/{} já existe e não é do launcher, ficou como está", entry.title, entry.kind.folder(), entry.filename);
     }
 }
 

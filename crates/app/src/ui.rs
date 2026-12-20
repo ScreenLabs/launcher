@@ -19,6 +19,7 @@ use launcher::{
     account::{IS_DEV_CLIENT_ID, MICROSOFT_LOGIN},
     backend::{Backend, Command, Event},
     dirs::Dirs,
+    mods::Kind,
     pack::{Pack, Published},
     update::Outcome,
 };
@@ -43,7 +44,7 @@ impl Tab {
     fn title(self) -> &'static str {
         match self {
             Tab::Play => "Jogar",
-            Tab::Mods => "Mods",
+            Tab::Mods => "Conteúdo",
             Tab::Logs => "Logs",
             Tab::Settings => "Ajustes",
         }
@@ -93,6 +94,8 @@ struct App {
     model: Model,
     tab: Tab,
     mods_view: mods::View,
+    /// Which of mods, resource packs and shaders the Conteúdo screen shows.
+    content_kind: Kind,
     /// Whose log the Logs screen shows.
     log_view: LogView,
     last_ping: Instant,
@@ -133,6 +136,7 @@ impl App {
             model: Model::default(),
             tab: first_screen().0,
             mods_view: first_screen().1,
+            content_kind: Kind::Mod,
             log_view: LogView::Launcher,
             last_ping: Instant::now(),
             search_text: String::new(),

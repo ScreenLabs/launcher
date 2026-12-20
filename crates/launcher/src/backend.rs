@@ -26,7 +26,7 @@ use crate::{
     install::{self, InstallError, Progress, ProgressUpdate},
     launch::{self, LaunchOptions, Session},
     meta::{self, MetaError},
-    mods::{self, Lock, ModsError},
+    mods::{self, Kind, Lock, ModsError},
     pack::{Pack, Published},
     ping::{self, PingResult},
     servers::{self, ServerListChange},
@@ -49,9 +49,10 @@ pub enum Command {
     LoadMods,
     /// Look for newer builds of every mod and install them.
     RefreshMods,
-    Search { query: String, offset: usize },
-    AddMod(String),
-    RemoveMod(String),
+    Search { kind: Kind, query: String, offset: usize },
+    /// Put a Modrinth project of that kind on top of the pack, and install it.
+    Add { kind: Kind, project: String },
+    Remove { kind: Kind, project: String },
     Ping,
     SaveConfig(Config),
     /// Read the published pack again; answers with [`Event::Pack`] if it changed.
@@ -82,7 +83,7 @@ pub enum Event {
     Error(String),
     Server(Option<PingResult>),
     Mods(Option<Lock>),
-    SearchResults { query: String, offset: usize, result: ModrinthSearchResult },
+    SearchResults { kind: Kind, query: String, offset: usize, result: ModrinthSearchResult },
     /// The pack in effect changed: a newer one was published.
     Pack(Pack),
     /// There is a newer launcher: already in place, or to be downloaded by hand.
@@ -185,7 +186,7 @@ pub(crate) async fn prepare_instance(
         return Ok(Lock::load(&instance).unwrap_or_default());
     }
 
-    let lock = mods::sync(client, &instance, pack, &config.extra_mods, mc_version, false, progress).await?;
+    let lock = mods::sync(client, &instance, pack, config.extras(), mc_version, false, progress).await?;
 
     let servers_dat = instance.join("servers.dat");
     match servers::ensure_server(&servers_dat, &pack.server.name, &pack.server.address) {
@@ -506,22 +507,23 @@ impl Shared {
             Command::RefreshMods => {
                 tokio::spawn(self.sync_mods(true));
             },
-            Command::AddMod(project) => {
+            Command::Add { kind, project } => {
                 self.save_config(|config| {
-                    if !config.extra_mods.contains(&project) {
-                        config.extra_mods.push(project);
+                    let extras = config.extras_mut(kind);
+                    if !extras.contains(&project) {
+                        extras.push(project);
                     }
                 });
                 tokio::spawn(self.sync_mods(false));
             },
-            Command::RemoveMod(project) => {
-                self.save_config(|config| config.extra_mods.retain(|extra| *extra != project));
+            Command::Remove { kind, project } => {
+                self.save_config(|config| config.extras_mut(kind).retain(|extra| *extra != project));
                 tokio::spawn(self.sync_mods(false));
             },
-            Command::Search { query, offset } => {
+            Command::Search { kind, query, offset } => {
                 tokio::spawn(async move {
-                    match mods::search(&self.client, &query, &self.mc_version(), offset).await {
-                        Ok(result) => self.emit(Event::SearchResults { query, offset, result }),
+                    match mods::search(&self.client, kind, &query, &self.mc_version(), offset).await {
+                        Ok(result) => self.emit(Event::SearchResults { kind, query, offset, result }),
                         Err(error) => self.error(error),
                     }
                 });
@@ -570,8 +572,8 @@ impl Shared {
         let pack = self.pack();
         let mc_version = self.mc_version();
         let instance = self.dirs.instance(&mc_version);
-        let extras = self.config().extra_mods;
-        match mods::sync(&self.client, &instance, &pack, &extras, &mc_version, refresh, &self.progress()).await {
+        let config = self.config();
+        match mods::sync(&self.client, &instance, &pack, config.extras(), &mc_version, refresh, &self.progress()).await {
             Ok(lock) => self.emit(Event::Mods(Some(lock))),
             Err(error) => self.error(error),
         }
@@ -812,6 +814,7 @@ mod tests {
                 sha1: "0".repeat(40),
                 url: "https://cdn.modrinth.com/sodium.jar".into(),
                 from_pack: true,
+                kind: Kind::Mod,
             }],
             skipped: Vec::new(),
             conflicts: Vec::new(),

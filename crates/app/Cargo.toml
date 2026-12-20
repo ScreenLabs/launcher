@@ -20,3 +20,6 @@ image.workspace = true
 
 [build-dependencies]
 winresource.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true

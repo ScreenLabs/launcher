@@ -32,6 +32,9 @@ WizardStyle=modern
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=yes
+; The launcher creates this mutex in crates/app/src/instance.rs.
+AppMutex=ScreenLauncher-28030F96-B752-48DC-9001-958A40A14F80
+MinVersion=10.0
 SetupIconFile=..\crates\app\assets\screen.ico
 UninstallDisplayIcon={app}\screen-launcher.exe
 UninstallDisplayName=Screen Launcher
@@ -57,6 +60,4 @@ Filename: "{app}\screen-launcher.exe"; Description: "{cm:LaunchProgram,Screen La
 ; The self-updater swaps the executable through these files; remove any leftover
 ; so the program folder disappears on uninstall.
 [UninstallDelete]
-Type: files; Name: "{app}\screen-launcher.exe.old"
-Type: files; Name: "{app}\screen-launcher.exe.new"
-Type: files; Name: "{app}\screen-launcher.exe.new.part"
+Type: files; Name: "{app}\screen-launcher.exe.*"

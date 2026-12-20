@@ -55,12 +55,12 @@ sha2 = "0.10"
 slab = "0.4"
 strum = { version = "0.27", features = ["derive"] }
 tempfile = "3"
-winresource = "0.1"
 thiserror = "2"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "sync", "time", "fs", "io-util", "process"] }
 url = "2.5"
 ustr = { version = "1.1", features = ["serde"] }
 uuid = { version = "1.18", features = ["serde", "v4"] }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Threading"] }
+winresource = "0.1"
 security-framework = "3.5"
 security-framework-sys = "2.15"

@@ -24,6 +24,7 @@ use crate::{
     games::{GameId, GameInfo, Games},
     http,
     icons::{self, IconRequest, Modrinth},
+    instances::Instance,
     install::{self, InstallError, Progress, ProgressUpdate},
     launch::{self, LaunchOptions, Session},
     meta::{self, MetaError},
@@ -703,7 +704,9 @@ impl Shared {
         let kill = Arc::new(Notify::new());
         let game = {
             let mut games = self.games.lock().unwrap();
-            let game = games.opened(account, launched.mc_version.clone());
+            // Until the backend knows instances, the folder is the version.
+            let version = launched.mc_version.clone();
+            let game = games.opened(account, &Instance::new(version.clone(), version.clone(), version));
             self.kills.lock().unwrap().insert(game.id, Arc::clone(&kill));
             self.emit_games(&games);
             self.emit(Event::Busy(false));

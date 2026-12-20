@@ -115,7 +115,14 @@ pub fn microsoft(n: u128, name: &str) -> Account {
 }
 
 pub fn game(id: GameId, account: &Account) -> GameInfo {
-    GameInfo { id, account: account.clone(), mc_version: "1.21.11".into(), started: Instant::now() }
+    GameInfo {
+        id,
+        account: account.clone(),
+        instance: "1.21.11".into(),
+        instance_name: "Minecraft 1.21.11".into(),
+        mc_version: "1.21.11".into(),
+        started: Instant::now(),
+    }
 }
 
 /// Puts `accounts` in the model as if the backend had sent them, the first one selected.

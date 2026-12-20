@@ -1,15 +1,15 @@
 //! Who is preparing and which games are open.
 //!
 //! Preparing (the account, downloads, mods) is one thing at a time for the
-//! whole launcher; open games are a list, one per account, all sharing the
-//! game folder. This module only keeps the books: the backend asks it before
-//! starting anything and tells it what happened.
+//! whole launcher; open games are a list, one per account, each in the
+//! folder of its instance. This module only keeps the books: the backend
+//! asks it before starting anything and tells it what happened.
 
 use std::time::Instant;
 
 use uuid::Uuid;
 
-use crate::accounts::Account;
+use crate::{accounts::Account, instances::Instance};
 
 pub type GameId = u32;
 
@@ -17,6 +17,10 @@ pub type GameId = u32;
 pub struct GameInfo {
     pub id: GameId,
     pub account: Account,
+    /// The instance it runs in: the name of its folder.
+    pub instance: String,
+    /// What the player calls that instance, as it was when the game opened.
+    pub instance_name: String,
     pub mc_version: String,
     pub started: Instant,
 }
@@ -29,6 +33,8 @@ pub enum Refusal {
     AccountInUse(String),
     #[error("Feche os jogos antes de mexer em mods, texturas ou shaders.")]
     GamesOpen,
+    #[error("Feche o jogo aberto em {0} antes de apagar a instância.")]
+    InstanceInUse(String),
 }
 
 #[derive(Default)]
@@ -68,6 +74,20 @@ impl Games {
         Ok(())
     }
 
+    /// Starts deleting an instance. Like any preparation it is one thing at a
+    /// time, so no game can open in the folder while it goes; a game already
+    /// open in it refuses.
+    pub fn begin_delete(&mut self, instance: &Instance) -> Result<(), Refusal> {
+        if self.preparing {
+            return Err(Refusal::Busy);
+        }
+        if self.running_in(&instance.id) {
+            return Err(Refusal::InstanceInUse(instance.name.clone()));
+        }
+        self.preparing = true;
+        Ok(())
+    }
+
     /// The preparation ended without a game.
     pub fn finish(&mut self) {
         self.preparing = false;
@@ -75,11 +95,18 @@ impl Games {
     }
 
     /// The preparation ended with a running game.
-    pub fn opened(&mut self, account: Account, mc_version: String) -> GameInfo {
+    pub fn opened(&mut self, account: Account, instance: &Instance) -> GameInfo {
         self.preparing = false;
         self.launching = None;
         self.last_id += 1;
-        let game = GameInfo { id: self.last_id, account, mc_version, started: Instant::now() };
+        let game = GameInfo {
+            id: self.last_id,
+            account,
+            instance: instance.id.clone(),
+            instance_name: instance.name.clone(),
+            mc_version: instance.minecraft.clone(),
+            started: Instant::now(),
+        };
         self.open.push(game.clone());
         game
     }
@@ -98,10 +125,10 @@ impl Games {
         self.preparing
     }
 
-    /// True when a game of this Minecraft version is open, so its folder's
-    /// mods are in use.
-    pub fn running_in(&self, mc_version: &str) -> bool {
-        self.open.iter().any(|game| game.mc_version == mc_version)
+    /// True when a game is open in that instance, so its folder's mods are
+    /// in use.
+    pub fn running_in(&self, instance: &str) -> bool {
+        self.open.iter().any(|game| game.instance == instance)
     }
 
     /// True when the account has an open game or a game being prepared: in
@@ -119,6 +146,10 @@ mod tests {
 
     fn miguel() -> Account {
         Account { uuid: Uuid::from_u128(1), name: "Miguel".into(), kind: AccountKind::Microsoft }
+    }
+
+    fn instance(id: &str) -> Instance {
+        Instance::new(id.into(), format!("Instância {id}"), "1.21.11".into())
     }
 
     fn alt() -> Account {
@@ -141,7 +172,7 @@ mod tests {
     fn an_account_opens_one_game() {
         let mut games = Games::default();
         games.begin_launch(&miguel()).unwrap();
-        let game = games.opened(miguel(), "1.21.11".into());
+        let game = games.opened(miguel(), &instance("a"));
         assert_eq!(game.id, 1);
         assert!(!games.is_preparing());
         assert_eq!(games.begin_launch(&miguel()), Err(Refusal::AccountInUse("Miguel".into())));
@@ -153,7 +184,7 @@ mod tests {
     fn mods_wait_for_every_game_to_close() {
         let mut games = Games::default();
         games.begin_launch(&miguel()).unwrap();
-        games.opened(miguel(), "1.21.11".into());
+        games.opened(miguel(), &instance("a"));
         assert_eq!(games.begin_mods(), Err(Refusal::GamesOpen));
         assert!(!games.is_preparing());
         games.closed(1);
@@ -164,11 +195,11 @@ mod tests {
     #[test]
     fn ids_are_never_reused_and_closing_twice_is_nothing() {
         let mut games = Games::default();
-        assert_eq!(games.opened(miguel(), "1.21.11".into()).id, 1);
+        assert_eq!(games.opened(miguel(), &instance("a")).id, 1);
         assert_eq!(games.closed(1).map(|game| game.account), Some(miguel()));
         assert_eq!(games.closed(1), None);
         assert_eq!(games.closed(99), None);
-        assert_eq!(games.opened(miguel(), "1.21.11".into()).id, 2);
+        assert_eq!(games.opened(miguel(), &instance("a")).id, 2);
         assert_eq!(games.open().len(), 1);
     }
 
@@ -187,19 +218,48 @@ mod tests {
         games.finish();
 
         games.begin_launch(&miguel()).unwrap();
-        games.opened(miguel(), "1.21.11".into());
+        games.opened(miguel(), &instance("a"));
         assert!(games.has_account(miguel().uuid));
         games.closed(1);
         assert!(!games.has_account(miguel().uuid));
     }
 
     #[test]
-    fn running_in_looks_at_the_version() {
+    fn a_game_knows_its_instance() {
         let mut games = Games::default();
-        games.opened(miguel(), "1.21.11".into());
-        assert!(games.running_in("1.21.11"));
-        assert!(!games.running_in("26.4"));
+        let game = games.opened(miguel(), &instance("a"));
+        assert_eq!((game.instance.as_str(), game.instance_name.as_str(), game.mc_version.as_str()), ("a", "Instância a", "1.21.11"));
         assert!(games.has_account(miguel().uuid));
         assert!(!games.has_account(alt().uuid));
+    }
+
+    #[test]
+    fn games_of_different_instances_of_the_same_version_do_not_share() {
+        let mut games = Games::default();
+        games.opened(miguel(), &instance("a"));
+        assert!(games.running_in("a"));
+        assert!(!games.running_in("b"), "same Minecraft version, another folder");
+        assert!(!games.running_in("1.21.11"), "the version is not what is looked at");
+    }
+
+    #[test]
+    fn an_instance_in_use_is_not_deleted() {
+        let mut games = Games::default();
+        games.begin_launch(&miguel()).unwrap();
+        assert_eq!(games.begin_delete(&instance("a")), Err(Refusal::Busy));
+        assert_eq!(games.begin_delete(&instance("b")), Err(Refusal::Busy), "one thing at a time");
+        games.opened(miguel(), &instance("a"));
+
+        assert_eq!(games.begin_delete(&instance("a")), Err(Refusal::InstanceInUse("Instância a".into())));
+        assert!(!games.is_preparing());
+        assert_eq!(
+            Refusal::InstanceInUse("Instância a".into()).to_string(),
+            "Feche o jogo aberto em Instância a antes de apagar a instância."
+        );
+
+        assert_eq!(games.begin_delete(&instance("b")), Ok(()), "a game open elsewhere does not hold this one");
+        assert_eq!(games.begin_launch(&alt()), Err(Refusal::Busy));
+        games.finish();
+        assert_eq!(games.begin_launch(&alt()), Ok(()));
     }
 }

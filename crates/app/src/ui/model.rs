@@ -314,7 +314,14 @@ mod tests {
     }
 
     fn game(id: GameId, account: Account) -> GameInfo {
-        GameInfo { id, account, mc_version: "1.21.11".into(), started: Instant::now() }
+        GameInfo {
+            id,
+            account,
+            instance: "1.21.11".into(),
+            instance_name: "Minecraft 1.21.11".into(),
+            mc_version: "1.21.11".into(),
+            started: Instant::now(),
+        }
     }
 
     fn log(game: Option<GameId>, line: &str) -> Event {

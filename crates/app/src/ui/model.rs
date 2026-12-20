@@ -204,7 +204,6 @@ impl Model {
 }
 
 /// How long ago something happened, the way a person would say it.
-#[cfg_attr(not(test), expect(dead_code, reason = "no screen shows when a game opened yet"))]
 pub fn ago(elapsed: Duration) -> String {
     let minutes = elapsed.as_secs() / 60;
     match minutes {

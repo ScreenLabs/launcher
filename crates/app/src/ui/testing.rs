@@ -36,6 +36,8 @@ impl TestApp {
         // `SCREEN_LAUNCHER_TAB` must not decide where a test starts.
         app.tab = Tab::Play;
         app.mods_view = mods::View::Installed;
+        // A ping would reach the network: this one is always just done.
+        app.last_ping = Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
         // What the backend says at start-up, so it can't undo what a test sets.
         app.wait_for(|event| matches!(event, Event::Accounts { .. }));
         TestApp { app, _folder: folder }
@@ -150,4 +152,18 @@ pub fn button<'h>(harness: &'h Harness<'_, Option<TestApp>>, label: &'h str) -> 
 
 pub fn is_enabled(node: &egui_kittest::Node<'_>) -> bool {
     !node.accesskit_node().is_disabled()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_test_app_never_pings() {
+        let ctx = egui::Context::default();
+        let test = TestApp::new(&ctx);
+        let far = Instant::now() + Duration::from_secs(60 * 60 * 24);
+        assert!(test.app.last_ping > far, "a ping would reach the network");
+        assert_eq!(test.app.last_ping.elapsed(), Duration::ZERO);
+    }
 }

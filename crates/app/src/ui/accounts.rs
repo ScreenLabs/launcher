@@ -57,6 +57,7 @@ fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     }
     if ui.button("+ Conta offline").clicked() {
         app.tab = Tab::Settings;
+        app.focus_nick = true;
         ui.close();
     }
     if ui.button("Gerenciar contas").clicked() {
@@ -101,6 +102,8 @@ fn check_mark(ui: &mut egui::Ui, selected: bool) {
 /// The "Contas" card of the Settings screen.
 pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
     let rows = rows(&app.model);
+    let login_url = app.model.login_url.clone();
+    let focus = std::mem::take(&mut app.focus_nick);
     let mut remove = None;
     let mut login = false;
     settings::section(ui, "Contas", "A conta marcada é a que o botão Jogar usa.", |_| {}, |ui| {
@@ -128,8 +131,11 @@ pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
         ui.separator();
         if app.microsoft_login {
             login = ui.button("Adicionar conta Microsoft").clicked();
+            if let Some(url) = &login_url {
+                ui.horizontal(|ui| login_link(ui, url));
+            }
         }
-        nick_form(app, ui, "Adicionar conta offline");
+        nick_form(app, ui, "Adicionar conta offline", focus);
     });
     if let Some(uuid) = remove {
         app.backend.send(Command::RemoveAccount(uuid));
@@ -139,9 +145,19 @@ pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
+/// While the Microsoft page is open: its link, for when the browser did not
+/// show up, and what to do there.
+pub fn login_link(ui: &mut egui::Ui, url: &str) {
+    if ui.add(theme::hero_quiet_button("Copiar o link")).clicked() {
+        ui.ctx().copy_text(url.to_string());
+    }
+    ui.add(egui::Label::new(theme::text("Abri a página da Microsoft no navegador. É só terminar por lá!", 14.0)).wrap());
+}
+
 /// A nick field and a `button` that creates an offline account with it.
 /// Enter in the field counts as the button. True when an account was asked for.
-pub fn nick_form(app: &mut App, ui: &mut egui::Ui, button: &str) -> bool {
+/// `focus` brings the field into view and puts the typing there.
+pub fn nick_form(app: &mut App, ui: &mut egui::Ui, button: &str, focus: bool) -> bool {
     let mut submitted = false;
     ui.vertical(|ui| {
         let check = ui
@@ -151,6 +167,10 @@ pub fn nick_form(app: &mut App, ui: &mut egui::Ui, button: &str) -> bool {
                     .margin(Margin::symmetric(12, 8))
                     .desired_width(220.0);
                 let field = ui.add(field);
+                if focus {
+                    field.request_focus();
+                    field.scroll_to_me(Some(Align::Center));
+                }
                 let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 let check = nick_check(&app.model.accounts, &app.nick_text);
                 let clicked = ui.add_enabled(check.ready, theme::primary_button(button)).clicked();
@@ -405,7 +425,46 @@ mod tests {
         button(&harness, "+ Conta offline").click();
         harness.run_steps(3);
         assert!(app(&mut harness).tab == Tab::Settings);
-        nick_field(&harness);
+        // The field is under the fold: it is brought into view and takes the typing.
+        assert!(nick_field(&harness).is_focused());
+        assert!(!app(&mut harness).focus_nick, "only once");
+        nick_field(&harness).type_text("Alt_01");
+        harness.run_steps(2);
+        assert_eq!(app(&mut harness).nick_text, "Alt_01");
+    }
+
+    #[test]
+    fn gerenciar_contas_leaves_the_focus_alone() {
+        let mut harness = harness(window, |_| {});
+        harness.run_steps(2);
+        button(&harness, "Sem conta").click();
+        harness.run_steps(2);
+        button(&harness, "Gerenciar contas").click();
+        harness.run_steps(3);
+        assert!(!nick_field(&harness).is_focused());
+    }
+
+    #[test]
+    fn settings_offer_the_login_link_while_the_page_is_open() {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Settings;
+            with_accounts(app, &[offline("Alt_01")]);
+            app.model.login_url = Some("https://login.example/abc".into());
+        });
+        harness.run_steps(2);
+        button(&harness, "Adicionar conta Microsoft");
+        assert!(is_enabled(&button(&harness, "Copiar o link")));
+        assert_eq!(count(&harness, "Abri a página da Microsoft no navegador. É só terminar por lá!"), 1);
+    }
+
+    #[test]
+    fn settings_without_the_login_page_have_no_link() {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Settings;
+            with_accounts(app, &[offline("Alt_01")]);
+        });
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Copiar o link"), 0);
     }
 
     #[test]

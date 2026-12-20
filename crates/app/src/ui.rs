@@ -100,6 +100,9 @@ struct App {
     nick_text: String,
     /// The nick field is open on the Play screen.
     offline_form: bool,
+    /// The Settings nick field scrolls into view and takes the focus the next
+    /// time it is drawn ("+ Conta offline" in the menu leads there).
+    focus_nick: bool,
     /// [`MICROSOFT_LOGIN`], kept here so tests can draw the screens of a build without it.
     microsoft_login: bool,
 }
@@ -133,6 +136,7 @@ impl App {
             java_text: String::new(),
             nick_text: String::new(),
             offline_form: false,
+            focus_nick: false,
             microsoft_login: MICROSOFT_LOGIN,
         }
     }

@@ -9,7 +9,7 @@ use std::{
     },
 };
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use schema::{
     assets_index::AssetsIndex,
     java_runtime_component::{JavaRuntimeComponentFile, JavaRuntimeComponentManifest},
@@ -143,7 +143,7 @@ pub(crate) async fn fetch_all(
         let client = client.clone();
         async move { fetch_one(&client, &fetch).await }
     });
-    let mut downloads = futures::stream::iter(downloads).buffer_unordered(PARALLEL_DOWNLOADS);
+    let mut downloads = futures_util::stream::iter(downloads).buffer_unordered(PARALLEL_DOWNLOADS);
     while let Some(result) = downloads.next().await {
         result?;
         progress(ProgressUpdate { label, done: done.fetch_add(1, Ordering::Relaxed) + 1, total });

@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use eframe::egui::{self, Align, Layout, RichText};
-use launcher::backend::{Command, RunState};
+use launcher::backend::Command;
 
 use super::{App, heading};
 use crate::theme;
@@ -117,7 +117,7 @@ fn folder(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn account(app: &mut App, ui: &mut egui::Ui) {
-    let idle = app.model.state == RunState::Idle;
+    let idle = app.model.idle();
     let detail = match app.model.selected_account() {
         Some(account) => format!("Você entrou como {}.", account.name),
         None => "Você ainda não entrou. O botão fica na tela Jogar.".to_string(),

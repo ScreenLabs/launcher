@@ -3,7 +3,7 @@
 use eframe::egui::{self, Align, Layout};
 use launcher::{
     account::MICROSOFT_LOGIN,
-    backend::{Command, RunState},
+    backend::Command,
 };
 
 use super::App;
@@ -36,8 +36,10 @@ fn hero(app: &App, ui: &mut egui::Ui) {
 }
 
 fn action(app: &mut App, ui: &mut egui::Ui) {
-    match app.model.state {
-        RunState::Preparing => {
+    let selected = app.model.selected_account().map(|account| account.uuid);
+    let open_game = selected.and_then(|uuid| app.model.game_of(uuid)).map(|game| game.id);
+    match open_game {
+        _ if app.model.preparing => {
             ui.vertical(|ui| {
                 let Some(progress) = app.model.progress.clone() else {
                     ui.label(theme::bold("Preparando…", 17.0));
@@ -54,18 +56,18 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
                 ui.add_space(8.0);
             });
         },
-        RunState::Running => {
+        Some(id) => {
             if ui.add(theme::hero_quiet_button("Fechar jogo")).clicked() {
-                app.backend.send(Command::Kill);
+                app.backend.send(Command::Kill(id));
             }
             ui.label(theme::bold("Jogando…", 17.0));
             hint(ui, "O Minecraft está aberto. Boa partida!");
         },
-        RunState::Idle if needs_login(app) && !MICROSOFT_LOGIN => {
+        None if needs_login(app) && !MICROSOFT_LOGIN => {
             ui.add_enabled(false, theme::hero_button("Entrar com Microsoft", 240.0));
             hint(ui, "O login com a Microsoft chega numa próxima versão.");
         },
-        RunState::Idle if needs_login(app) => {
+        None if needs_login(app) => {
             if ui.add(theme::hero_button("Entrar com Microsoft", 240.0)).clicked() {
                 app.backend.send(Command::Login);
             }
@@ -81,9 +83,11 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
                 },
             }
         },
-        RunState::Idle => {
-            if ui.add(theme::hero_button(if app.model.config.connect_on_launch { "Jogar no Screen" } else { "Abrir Minecraft" }, 200.0)).clicked() {
-                app.backend.send(Command::Play { connect: app.model.config.connect_on_launch });
+        None => {
+            if ui.add(theme::hero_button(if app.model.config.connect_on_launch { "Jogar no Screen" } else { "Abrir Minecraft" }, 200.0)).clicked()
+                && let Some(account) = selected
+            {
+                app.backend.send(Command::Play { account, connect: app.model.config.connect_on_launch });
             }
             let hint = if app.model.config.connect_on_launch {
                 format!("Conexão direta com {}", app.pack.server.address)
@@ -118,7 +122,7 @@ fn option(ui: &mut egui::Ui, title: &str, detail: &str, control: impl FnOnce(&mu
 }
 
 fn options(app: &mut App, ui: &mut egui::Ui) {
-    let idle = app.model.state == RunState::Idle;
+    let unlocked = !app.model.preparing;
     let current = app.mc_version();
     let mut chosen = current.clone();
     let mut connect = app.model.config.connect_on_launch;
@@ -127,7 +131,7 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
         option(ui, "Versão do Minecraft", "Cada versão tem a própria pasta, com mundos e opções.", |ui| {
-            ui.add_enabled_ui(idle, |ui| {
+            ui.add_enabled_ui(unlocked, |ui| {
                 egui::ComboBox::from_id_salt("versao").width(120.0).selected_text(&current).show_ui(ui, |ui| {
                     for version in &app.pack.versions {
                         ui.selectable_value(&mut chosen, version.clone(), version);
@@ -137,7 +141,7 @@ fn options(app: &mut App, ui: &mut egui::Ui) {
         });
         ui.separator();
         option(ui, "Entrar direto no servidor", &format!("O jogo abre e já conecta em {address}."), |ui| {
-            ui.add_enabled_ui(idle, |ui| toggle(ui, &mut connect, "Entrar direto no servidor"));
+            ui.add_enabled_ui(unlocked, |ui| toggle(ui, &mut connect, "Entrar direto no servidor"));
         });
     });
 

@@ -83,7 +83,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             Ok(())
         },
         Some("prepare") => {
-            let prepared = backend::prepare(&client, &dirs, &pack, &config, &progress_printer()).await.map_err(text)?;
+            let prepared = backend::prepare(&client, &dirs, &pack, &config, false, &progress_printer()).await.map_err(text)?;
             println!("pronto: Minecraft {} em {}", prepared.mc_version, prepared.instance.display());
             println!("  java:        {}", prepared.files.java.display());
             println!("  bibliotecas: {}", prepared.files.classpath.len());
@@ -110,7 +110,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             };
             let connect = !flags.contains(&"--no-connect");
             let mut launched =
-                backend::prepare_and_launch(&client, &dirs, &pack, &config, &session, connect, &progress_printer())
+                backend::prepare_and_launch(&client, &dirs, &pack, &config, &session, connect, false, &progress_printer())
                     .await
                     .map_err(text)?;
             println!("jogo iniciado (Minecraft {})", launched.mc_version);

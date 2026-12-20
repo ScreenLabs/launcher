@@ -14,7 +14,7 @@ use std::{
 use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke, StrokeKind};
 use launcher::{
     account::IS_DEV_CLIENT_ID,
-    backend::{Backend, Command, Event, RunState},
+    backend::{Backend, Command, Event},
     dirs::Dirs,
     pack::{Pack, Published},
     update::Outcome,
@@ -136,7 +136,7 @@ impl App {
 
     fn take_events(&mut self) {
         for line in crate::logbuf::LAUNCHER_LOG.take() {
-            self.model.apply(Event::Log(line));
+            self.model.apply(Event::Log { game: None, line });
         }
         while let Some(event) = self.backend.poll() {
             match &event {
@@ -193,7 +193,7 @@ impl App {
             Some(Outcome::Installed { version }) => {
                 ui.add_space(8.0);
                 ui.label(theme::text(format!("v{version} instalada"), 12.5).color(theme::white(0xd8)));
-                let idle = self.model.state == RunState::Idle;
+                let idle = self.model.idle();
                 let restart = ui
                     .add_enabled(idle, theme::menu_button("Reiniciar para atualizar", width))
                     .on_disabled_hover_text("Feche o jogo primeiro");

@@ -1,7 +1,7 @@
 //! What the pack installs, what the player added, and the Modrinth search.
 
 use eframe::egui::{self, Align, Layout};
-use launcher::backend::{Command, RunState};
+use launcher::backend::Command;
 
 use super::{App, heading, progress, segmented, tag};
 use crate::theme;
@@ -19,7 +19,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     });
     app.mods_view = view;
 
-    if app.model.state == RunState::Preparing {
+    if app.model.preparing {
         progress(ui, &app.model);
     }
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
@@ -45,7 +45,7 @@ fn row(ui: &mut egui::Ui, first: bool, title: &str, detail: &str, right: impl Fn
 }
 
 fn installed(app: &mut App, ui: &mut egui::Ui) {
-    let idle = app.model.state == RunState::Idle;
+    let idle = app.model.idle();
     let extras = app.model.config.extra_mods.clone();
     let mut remove = None;
 
@@ -110,7 +110,7 @@ fn installed(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn search(app: &mut App, ui: &mut egui::Ui) {
-    let idle = app.model.state == RunState::Idle;
+    let idle = app.model.idle();
     let mut submit = false;
     let mut add = None;
     let mut more = false;

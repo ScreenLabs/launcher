@@ -46,8 +46,9 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   do Minecraft, mods, texturas, shaders, mundos e opções próprios. A tela
   Instâncias lista todas, cria (nome e versão) e, dentro de cada uma, mostra os
   mods, as texturas, os shaders, os mundos e os ajustes dela (renomear, memória
-  própria, abrir a pasta, apagar). Jogar, Mods, Texturas e Shaders valem para a
-  instância selecionada.
+  própria, abrir a pasta, apagar). Na tela Jogar, escolha a instância ao lado do
+  botão de iniciar o jogo. Em Ajustes, abra o diretório base do launcher,
+  gerencie contas e defina os padrões de memória e Java.
 - Uma instância pode ser de qualquer release do Minecraft a partir da 1.19 que
   o Fabric marca como estável. O pack da rede só entra nas versões que ele
   lista (veja [O pack](#o-pack)): fora delas a instância começa só com o
@@ -83,7 +84,7 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   de cada arquivo.
 - Instala os mods do pack e os que você escolher na busca do Modrinth. Só
   aparecem mods de Fabric com versão para o Minecraft da instância.
-- As abas Mods, Texturas e Shaders têm listas de instalados e buscas
+- Dentro de cada instância, as abas Mods, Texturas e Shaders têm listas de instalados e buscas
   separadas no Modrinth. Texturas vão para `resourcepacks/` e shaders para
   `shaderpacks/` da pasta da instância. Com um shader na lista, o
   Iris (o mod que desenha shaders) e o que ele precisa entram sozinhos nos
@@ -453,7 +454,7 @@ releases `v…` são marcadas como "latest" no GitHub, o que também dá um ende
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
 (e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esses endereços valem desde a
-`v0.1.0`; a "latest" do repositório hoje é a `v0.5.0`. Uma release criada à mão e marcada
+`v0.1.0`; a "latest" do repositório hoje é a `v0.5.1`. Uma release criada à mão e marcada
 como "latest" corta a atualização, até a próxima `v…`. O workflow não refaz uma
 release que já existe: o que muda no launcher só chega aos jogadores com uma
 versão nova em `Cargo.toml`.

@@ -1,4 +1,4 @@
-//! Memory, Java, the game folder and the accounts.
+//! Memory, Java, the launcher folder and the accounts.
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use super::{App, accounts, heading};
 use crate::theme;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    heading(ui, "Ajustes", "Memória, Java, pasta do jogo e contas.", |_| {});
+    heading(ui, "Ajustes", "Padrões das instâncias, diretório base e contas.", |_| {});
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         memory(app, ui);
         ui.add_space(4.0);
@@ -48,7 +48,7 @@ fn memory(app: &mut App, ui: &mut egui::Ui) {
     let mut changed = false;
     section(
         ui,
-        "Memória do jogo",
+        "Memória padrão",
         "O padrão das instâncias; cada uma pode ter um valor próprio. 4096 MB dá conta do pack.",
         |_| {},
         |ui| {
@@ -70,7 +70,7 @@ fn java(app: &mut App, ui: &mut egui::Ui) {
 
     section(
         ui,
-        "Java",
+        "Java padrão",
         "Só mexa aqui se quiser usar um Java seu: o caminho completo do executável.",
         |_| {},
         |ui| {
@@ -93,16 +93,15 @@ fn java(app: &mut App, ui: &mut egui::Ui) {
 }
 
 fn folder(app: &mut App, ui: &mut egui::Ui) {
-    // Until the first instance is there, the folder they all go in.
-    let folder = app.model.current().map_or_else(|| app.dirs.instances(), |instance| app.dirs.instance(&instance.id));
+    let folder = &app.dirs.root;
     let mut failure = None;
     section(
         ui,
-        "Pasta do jogo",
-        "Mundos, texturas, capturas de tela e opções desta instância ficam aqui.",
+        "Diretório base",
+        "Aqui ficam as instâncias e os arquivos compartilhados do launcher.",
         |ui| {
             if ui.button("Abrir pasta").clicked() {
-                failure = std::fs::create_dir_all(&folder).and_then(|()| open::that(&folder)).err();
+                failure = std::fs::create_dir_all(folder).and_then(|()| open::that(folder)).err();
             }
         },
         |ui| {
@@ -111,7 +110,7 @@ fn folder(app: &mut App, ui: &mut egui::Ui) {
         },
     );
     if let Some(error) = failure {
-        app.model.error = Some(format!("Não consegui abrir a pasta do jogo: {error}"));
+        app.model.error = Some(format!("Não consegui abrir o diretório base: {error}"));
     }
 }
 
@@ -121,19 +120,20 @@ mod tests {
 
     use crate::ui::{
         Tab,
-        testing::{count, harness, instance, window, with_instances},
+        testing::{app, count, harness, instance, window, with_instances},
     };
 
     #[test]
-    fn the_game_folder_is_the_selected_instances() {
+    fn settings_show_the_launcher_root_regardless_of_selection() {
         let mut harness = harness(window, |app| {
             app.tab = Tab::Settings;
             with_instances(app, &[instance("rede-screen", "Rede Screen", "1.21.11"), instance("criativo", "Criativo", "1.20.1")]);
             app.model.selected = Some("criativo".into());
         });
         harness.run_steps(2);
-        assert_eq!(count(&harness, "Mundos, texturas, capturas de tela e opções desta instância ficam aqui."), 1);
-        assert!(harness.query_by_label_contains("criativo").is_some(), "the folder of the selected instance");
+        let root = app(&mut harness).dirs.root.display().to_string();
+        assert!(harness.query_by_label(&root).is_some());
+        assert!(harness.query_by_label_contains("criativo").is_none());
         assert!(harness.query_by_label_contains("rede-screen").is_none());
     }
 

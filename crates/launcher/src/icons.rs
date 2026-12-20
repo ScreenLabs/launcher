@@ -13,7 +13,7 @@ use std::{
     path::PathBuf,
 };
 
-use futures::StreamExt;
+use futures_util::StreamExt;
 use image::{RgbaImage, imageops};
 use serde::Deserialize;
 
@@ -144,7 +144,7 @@ pub async fn load(
         let url = wanted.url.filter(|url| wanted.kept_url.as_ref() != Some(url) && url.starts_with(&modrinth.cdn))?;
         Some((wanted.project, url))
     });
-    futures::stream::iter(downloads)
+    futures_util::stream::iter(downloads)
         .for_each_concurrent(DOWNLOADS_AT_ONCE, |(project, url)| async move {
             match fetch(client, &url).await {
                 Ok(Some(pixels)) => {

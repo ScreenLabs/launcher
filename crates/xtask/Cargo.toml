@@ -6,9 +6,13 @@ license.workspace = true
 description = "What the release workflow runs: the published pack and latest.json. Never shipped to players."
 publish = false
 
+[features]
+default = ["icon"]
+icon = ["dep:image"]
+
 [dependencies]
-launcher.workspace = true
-image = { workspace = true, features = ["ico"] }
+manifest.workspace = true
+image = { workspace = true, features = ["ico"], optional = true }
 serde_json.workspace = true
 
 [dev-dependencies]

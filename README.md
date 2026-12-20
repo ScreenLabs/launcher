@@ -395,7 +395,7 @@ releases `v…` são marcadas como "latest" no GitHub, o que também dá um ende
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
 (e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esses endereços valem desde a
-`v0.1.0`; a "latest" do repositório hoje é a `v0.3.0`. Uma release criada à mão e marcada
+`v0.1.0`; a "latest" do repositório hoje é a `v0.3.1`. Uma release criada à mão e marcada
 como "latest" corta a atualização, até a próxima `v…`. O workflow não refaz uma
 release que já existe: o que muda no launcher só chega aos jogadores com uma
 versão nova em `Cargo.toml`.
@@ -440,7 +440,7 @@ recusado: ele passa pela Microsoft e para depois com 403. A `v0.3.0`
 não diz qual passo recusou; para um ID ainda não aprovado, o conhecido é o
 passo do Minecraft responder 403 com "Invalid app registration". Enquanto for
 assim, ninguém entra com conta Microsoft pelo launcher publicado; conta offline
-funciona. Depois da `v0.3.0` (ainda não publicado) o launcher reconhece essa
+funciona. A partir da `v0.3.1` o launcher reconhece essa
 recusa e avisa que a Mojang ainda não liberou o login, e qualquer outra recusa
 diz qual serviço respondeu e com que código. Isso foi coberto por testes com a
 resposta conhecida da Mojang, não com um login de verdade.
@@ -478,9 +478,9 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 
 - Só o Windows foi usado de verdade até agora. No macOS e no Linux o CI compila
   e roda os testes, mas ninguém abriu a janela nem o jogo neles. O build de
-  release dos três sistemas rodou no CI e gerou a `v0.1.0`, a `v0.2.0` e a `v0.3.0`. Conte com ajustes.
-- O `release.yml` já rodou no `main` e publicou o mod, o pack e as três versões do
-  launcher (`v0.1.0`, `v0.2.0`, `v0.3.0`). A atualização foi provada, no Windows, de ponta a ponta contra um
+  release dos três sistemas rodou no CI e gerou a `v0.1.0`, a `v0.2.0`, a `v0.3.0` e a `v0.3.1`. Conte com ajustes.
+- O `release.yml` já rodou no `main` e publicou o mod, o pack e as quatro versões do
+  launcher (`v0.1.0`, `v0.2.0`, `v0.3.0`, `v0.3.1`). A atualização foi provada, no Windows, de ponta a ponta contra um
   servidor local: baixar, conferir, trocar o executável e reiniciar pelo botão.
   A troca do executável em macOS e Linux só passou pelos testes. Ninguém viu
   ainda um launcher instalado se atualizar sozinho de uma versão publicada
@@ -542,7 +542,7 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   que acontece depois que o clique em Jogar chega ao backend (a sessão, abrir
   o jogo, fechá-lo, um segundo jogo da mesma versão sem mexer nos mods) foi
   lido no código, não rodado. O login Microsoft com duas contas reais nunca
-  foi tentado. A `v0.2.0` e a `v0.3.0` foram publicadas assim.
+  foi tentado. A `v0.2.0`, a `v0.3.0` e a `v0.3.1` foram publicadas assim.
 
 ## De onde vem o código
 

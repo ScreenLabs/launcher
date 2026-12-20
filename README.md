@@ -1,8 +1,9 @@
 # Screen Launcher
 
 Launcher de Minecraft da Rede Screen. Abre o jogo já com o pack da rede (Fabric,
-Simple Voice Chat e o servidor `redescreen.com` na lista), deixa escolher a
-versão e somar mods do Modrinth por cima.
+Simple Voice Chat e o servidor `redescreen.com` na lista), deixa criar várias
+instâncias do jogo, cada uma com a própria versão, e somar mods do Modrinth por
+cima.
 
 É um protótipo: um programa só, e no Windows há um instalador (veja
 [Instalar no Windows](#instalar-no-windows)). Ele se atualiza sozinho e busca o
@@ -41,6 +42,26 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
 
 ## O que ele faz
 
+- Tem instâncias, como o Prism: cada uma é um jogo separado, com nome, versão
+  do Minecraft, mods, texturas, shaders, mundos e opções próprios. A tela
+  Instâncias lista todas, cria (nome e versão) e, dentro de cada uma, mostra os
+  mods, as texturas, os shaders, os mundos e os ajustes dela (renomear, memória
+  própria, abrir a pasta, apagar). Jogar, Mods, Texturas e Shaders valem para a
+  instância selecionada.
+- Uma instância pode ser de qualquer release do Minecraft a partir da 1.19 que
+  o Fabric marca como estável. O pack da rede só entra nas versões que ele
+  lista (veja [O pack](#o-pack)): fora delas a instância começa só com o
+  Fabric, a Rede Screen não é posta na lista de servidores e o jogo abre no
+  menu.
+- Sempre existe uma instância da rede. A primeira se chama `Rede Screen`, na
+  versão padrão do pack. Se o pack mudar de versão e nenhuma instância sua for
+  de uma versão dele, o launcher cria outra e a seleciona; a antiga fica onde
+  está, com os mundos dela. A única instância da rede não pode ser apagada.
+- Apagar uma instância apaga a pasta dela inteira, depois de uma confirmação
+  que diz quantos mundos vão junto, e só com o jogo dela fechado.
+- Quem já usava o launcher não perde nada: as pastas de jogo de antes (uma por
+  versão) viram instâncias chamadas `Minecraft <versão>`, no mesmo lugar, com
+  os mods que tinham sido adicionados.
 - Guarda várias contas, e a marcada é a que o botão Jogar usa. Conta Microsoft:
   o token fica no cofre de senhas do sistema, nunca em arquivo. Conta offline:
   só um nick, sem skin, e não entra em servidor com autenticação ligada
@@ -53,18 +74,18 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   existir uma; sem skin nenhuma fica a inicial do nome. A skin é pedida à Mojang
   (o nick ou o uuid da conta vai na pergunta) e a cabeça fica guardada em
   `heads/` na pasta de dados, para aparecer sem rede.
-- Abre vários jogos ao mesmo tempo, um por conta, na mesma pasta de jogo. Os
-  jogos da mesma versão dividem opções, lista de servidores e mundos, e vale o
-  que o último gravar. Um segundo jogo numa versão que já está aberta não mexe
-  nos mods. Adicionar, remover e atualizar mods, texturas e shaders pede todos
-  os jogos fechados.
+- Abre vários jogos ao mesmo tempo, um por conta. Os jogos da mesma instância
+  dividem opções, lista de servidores e mundos, e vale o que o último gravar.
+  Um segundo jogo numa instância que já está aberta não mexe nos mods.
+  Adicionar, remover e atualizar mods, texturas e shaders pede todos os jogos
+  fechados.
 - Baixa o Minecraft, o Java certo para a versão e o Fabric, conferindo o hash
   de cada arquivo.
 - Instala os mods do pack e os que você escolher na busca do Modrinth. Só
-  aparecem mods de Fabric com versão para o Minecraft escolhido.
+  aparecem mods de Fabric com versão para o Minecraft da instância.
 - As abas Mods, Texturas e Shaders têm listas de instalados e buscas
   separadas no Modrinth. Texturas vão para `resourcepacks/` e shaders para
-  `shaderpacks/` da pasta de jogo daquela versão. Com um shader na lista, o
+  `shaderpacks/` da pasta da instância. Com um shader na lista, o
   Iris (o mod que desenha shaders) e o que ele precisa entram sozinhos nos
   mods. O launcher só baixa: ligar a textura ou o shader é dentro do jogo, em
   Opções.
@@ -73,12 +94,18 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   (`cdn.modrinth.com`) e ficam guardados em `icons/` na pasta de dados, para
   aparecer na hora e sem rede da próxima vez. O que não tem ícone, ou ainda
   não baixou, aparece com a inicial do nome.
-- Coloca a Rede Screen na lista de servidores sem mexer nos outros, e pode
-  entrar direto nela ao abrir o jogo.
+- Nas instâncias da rede, coloca a Rede Screen na lista de servidores sem mexer
+  nos outros, e pode entrar direto nela ao abrir o jogo.
 - Mostra quantos jogadores estão online e os logs do jogo.
 
-Cada versão do Minecraft tem a própria pasta de jogo (mundos, opções, mods). O
-launcher só apaga ou troca um arquivo das pastas `mods`, `resourcepacks` e
+Cada instância é uma pasta em `instances/`, na pasta de dados, com um
+`instance.json` dentro (o nome, a versão do Minecraft, a memória própria e o
+que você adicionou do Modrinth). O nome da pasta nasce do nome da instância e
+não muda mais: renomear troca só o nome que aparece. Uma pasta copiada à mão,
+com o `instance.json` junto, aparece como mais uma instância; uma com o arquivo
+ilegível não é listada nem mexida.
+
+O launcher só apaga ou troca um arquivo das pastas `mods`, `resourcepacks` e
 `shaderpacks` enquanto ele for, byte a byte, o arquivo que o próprio launcher
 baixou. Um arquivo que você colocou ou trocou à mão fica como está, e a aba
 correspondente avisa quando isso acontece. Seus servidores, mundos e opções também
@@ -135,19 +162,28 @@ Pelo terminal dá para usar o mesmo núcleo sem janela:
 
 ```sh
 cargo run -- ping                 # status do servidor
-cargo run -- mods                 # o que o pack instala
+cargo run -- instances            # as instâncias (* marca a selecionada)
+cargo run -- mods                 # o que a instância selecionada recebe
 cargo run -- prepare              # baixa jogo, Java e mods, sem abrir
+cargo run -- prepare criativo     # o mesmo, para outra instância
+cargo run -- prepare 1.20.1       # ou para uma versão do Minecraft
 cargo run -- launch --no-connect  # abre o jogo no menu
 cargo run -- launch --account <nome>  # abre com essa conta (padrão: a selecionada)
 SCREEN_UPDATE_URL=<base> cargo run -- update   # atualiza o launcher (veja Releases e atualização)
 ```
+
+`mods`, `prepare` e `launch` aceitam uma instância: o nome da pasta dela (a
+primeira coluna de `instances`) ou o nome que aparece no launcher. Uma versão
+do Minecraft no lugar usa a instância dessa versão e, em `prepare` e `launch`,
+cria uma chamada `Minecraft <versão>` quando ainda não há nenhuma. Nada disso
+muda qual é a instância selecionada.
 
 Os dados ficam em `%APPDATA%\RedeScreen\ScreenLauncher\data` no Windows,
 `~/Library/Application Support/com.RedeScreen.ScreenLauncher` no macOS e
 `~/.local/share/screenlauncher` no Linux. A variável `SCREEN_LAUNCHER_HOME`
 troca essa pasta, o que serve para testar sem tocar na instalação de verdade.
 
-Em build de desenvolvimento, `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|logs|ajustes`
+Em build de desenvolvimento, `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|logs|ajustes`
 abre a janela direto em outra tela (útil para tirar capturas).
 
 ## O pack
@@ -173,12 +209,16 @@ usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
 }
 ```
 
-- `versions` é a lista que aparece na tela Jogar. Para liberar outra versão,
-  acrescente aqui e confira com `cargo run -- prepare <versão>` se todos os
-  mods do pack têm build para ela.
+- `versions` são as versões do Minecraft em que o pack vale: uma instância de
+  uma delas recebe os mods e o servidor da rede, e as outras não recebem nada
+  do pack. `default_version` é a da instância que o launcher cria para a rede.
+  Para o pack valer em outra versão, acrescente aqui e confira com
+  `cargo run -- prepare <versão>` se todos os mods do pack têm build para ela.
+  Tirar uma versão daqui não apaga nada de ninguém: as instâncias dela seguem
+  existindo, sem o pack.
 - `mods` são projetos do Modrinth (slug ou id). O launcher escolhe o build mais
   novo para a versão do jogo (release, senão beta) e guarda a escolha em
-  `pack.lock.json` na pasta do jogo. Para fixar um build, use
+  `pack.lock.json` na pasta da instância. Para fixar um build, use
   `{ "modrinth": "simple-voice-chat", "version": "fabric-1.21.11-2.6.22" }`
   (o número da versão, como aparece no Modrinth).
 - `"minecraft": [...]` num mod limita em quais versões do jogo ele entra. Sem
@@ -278,11 +318,13 @@ encosta no Minecraft fica em `menu`, `ui`, `net`, `mixin` e `dev`.
 
 ### Testar no jogo
 
-O launcher já instala o mod publicado na instância 1.21.11. Para testar um
+O launcher já instala o mod publicado nas instâncias da 1.21.11. Para testar um
 build seu, copie o jar por cima do que está na pasta `mods` da instância (no
-Windows, `%APPDATA%\RedeScreen\ScreenLauncher\data\instances\1.21.11\mods`) e
-abra o jogo. O launcher percebe que o arquivo não é mais o que ele baixou,
-deixa como está e avisa na aba Mods. O mod precisa do Fabric API, que o pack
+Windows, `%APPDATA%\RedeScreen\ScreenLauncher\data\instances\<pasta>\mods`; a
+pasta é `rede-screen` numa instalação nova, `1.21.11` em quem já usava o
+launcher, e `cargo run -- instances` mostra a de cada uma) e abra o jogo. O
+launcher percebe que o arquivo não é mais o que ele baixou, deixa como está e
+avisa na aba Mods. O mod precisa do Fabric API, que o pack
 já instala nessa versão.
 
 Para olhar o menu sem clicar em nada, o mod lê estas variáveis de ambiente. As
@@ -531,6 +573,33 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   automática troca o executável e não mexe nela.
 - O SmartScreen avisa ao abrir o instalador também, porque nada é assinado.
 - Só Fabric e só Modrinth.
+- Instâncias: nenhuma das telas novas foi vista numa janela. A tela
+  Instâncias, a janelinha de criar, o que há dentro de uma instância (mods,
+  mundos, ajustes, apagar) e a tela Jogar com o seletor de instância só
+  passaram pelos testes automáticos sem janela. As capturas deste README são
+  de antes: a tela Jogar ainda aparece com "Versão do Minecraft".
+- Nenhum jogo foi aberto numa instância, nem da rede nem de fora do pack. O
+  que rodou de verdade, pelo terminal no Windows e numa pasta de dados
+  separada, foi o `prepare` de 1.19.4, 1.20.1, 1.20.6, 1.21.1 e 1.21.11: as
+  quatro primeiras baixaram jogo, Java (17 nas duas primeiras, 21 nas outras)
+  e Fabric, sem mod nenhum e sem lista de servidores; a 1.21.11 veio com os
+  mods do pack e a Rede Screen na lista. Se o jogo abre de fato numa versão
+  fora do pack, ninguém viu.
+- A passagem das pastas de antes para instâncias só rodou em testes, com
+  pastas montadas para isso. Ninguém abriu o launcher novo por cima de uma
+  instalação de verdade.
+- O piso é a 1.19. Versões mais antigas pedem o que o launcher ainda não faz
+  (extrair as bibliotecas nativas, Java 8 e 16), então não são oferecidas.
+  Snapshots também não. A lista de versões vem da Mojang e do Fabric e fica
+  guardada em `meta/`; sem internet e sem essa cópia, só as versões do pack
+  aparecem.
+- Mundos são só listados (nome e quando foram mexidos): copiar, renomear ou
+  apagar um mundo é pela pasta. Não dá para mudar a versão de uma instância,
+  duplicar, importar nem exportar. Mods de outras fontes (CurseForge) e outros
+  loaders (Forge, NeoForge, Quilt) seguem de fora.
+- Apagar uma instância não passa pela lixeira: a pasta some de vez. Se apagar
+  falhar no meio (um arquivo em uso), o que sobrou da pasta pode voltar a
+  aparecer como instância na próxima abertura.
 - Conferimos os ícones nas buscas de Mods, Texturas e Shaders no Windows.
   Um ícone animado mostra só
   o primeiro quadro. Abrindo o launcher sem internet, o que ainda não tem
@@ -553,14 +622,14 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 - O launcher só acompanha os jogos que ele mesmo abriu naquela sessão. Feche os
   jogos antes de reabrir o launcher: um jogo aberto por uma sessão anterior não
   aparece em "Abertos agora" e não conta para a trava dos mods.
-- Cada jogo usa a memória definida em Ajustes: três jogos com 4096 MB pedem
-  12 GB.
+- Cada jogo usa a memória da instância dele (a de Ajustes, quando a instância
+  não tem uma própria): três jogos com 4096 MB pedem 12 GB.
 - As telas de contas e de vários jogos só foram exercitadas por testes
   automáticos que desenham as telas sem janela (cliques e digitação simulados,
   com o backend de verdade numa pasta temporária). Ninguém olhou essas telas na
   janela. Nenhum jogo foi aberto pelo caminho novo de abertura, nem um só: o
   que acontece depois que o clique em Jogar chega ao backend (a sessão, abrir
-  o jogo, fechá-lo, um segundo jogo da mesma versão sem mexer nos mods) foi
+  o jogo, fechá-lo, um segundo jogo da mesma instância sem mexer nos mods) foi
   lido no código, não rodado. O login Microsoft com duas contas reais nunca
   foi tentado. A `v0.2.0`, a `v0.3.0`, a `v0.3.1` e a `v0.4.0` foram publicadas assim.
 

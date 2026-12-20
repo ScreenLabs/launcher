@@ -17,3 +17,6 @@ tokio.workspace = true
 eframe.workspace = true
 open.workspace = true
 image.workspace = true
+
+[build-dependencies]
+winresource.workspace = true

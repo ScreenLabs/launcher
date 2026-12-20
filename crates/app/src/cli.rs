@@ -103,10 +103,8 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             println!("  java:        {}", prepared.files.java.display());
             println!("  bibliotecas: {}", prepared.files.classpath.len());
             print_lock(&prepared.lock);
-            match servers::list_servers(&prepared.folder.join("servers.dat")) {
-                Some(list) => println!("  servidores:  {}", list.iter().map(|(n, ip)| format!("{n} ({ip})")).collect::<Vec<_>>().join(", ")),
-                None => println!("  servidores:  (lista ilegível)"),
-            }
+            let listed = servers::list_servers(&prepared.folder.join("servers.dat"));
+            println!("{}", servers_line(pack.covers(&prepared.instance.minecraft), listed));
             Ok(())
         },
         Some("launch") => {
@@ -234,6 +232,17 @@ async fn choose_instance(
     Ok((instance, options_from))
 }
 
+/// The line of `prepare` about the game's server list. Only an instance the
+/// pack covers has one written by the launcher.
+fn servers_line(covered: bool, listed: Option<Vec<(String, String)>>) -> String {
+    let said = match (covered, listed) {
+        (false, _) => "(o pack não vale nesta versão: a lista do jogo não é mexida)".to_string(),
+        (true, Some(list)) => list.iter().map(|(name, address)| format!("{name} ({address})")).collect::<Vec<_>>().join(", "),
+        (true, None) => "(lista ilegível)".to_string(),
+    };
+    format!("  servidores:  {said}")
+}
+
 /// One line per instance for the `instances` command: `*` on the selected
 /// one, its folder, its name, its Minecraft version, and whether the pack
 /// goes into it.
@@ -342,6 +351,16 @@ mod tests {
             ["  rede-screen  Rede Screen  1.21.11  (Rede Screen)", "* criativo     Criativo     1.20.1"]
         );
         assert!(instance_lines(&[], None, &pack).is_empty());
+    }
+
+    #[test]
+    fn the_servers_line_tells_an_untouched_list_from_a_broken_one() {
+        let list = vec![("Rede Screen".to_string(), "redescreen.com".to_string()), ("Outro".to_string(), "exemplo.com".to_string())];
+        assert_eq!(servers_line(true, Some(list.clone())), "  servidores:  Rede Screen (redescreen.com), Outro (exemplo.com)");
+        assert_eq!(servers_line(true, None), "  servidores:  (lista ilegível)");
+        // Outside the pack the launcher writes no list: there being none is not a fault.
+        assert_eq!(servers_line(false, None), "  servidores:  (o pack não vale nesta versão: a lista do jogo não é mexida)");
+        assert_eq!(servers_line(false, Some(list)), "  servidores:  (o pack não vale nesta versão: a lista do jogo não é mexida)");
     }
 }
 

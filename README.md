@@ -434,9 +434,16 @@ O último gera o ícone do executável e do instalador a partir do logo; o
 
 O login precisa de um ID de aplicativo registrado na Microsoft (Azure) e
 aprovado pela Mojang para a API do Minecraft. O segredo `SCREEN_MSA_CLIENT_ID`
-está definido no repositório e a `v0.1.0` foi publicada com ele. Não se sabe
-daqui se a Mojang já aprovou esse ID; sem a aprovação, o login com a conta
-Microsoft não funciona no jogo.
+está definido no repositório e as versões publicadas saem com ele. O pedido de
+aprovação foi enviado à Mojang em 19/12/2026 e, na `v0.3.0`, o login continuava
+recusado: ele passa pela Microsoft e para depois com 403. A `v0.3.0`
+não diz qual passo recusou; para um ID ainda não aprovado, o conhecido é o
+passo do Minecraft responder 403 com "Invalid app registration". Enquanto for
+assim, ninguém entra com conta Microsoft pelo launcher publicado; conta offline
+funciona. Depois da `v0.3.0` (ainda não publicado) o launcher reconhece essa
+recusa e avisa que a Mojang ainda não liberou o login, e qualquer outra recusa
+diz qual serviço respondeu e com que código. Isso foi coberto por testes com a
+resposta conhecida da Mojang, não com um login de verdade.
 
 - Build de desenvolvimento (`cargo run`): usa o ID do Pandora Launcher só para
   dar para testar na sua máquina. A janela avisa com "build de desenvolvimento".

@@ -46,12 +46,25 @@ pub enum AccountError {
     Secret(#[from] SecretStorageError),
     #[error("a Microsoft recusou o login: {0}")]
     Microsoft(#[from] MsaAuthorizationError),
+    /// Mojang has not approved the application id this build logs in with.
+    /// Trying again changes nothing, so the message points at what works.
+    #[error("a Mojang ainda não liberou este launcher para o login com a conta Microsoft; por enquanto, use uma conta offline")]
+    AppNotApproved,
     #[error("falha ao falar com o Xbox ou com o Minecraft: {0}")]
-    Xbox(#[from] XboxAuthenticateError),
+    Xbox(#[source] XboxAuthenticateError),
     #[error("falha ao receber a resposta do login no navegador: {0}")]
     Redirect(#[from] ProcessAuthorizationError),
     #[error("erro de disco: {0}")]
     Io(#[from] std::io::Error),
+}
+
+impl From<XboxAuthenticateError> for AccountError {
+    fn from(error: XboxAuthenticateError) -> Self {
+        match error {
+            XboxAuthenticateError::AppNotApproved => Self::AppNotApproved,
+            other => Self::Xbox(other),
+        }
+    }
 }
 
 /// Walks the chain Microsoft → Xbox Live → XSTS → Minecraft from wherever
@@ -119,7 +132,7 @@ pub async fn login(client: &reqwest::Client, open_url: impl FnOnce(&str)) -> Res
     };
     let token = minecraft_token(&mut authenticator, &mut credentials).await?;
     let profile = match authenticator.get_minecraft_profile(&token).await {
-        Err(XboxAuthenticateError::NonOkHttpStatus(status)) if status == reqwest::StatusCode::NOT_FOUND => {
+        Err(XboxAuthenticateError::NonOkHttpStatus(_, status)) if status == reqwest::StatusCode::NOT_FOUND => {
             return Err(AccountError::NoMinecraft);
         },
         other => other?,
@@ -212,5 +225,20 @@ mod tests {
         assert_eq!((session.name.as_str(), session.uuid, session.access_token.as_str()), ("Alt_01", account.uuid, OFFLINE_TOKEN));
         assert_eq!(session.kind, AccountKind::Offline);
         forget(&account).await.unwrap();
+    }
+    #[test]
+    fn an_unapproved_application_has_a_message_of_its_own() {
+        let error = AccountError::from(XboxAuthenticateError::AppNotApproved);
+        assert!(matches!(error, AccountError::AppNotApproved), "{error:?}");
+        let text = error.to_string();
+        assert!(text.contains("Mojang") && text.contains("conta offline"), "{text}");
+    }
+
+    #[test]
+    fn another_refusal_says_which_service_answered() {
+        let refusal = XboxAuthenticateError::NonOkHttpStatus(auth::authenticator::XSTS, reqwest::StatusCode::UNAUTHORIZED);
+        let error = AccountError::from(refusal);
+        assert!(matches!(error, AccountError::Xbox(_)), "{error:?}");
+        assert!(error.to_string().contains("Xbox (XSTS) answered 401"), "{error}");
     }
 }

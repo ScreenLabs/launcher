@@ -864,7 +864,7 @@ mod tests {
 
         assert!(app.heads_to_ask(&list(&[a.clone(), b.clone()])).is_empty(), "a test's window never reaches Mojang");
 
-        app.skin_heads = true;
+        app.pictures = true;
         assert_eq!(app.heads_to_ask(&list(&[a.clone(), b.clone()])), [a.uuid, b.uuid]);
         assert!(app.heads_to_ask(&list(&[a.clone(), b.clone()])).is_empty());
 

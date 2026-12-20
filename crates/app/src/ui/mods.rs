@@ -304,7 +304,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use egui_kittest::{Harness, kittest::Queryable};
-    use launcher::backend::Event;
+    use launcher::{backend::Event, icons::IconRequest};
     use schema::modrinth::{ModrinthHit, ModrinthProjectType, ModrinthSearchResult};
 
     use super::*;
@@ -486,5 +486,69 @@ mod tests {
         harness.run_steps(2);
         assert!(app(&mut harness).search_text.is_empty());
         assert!(matches!(&asked.borrow()[..], [Command::Search { kind: Kind::Resourcepack, query, offset: 0 }] if query.is_empty()));
+    }
+
+    fn asked(requests: &[IconRequest]) -> Vec<(&str, Option<&str>)> {
+        requests.iter().map(|request| (request.project.as_str(), request.url.as_deref())).collect()
+    }
+
+    fn icon_pixels() -> Vec<u8> {
+        vec![255; launcher::icons::SIDE * launcher::icons::SIDE * 4]
+    }
+
+    #[test]
+    fn the_installed_list_wants_an_icon_for_every_modrinth_project() {
+        let ctx = egui::Context::default();
+        let mut test = TestApp::new(&ctx);
+        let app = &mut test.app;
+        // Before the first play there is no lock: the pack's Modrinth mods, by slug.
+        assert_eq!(asked(&app.icons_wanted()), [("simple-voice-chat", None), ("fabric-api", None)]);
+
+        app.model.config.extra_shaders = vec!["s9".into()];
+        let mut installed = lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar"), entry(Kind::Mod, "url:screen-0.1.0.jar", "Screen", "screen-0.1.0.jar")]);
+        installed.conflicts = vec![entry(Kind::Resourcepack, "r1", "Faithful", "faithful.zip")];
+        app.model.lock = Some(installed);
+        // What the pack hosts itself is not on Modrinth; an extra not installed yet is asked for too.
+        assert_eq!(asked(&app.icons_wanted()), [("m1", None), ("r1", None), ("s9", None)]);
+    }
+
+    #[test]
+    fn a_search_hit_is_asked_for_by_the_address_it_came_with() {
+        let ctx = egui::Context::default();
+        let mut test = TestApp::new(&ctx);
+        let app = &mut test.app;
+        app.model.lock = Some(lock(vec![]));
+        let mut with = hit("s1", "Complementary", ModrinthProjectType::Shader);
+        with.icon_url = Some("https://cdn.modrinth.com/data/s1/icon.webp".into());
+        let mut blank = hit("s2", "BSL", ModrinthProjectType::Shader);
+        blank.icon_url = Some("".into());
+        app.model.search.hits = vec![with, blank, hit("s3", "Sem ícone", ModrinthProjectType::Shader)];
+        assert_eq!(asked(&app.icons_wanted()), [("s1", Some("https://cdn.modrinth.com/data/s1/icon.webp"))]);
+    }
+
+    #[test]
+    fn each_icon_is_asked_for_once_and_only_by_a_real_window() {
+        let ctx = egui::Context::default();
+        let mut test = TestApp::new(&ctx);
+        let app = &mut test.app;
+        let wanted = || vec![IconRequest { project: "m1".into(), url: None }, IconRequest { project: "m2".into(), url: None }];
+        assert!(app.icons_to_ask(wanted()).is_empty(), "a test's window never reaches Modrinth");
+
+        app.pictures = true;
+        assert_eq!(asked(&app.icons_to_ask(wanted())), [("m1", None), ("m2", None)]);
+        assert!(app.icons_to_ask(wanted()).is_empty(), "the list of installed comes again with every sync");
+    }
+
+    #[test]
+    fn an_icon_from_the_backend_becomes_the_projects_picture() {
+        let ctx = egui::Context::default();
+        let mut test = TestApp::new(&ctx);
+        let app = &mut test.app;
+        assert!(app.icon_of("m1").is_none());
+        app.on_event(Event::Icon { project: "m1".into(), pixels: icon_pixels() });
+        app.on_event(Event::Icon { project: "m2".into(), pixels: vec![1, 2, 3] });
+        assert!(app.icon_of("m1").is_some());
+        assert!(app.icon_of("m2").is_none(), "an icon cut short is not a picture");
+        assert!(app.icon_of("url:screen-0.1.0.jar").is_some(), "what the pack hosts itself wears the Screen mark");
     }
 }

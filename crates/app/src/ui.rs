@@ -21,8 +21,9 @@ use launcher::{
     accounts::Accounts,
     backend::{Backend, Command, Event},
     dirs::Dirs,
+    icons::{IconRequest, SIDE as ICON_SIDE},
     mods::Kind,
-    pack::{Pack, Published},
+    pack::{Pack, PackModSource, Published},
     skins::SIDE as HEAD_SIDE,
     update::Outcome,
 };
@@ -118,14 +119,19 @@ struct App {
     focus_nick: bool,
     /// [`MICROSOFT_LOGIN`], kept here so tests can draw the screens of a build without it.
     microsoft_login: bool,
-    /// To turn the heads the backend sends into pictures.
+    /// To turn the heads and the icons the backend sends into pictures.
     ctx: egui::Context,
     /// The head of each account's skin, for the accounts that have one.
     heads: HashMap<Uuid, egui::TextureHandle>,
     /// Accounts whose head was already asked for, so each is asked for once.
     heads_asked: HashSet<Uuid>,
-    /// Whether heads are asked for at all: asking reaches Mojang, so a test's window does not.
-    skin_heads: bool,
+    /// The icon of each Modrinth project, under what it was asked for by: its id or its slug.
+    icons: HashMap<String, egui::TextureHandle>,
+    /// Projects whose icon was already asked for, so each is asked for once.
+    icons_asked: HashSet<String>,
+    /// Whether heads and icons are asked for at all: asking reaches Mojang and
+    /// Modrinth, so a test's window does not.
+    pictures: bool,
 }
 
 impl App {
@@ -139,7 +145,7 @@ impl App {
             backend.send(Command::CheckUpdate { exe: exe.clone() });
         }
         let mut app = App::with_backend(ctx, backend, dirs, pack, exe);
-        app.skin_heads = true;
+        app.pictures = true;
         app
     }
 
@@ -168,7 +174,9 @@ impl App {
             ctx: ctx.clone(),
             heads: HashMap::new(),
             heads_asked: HashSet::new(),
-            skin_heads: false,
+            icons: HashMap::new(),
+            icons_asked: HashSet::new(),
+            pictures: false,
         }
     }
 
@@ -198,6 +206,8 @@ impl App {
     }
 
     fn on_event(&mut self, event: Event) {
+        // Each of these can put a project on screen that was not there before.
+        let lists_changed = matches!(event, Event::Mods(_) | Event::Pack(_) | Event::Config(_) | Event::SearchResults { .. });
         match &event {
             Event::LoginUrl(Some(url)) => {
                 if let Err(error) = open::that(url) {
@@ -221,6 +231,11 @@ impl App {
             Event::Head { account, .. } => {
                 self.heads.remove(account);
             },
+            Event::Icon { project, pixels } if pixels.len() == ICON_SIDE * ICON_SIDE * 4 => {
+                let image = egui::ColorImage::from_rgba_unmultiplied([ICON_SIDE, ICON_SIDE], pixels);
+                let icon = self.ctx.load_texture(format!("icon-{project}"), image, egui::TextureOptions::LINEAR);
+                self.icons.insert(project.clone(), icon);
+            },
             Event::Pack(pack) => {
                 // The server or the version in effect may have changed with it.
                 self.pack = pack.clone();
@@ -230,6 +245,13 @@ impl App {
             _ => {},
         }
         self.model.apply(event);
+        if lists_changed {
+            let wanted = self.icons_wanted();
+            let requests = self.icons_to_ask(wanted);
+            if !requests.is_empty() {
+                self.backend.send(Command::LoadIcons(requests));
+            }
+        }
     }
 
     /// The accounts of `list` whose head was not asked for yet, each handed
@@ -239,10 +261,59 @@ impl App {
         let listed: HashSet<Uuid> = list.accounts.iter().map(|account| account.uuid).collect();
         self.heads.retain(|uuid, _| listed.contains(uuid));
         self.heads_asked.retain(|uuid| listed.contains(uuid));
-        if !self.skin_heads {
+        if !self.pictures {
             return Vec::new();
         }
         list.accounts.iter().map(|account| account.uuid).filter(|uuid| self.heads_asked.insert(*uuid)).collect()
+    }
+
+    /// Every icon the content screen has a use for right now: what is
+    /// installed (before the first play, what the pack will install), what the
+    /// player added, and the search hits on screen. A hit comes with the
+    /// address of its icon; a hit without one has no icon to ask for.
+    fn icons_wanted(&self) -> Vec<IconRequest> {
+        let mut projects: Vec<&str> = match &self.model.lock {
+            Some(lock) => lock.entries.iter().chain(&lock.conflicts).map(|entry| entry.project_id.as_str()).collect(),
+            None => {
+                let version = self.mc_version();
+                let slugs = self.pack.mods.iter().filter(|wanted| wanted.applies_to(&version)).filter_map(|wanted| match &wanted.source {
+                    PackModSource::Modrinth { modrinth, .. } => Some(modrinth.as_str()),
+                    PackModSource::Url { .. } => None,
+                });
+                slugs.collect()
+            },
+        };
+        let extras = self.model.config.extras();
+        projects.extend(Kind::ALL.iter().flat_map(|kind| extras.of(*kind)).map(String::as_str));
+
+        let installed = projects.into_iter().filter(|project| !hosted_by_the_pack(project)).map(|project| (project, None));
+        let hits = self.model.search.hits.iter().filter_map(|hit| {
+            let url = hit.icon_url.as_deref().filter(|url| !url.is_empty())?;
+            Some((&*hit.project_id, Some(url)))
+        });
+        let mut seen = HashSet::new();
+        installed
+            .chain(hits)
+            .filter(|(project, _)| seen.insert(*project))
+            .map(|(project, url)| IconRequest { project: project.to_string(), url: url.map(str::to_string) })
+            .collect()
+    }
+
+    /// Those of `wanted` not asked for yet, each handed out once.
+    fn icons_to_ask(&mut self, wanted: Vec<IconRequest>) -> Vec<IconRequest> {
+        if !self.pictures {
+            return Vec::new();
+        }
+        wanted.into_iter().filter(|request| self.icons_asked.insert(request.project.clone())).collect()
+    }
+
+    /// The picture of a project on the content screen: its Modrinth icon once
+    /// it arrived, and the Screen mark for what the pack hosts itself.
+    fn icon_of(&self, project: &str) -> Option<&egui::TextureHandle> {
+        if hosted_by_the_pack(project) {
+            return Some(&self.art.mark);
+        }
+        self.icons.get(project)
     }
 
     fn sidebar(&mut self, ui: &mut egui::Ui) {
@@ -431,6 +502,12 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
+}
+
+/// A mod the pack downloads from an address of its own is not a Modrinth
+/// project: the lock names it `url:<file>`.
+fn hosted_by_the_pack(project: &str) -> bool {
+    project.starts_with("url:")
 }
 
 /// Asks for a new frame; the backend calls it after every event.

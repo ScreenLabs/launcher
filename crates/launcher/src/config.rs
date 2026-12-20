@@ -30,6 +30,9 @@ pub struct Config {
     /// Version of the last launch, the source of `options.txt` for a new one.
     pub last_version: Option<String>,
     pub connect_on_launch: bool,
+    /// The instance the launcher works on: the name of its folder. `None`, or
+    /// one that is gone, means the first of the list.
+    pub selected_instance: Option<String>,
 }
 
 impl Default for Config {
@@ -43,6 +46,7 @@ impl Default for Config {
             extra_shaders: Vec::new(),
             last_version: None,
             connect_on_launch: true,
+            selected_instance: None,
         }
     }
 }
@@ -128,6 +132,7 @@ mod tests {
             extra_mods: vec!["sodium".into()],
             extra_resourcepacks: vec!["faithful".into()],
             extra_shaders: vec!["bsl".into()],
+            selected_instance: Some("rede-screen".into()),
             connect_on_launch: false,
             ..Config::default()
         };

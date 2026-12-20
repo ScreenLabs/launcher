@@ -11,6 +11,7 @@ pub mod mods;
 pub mod servers;
 pub mod skins;
 pub mod icons;
+pub mod instances;
 pub mod ping;
 pub mod launch;
 pub mod accounts;

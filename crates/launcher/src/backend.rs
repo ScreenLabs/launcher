@@ -740,7 +740,11 @@ impl Shared {
             Command::LoadInstances => self.emit_instances(),
             Command::SelectInstance(id) => match instances::load(&self.dirs, &id) {
                 Some(_) => self.select(Some(id)),
-                None => self.error(InstanceError::Missing),
+                // Gone since the window last heard: it gets the list as it is now.
+                None => {
+                    self.error(InstanceError::Missing);
+                    self.emit_instances();
+                },
             },
             Command::CreateInstance { name, minecraft } => {
                 let known = versions::kept(&self.dirs, &self.pack());
@@ -1503,6 +1507,8 @@ mod tests {
 
         backend.send(Command::SelectInstance("sumiu".into()));
         assert_eq!(error_in(next(&backend)).as_deref(), Some("Não achei essa instância."));
+        // The window asked for one that is gone: it gets the list as it is now.
+        assert_eq!(listed_in(next(&backend)).unwrap().1.as_deref(), Some("b"));
         assert_eq!(Config::load(&dirs).selected_instance.as_deref(), Some("b"));
     }
 

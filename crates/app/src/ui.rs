@@ -1,6 +1,7 @@
 //! The window: the navigation sidebar, one screen on the dark sheet.
 
 mod accounts;
+mod instances;
 mod logs;
 pub mod model;
 mod mods;
@@ -26,6 +27,7 @@ use launcher::{
     pack::{Pack, PackModSource, Published},
     skins::SIDE as HEAD_SIDE,
     update::Outcome,
+    versions,
 };
 use uuid::Uuid;
 
@@ -41,6 +43,7 @@ const STORE_URL: &str = "https://loja.redescreen.com";
 enum Tab {
     Play,
     Content(Kind),
+    Instances,
     Logs,
     Settings,
 }
@@ -52,6 +55,7 @@ impl Tab {
             Tab::Content(Kind::Mod) => "Mods",
             Tab::Content(Kind::Resourcepack) => "Texturas",
             Tab::Content(Kind::Shader) => "Shaders",
+            Tab::Instances => "Instâncias",
             Tab::Logs => "Logs",
             Tab::Settings => "Ajustes",
         }
@@ -79,7 +83,7 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// Development builds can open on another screen, to take pictures of each
-/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|logs|ajustes`.
+/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|logs|ajustes`.
 fn first_screen() -> (Tab, mods::View) {
     let wanted = if cfg!(debug_assertions) { std::env::var("SCREEN_LAUNCHER_TAB").unwrap_or_default() } else { String::new() };
     match wanted.as_str() {
@@ -87,6 +91,7 @@ fn first_screen() -> (Tab, mods::View) {
         "texturas" => (Tab::Content(Kind::Resourcepack), mods::View::Installed),
         "shaders" => (Tab::Content(Kind::Shader), mods::View::Installed),
         "buscar" => (Tab::Content(Kind::Mod), mods::View::Modrinth),
+        "instancias" => (Tab::Instances, mods::View::Installed),
         "logs" => (Tab::Logs, mods::View::Installed),
         "ajustes" => (Tab::Settings, mods::View::Installed),
         _ => (Tab::Play, mods::View::Installed),
@@ -103,6 +108,10 @@ struct App {
     model: Model,
     tab: Tab,
     mods_view: mods::View,
+    /// The list of instances, or the inside of the selected one.
+    instances_view: instances::View,
+    /// The window that makes an instance, while it is open.
+    new_instance: Option<instances::NewInstance>,
     /// Whose log the Logs screen shows.
     log_view: LogView,
     last_ping: Instant,
@@ -153,15 +162,20 @@ impl App {
 
     /// The window's state around a backend that is already running. Sends nothing.
     fn with_backend(ctx: &egui::Context, backend: Backend, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
+        // What an instance can be made for, as far as this machine knows
+        // without asking: the pack's versions, and the list kept from the last time.
+        let model = Model { versions: versions::kept(&dirs, &pack), ..Model::default() };
         App {
             backend,
             dirs,
             pack,
             exe,
             art: Art::load(ctx),
-            model: Model::default(),
+            model,
             tab: first_screen().0,
             mods_view: first_screen().1,
+            instances_view: instances::View::List,
+            new_instance: None,
             log_view: LogView::Launcher,
             last_ping: Instant::now(),
             search_text: String::new(),
@@ -337,6 +351,7 @@ impl App {
         self.nav_item(ui, Tab::Content(Kind::Shader), Icon::Sun);
         link_item(ui, "Loja", Icon::Bag, STORE_URL);
         section(ui, "LAUNCHER");
+        self.nav_item(ui, Tab::Instances, Icon::Folder);
         self.nav_item(ui, Tab::Logs, Icon::Lines);
         self.nav_item(ui, Tab::Settings, Icon::Sliders);
 
@@ -411,8 +426,18 @@ impl App {
         painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, tab.title(), font, ink);
 
         if response.clicked() {
-            self.tab = tab;
+            self.open_tab(tab);
         }
+    }
+
+    /// Goes to a screen of the menu.
+    fn open_tab(&mut self, tab: Tab) {
+        if tab == Tab::Instances {
+            // The list is what is on disk, where folders come and go by hand too.
+            self.instances_view = instances::View::List;
+            self.backend.send(Command::LoadInstances);
+        }
+        self.tab = tab;
     }
 
     /// The line at the top of the sheet: who is playing on the left, the account on the right.
@@ -494,11 +519,13 @@ impl App {
             match self.tab {
                 Tab::Play => play::show(self, ui),
                 Tab::Content(kind) => mods::show(self, ui, kind),
+                Tab::Instances => instances::show(self, ui),
                 Tab::Logs => logs::show(self, ui),
                 Tab::Settings => settings::show(self, ui),
             }
         });
         accounts::offline_modal(self, ui);
+        instances::new_modal(self, ui);
     }
 }
 
@@ -690,6 +717,7 @@ enum Icon {
     Sun,
     Bag,
     Lines,
+    Folder,
     Sliders,
     /// An arrow pointing up and out, for what opens in the browser.
     Outward,
@@ -743,6 +771,10 @@ impl Icon {
                 line((6.0, 18.0), (18.0, 6.0));
                 line((9.0, 6.0), (18.0, 6.0));
                 line((18.0, 6.0), (18.0, 15.0));
+            },
+            Icon::Folder => {
+                let outline = vec![at(3.0, 5.5), at(9.5, 5.5), at(12.0, 8.5), at(21.0, 8.5), at(21.0, 19.0), at(3.0, 19.0)];
+                painter.add(egui::Shape::closed_line(outline, stroke));
             },
             Icon::Lines => {
                 line((4.0, 6.0), (20.0, 6.0));

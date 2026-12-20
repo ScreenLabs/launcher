@@ -237,6 +237,9 @@ impl Backend {
     /// Starts the backend thread with `pack` in effect. `published` is where
     /// a newer pack may show up, if this build reads one. `wake` is called
     /// after every event so the interface knows there is something new to draw.
+    /// Some events are sent while the backend holds its `games` lock, so
+    /// `wake` must return at once and never block nor call back into the
+    /// backend: it only asks the window to repaint.
     pub fn start(
         dirs: Dirs,
         pack: Pack,

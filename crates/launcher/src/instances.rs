@@ -15,9 +15,10 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    config::{read_json, write_json_atomic},
+    config::{Config, read_json, write_json_atomic},
     dirs::Dirs,
-    mods::{Extras, Kind},
+    mods::{Extras, Kind, Lock},
+    pack::Pack,
 };
 
 /// The file that makes a folder of `instances/` an instance.
@@ -236,9 +237,102 @@ pub fn played_last<'a>(list: &'a [Instance], except: &str) -> Option<&'a Instanc
     list.iter().filter(|instance| instance.id != except && instance.last_played.is_some()).max_by_key(|instance| instance.last_played)
 }
 
+/// What the instance the launcher makes for the network is called.
+pub const NETWORK_NAME: &str = "Rede Screen";
+
+/// `base`, or `base 2`, `base 3`… when instances are already called that.
+fn free_name(base: &str, list: &[Instance]) -> String {
+    let free = |name: &str| check_name(name, list, None).is_ok();
+    if free(base) {
+        return base.to_string();
+    }
+    (2..).map(|n| format!("{base} {n}")).find(|name| free(name)).expect("there is always a next number")
+}
+
+/// The Minecraft version of a game folder from before instances: the one
+/// its mods were resolved for, or the folder's own name, which was the
+/// version. `None`: the folder is something else.
+fn old_version(folder: &Path, name: &str) -> Option<String> {
+    if let Some(lock) = Lock::load(folder).filter(|lock| !lock.mc_version.is_empty()) {
+        return Some(lock.mc_version);
+    }
+    let is_version = name.contains(|letter: char| letter.is_ascii_digit()) && name.chars().all(|letter| letter.is_ascii_digit() || letter == '.');
+    is_version.then(|| name.to_string())
+}
+
+/// Turns the game folders older launchers made, one per Minecraft version,
+/// into instances, where they are: each gets an `instance.json` with the
+/// mods, resource packs and shaders the player had for every version.
+/// Nothing is moved. Returns the ones adopted; when no instance was
+/// selected yet, the one of the version picked on the play screen is.
+pub fn adopt(dirs: &Dirs, config: &mut Config, pack: &Pack) -> Vec<Instance> {
+    let Ok(folders) = std::fs::read_dir(dirs.instances()) else {
+        return Vec::new();
+    };
+    let mut candidates: Vec<(String, PathBuf)> = folders
+        .flatten()
+        .map(|folder| folder.path())
+        .filter(|path| path.is_dir() && !path.join(FILE).exists())
+        .filter_map(|path| Some((path.file_name()?.to_str()?.to_string(), path)))
+        .filter(|(id, _)| is_plain(id))
+        .collect();
+    candidates.sort();
+
+    let mut known = list(dirs);
+    let mut adopted = Vec::new();
+    for (id, path) in candidates {
+        let Some(minecraft) = old_version(&path, &id) else {
+            continue;
+        };
+        let name = free_name(&format!("Minecraft {minecraft}"), &known);
+        // The game writes its options when it closes: the closest thing to
+        // "played last" an old folder remembers.
+        let last_played = std::fs::metadata(path.join("options.txt")).and_then(|options| options.modified()).ok().map(DateTime::<Utc>::from);
+        let instance = Instance {
+            extra_mods: config.extra_mods.clone(),
+            extra_resourcepacks: config.extra_resourcepacks.clone(),
+            extra_shaders: config.extra_shaders.clone(),
+            last_played,
+            ..Instance::new(id, name, minecraft)
+        };
+        if let Err(error) = instance.save(dirs) {
+            log::warn!("não consegui adotar a pasta {}: {error}", path.display());
+            continue;
+        }
+        known.push(instance.clone());
+        adopted.push(instance);
+    }
+
+    if config.selected_instance.is_none() && !adopted.is_empty() {
+        let wanted = pack.version_or_default(config.version.as_deref());
+        let all = list(dirs);
+        let pick = adopted.iter().find(|instance| instance.minecraft == wanted).or_else(|| all.first());
+        config.selected_instance = pick.map(|instance| instance.id.clone());
+    }
+    adopted
+}
+
+/// Makes sure the network has an instance: when none is of a version the
+/// pack lists, one is created for the pack's default version and selected.
+/// `None`: there was one already.
+pub fn ensure_network(dirs: &Dirs, config: &mut Config, pack: &Pack) -> Result<Option<Instance>, InstanceError> {
+    let known = list(dirs);
+    if known.iter().any(|instance| pack.covers(&instance.minecraft)) {
+        return Ok(None);
+    }
+    let name = match check_name(NETWORK_NAME, &known, None) {
+        Ok(name) => name,
+        Err(_) => free_name(&format!("{NETWORK_NAME} {}", pack.default_version), &known),
+    };
+    let created = create(dirs, &name, &pack.default_version)?;
+    config.selected_instance = Some(created.id.clone());
+    Ok(Some(created))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{config::Config, mods::Lock, pack::Pack};
 
     fn dirs() -> (tempfile::TempDir, Dirs) {
         let temp = tempfile::tempdir().unwrap();
@@ -475,5 +569,186 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, ["extra_mods", "extra_resourcepacks", "extra_shaders", "format", "last_played", "memory_mb", "minecraft", "name"]);
         assert_eq!(value["format"], 1);
+    }
+
+    /// A game folder as launchers before instances left it: named by its
+    /// version, with what the launcher resolved and what the player made.
+    fn old_folder(dirs: &Dirs, folder: &str, locked: Option<&str>) {
+        let path = dirs.instance(folder);
+        std::fs::create_dir_all(path.join("saves").join("mundo")).unwrap();
+        std::fs::write(path.join("saves").join("mundo").join("level.dat"), "mundo").unwrap();
+        std::fs::write(path.join("options.txt"), "fov:90").unwrap();
+        if let Some(mc_version) = locked {
+            Lock { mc_version: mc_version.into(), ..Lock::default() }.save(&path).unwrap();
+        }
+    }
+
+    fn old_config() -> Config {
+        Config {
+            version: Some("26.4".into()),
+            extra_mods: vec!["sodium".into()],
+            extra_shaders: vec!["bsl".into()],
+            ..Config::default()
+        }
+    }
+
+    #[test]
+    fn old_version_folders_become_instances_with_the_players_extras() {
+        let (_temp, dirs) = dirs();
+        old_folder(&dirs, "1.21.11", Some("1.21.11"));
+        std::fs::create_dir_all(dirs.instance("26.4")).unwrap();
+        let mut config = old_config();
+
+        let adopted = adopt(&dirs, &mut config, &Pack::embedded());
+
+        let seen: Vec<(&str, &str, &str)> = adopted.iter().map(|i| (i.id.as_str(), i.name.as_str(), i.minecraft.as_str())).collect();
+        assert_eq!(seen, [("1.21.11", "Minecraft 1.21.11", "1.21.11"), ("26.4", "Minecraft 26.4", "26.4")]);
+        for instance in &adopted {
+            assert_eq!((instance.extra_mods.as_slice(), instance.extra_shaders.as_slice()), (&["sodium".to_string()][..], &["bsl".to_string()][..]));
+            assert!(instance.extra_resourcepacks.is_empty());
+        }
+        assert_eq!(list(&dirs), adopted);
+        assert_eq!(config.selected_instance.as_deref(), Some("26.4"), "the version that was picked on the play screen");
+        let old = dirs.instance("1.21.11");
+        assert_eq!(std::fs::read_to_string(old.join("saves").join("mundo").join("level.dat")).unwrap(), "mundo");
+        assert_eq!(std::fs::read_to_string(old.join("options.txt")).unwrap(), "fov:90");
+        assert!(Lock::load(&old).is_some());
+    }
+
+    #[test]
+    fn an_adopted_folder_was_played_when_its_options_were_last_written() {
+        let (_temp, dirs) = dirs();
+        old_folder(&dirs, "1.21.11", Some("1.21.11"));
+        std::fs::create_dir_all(dirs.instance("26.4")).unwrap();
+        let adopted = adopt(&dirs, &mut old_config(), &Pack::embedded());
+        assert!(adopted[0].last_played.is_some());
+        assert_eq!(adopted[1].last_played, None, "no options.txt: never played");
+        assert_eq!(played_last(&adopted, "26.4").unwrap().id, "1.21.11");
+    }
+
+    #[test]
+    fn without_the_picked_version_the_first_one_is_selected() {
+        let (_temp, dirs) = dirs();
+        old_folder(&dirs, "26.4.1", None);
+        old_folder(&dirs, "1.21.11", None);
+        let mut config = Config { version: Some("26.4".into()), ..Config::default() };
+        adopt(&dirs, &mut config, &Pack::embedded());
+        assert_eq!(config.selected_instance.as_deref(), Some("1.21.11"), "the first of the list");
+
+        // No version picked: the pack's default.
+        let (_temp, dirs) = self::dirs();
+        old_folder(&dirs, "26.4.1", None);
+        old_folder(&dirs, "1.21.11", None);
+        old_folder(&dirs, "1.20.1", None);
+        let mut config = Config::default();
+        adopt(&dirs, &mut config, &Pack::embedded());
+        assert_eq!(config.selected_instance.as_deref(), Some("1.21.11"));
+    }
+
+    #[test]
+    fn adopting_twice_changes_nothing() {
+        let (_temp, dirs) = dirs();
+        old_folder(&dirs, "1.21.11", Some("1.21.11"));
+        old_folder(&dirs, "26.4", None);
+        let mut config = old_config();
+        adopt(&dirs, &mut config, &Pack::embedded());
+        config.selected_instance = Some("1.21.11".into());
+        let before = snapshot(&dirs);
+
+        assert!(adopt(&dirs, &mut config, &Pack::embedded()).is_empty());
+
+        assert_eq!(snapshot(&dirs), before);
+        assert_eq!(config.selected_instance.as_deref(), Some("1.21.11"), "the player's choice stands");
+    }
+
+    #[test]
+    fn a_selection_is_never_replaced_by_adopting() {
+        let (_temp, dirs) = dirs();
+        put(&dirs, "minha", "Minha", "1.20.1");
+        old_folder(&dirs, "26.4", None);
+        let mut config = Config { selected_instance: Some("minha".into()), ..old_config() };
+        assert_eq!(adopt(&dirs, &mut config, &Pack::embedded()).len(), 1);
+        assert_eq!(config.selected_instance.as_deref(), Some("minha"));
+    }
+
+    #[test]
+    fn a_folder_that_is_not_a_version_is_ignored() {
+        let (_temp, dirs) = dirs();
+        old_folder(&dirs, "backup", None);
+        old_folder(&dirs, "v1.21", None);
+        old_folder(&dirs, "velha", Some("1.20.1"));
+        std::fs::write(dirs.instances().join("1.21.11"), "um arquivo, não uma pasta").unwrap();
+
+        let adopted = adopt(&dirs, &mut Config::default(), &Pack::embedded());
+
+        assert_eq!(adopted.iter().map(|i| (i.id.as_str(), i.minecraft.as_str())).collect::<Vec<_>>(), [("velha", "1.20.1")]);
+        assert!(!dirs.instance("backup").join(FILE).exists());
+        assert!(!dirs.instance("v1.21").join(FILE).exists());
+    }
+
+    #[test]
+    fn the_lock_decides_the_version_when_it_disagrees_with_the_folder() {
+        let (_temp, dirs) = dirs();
+        old_folder(&dirs, "1.21.11", Some("26.4"));
+        let adopted = adopt(&dirs, &mut Config::default(), &Pack::embedded());
+        assert_eq!((adopted[0].id.as_str(), adopted[0].minecraft.as_str(), adopted[0].name.as_str()), ("1.21.11", "26.4", "Minecraft 26.4"));
+    }
+
+    #[test]
+    fn adopted_folders_of_the_same_version_get_different_names() {
+        let (_temp, dirs) = dirs();
+        put(&dirs, "minha", "Minecraft 26.4", "26.4");
+        old_folder(&dirs, "26.4", None);
+        old_folder(&dirs, "copia", Some("26.4"));
+        let adopted = adopt(&dirs, &mut Config::default(), &Pack::embedded());
+        assert_eq!(adopted.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Minecraft 26.4 2", "Minecraft 26.4 3"]);
+    }
+
+    #[test]
+    fn a_new_install_gets_the_network_instance() {
+        let (_temp, dirs) = dirs();
+        let pack = Pack::embedded();
+        let mut config = Config::default();
+
+        let created = ensure_network(&dirs, &mut config, &pack).unwrap().expect("there was none");
+
+        assert_eq!((created.id.as_str(), created.name.as_str()), ("rede-screen", NETWORK_NAME));
+        assert_eq!(created.minecraft, pack.default_version);
+        assert_eq!(config.selected_instance.as_deref(), Some("rede-screen"));
+        assert_eq!(list(&dirs), [created]);
+        assert!(ensure_network(&dirs, &mut config, &pack).unwrap().is_none(), "one is enough");
+        assert_eq!(list(&dirs).len(), 1);
+    }
+
+    #[test]
+    fn an_instance_the_pack_covers_is_enough() {
+        let (_temp, dirs) = dirs();
+        put(&dirs, "minha", "Minha", "26.4");
+        put(&dirs, "outra", "Outra", "1.20.1");
+        let mut config = Config { selected_instance: Some("outra".into()), ..Config::default() };
+        assert!(ensure_network(&dirs, &mut config, &Pack::embedded()).unwrap().is_none());
+        assert_eq!(config.selected_instance.as_deref(), Some("outra"));
+        assert_eq!(list(&dirs).len(), 2);
+    }
+
+    #[test]
+    fn a_pack_that_left_the_version_gets_a_new_network_instance() {
+        let (_temp, dirs) = dirs();
+        put(&dirs, "rede-screen", NETWORK_NAME, "1.20.1");
+        std::fs::create_dir_all(dirs.instance("rede-screen").join("saves").join("mundo")).unwrap();
+        let mut config = Config { selected_instance: Some("rede-screen".into()), ..Config::default() };
+
+        let created = ensure_network(&dirs, &mut config, &Pack::embedded()).unwrap().expect("no instance was covered");
+
+        assert_eq!((created.name.as_str(), created.minecraft.as_str()), ("Rede Screen 1.21.11", "1.21.11"));
+        assert_eq!(config.selected_instance, Some(created.id.clone()));
+        assert!(dirs.instance("rede-screen").join("saves").join("mundo").is_dir(), "the old one keeps its worlds");
+        assert_eq!(load(&dirs, "rede-screen").unwrap().minecraft, "1.20.1");
+
+        // And once more, with both names taken.
+        std::fs::remove_dir_all(dirs.instance(&created.id)).unwrap();
+        put(&dirs, "x", "rede screen 1.21.11", "1.19.4");
+        let again = ensure_network(&dirs, &mut config, &Pack::embedded()).unwrap().unwrap();
+        assert_eq!(again.name, "Rede Screen 1.21.11 2");
     }
 }

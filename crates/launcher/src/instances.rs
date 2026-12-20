@@ -223,7 +223,33 @@ pub fn delete(dirs: &Dirs, id: &str) -> Result<(), InstanceError> {
     if !is_plain(id) || !folder.join(FILE).is_file() {
         return Err(InstanceError::Missing);
     }
+    // `instance.json` goes last: when something in the folder can't be
+    // deleted (a file some program has open), what is left is still an
+    // instance, listed under its name, that can be deleted again.
+    let entries = std::fs::read_dir(&folder).map_err(io_error(folder.clone()))?;
+    for entry in entries {
+        let entry = entry.map_err(io_error(folder.clone()))?;
+        if entry.file_name() != FILE {
+            let path = entry.path();
+            remove(&entry).map_err(io_error(path))?;
+        }
+    }
     std::fs::remove_dir_all(&folder).map_err(io_error(folder))
+}
+
+/// Deletes one entry of a folder, whatever it is. A link goes away alone:
+/// what it points to is not the instance's.
+fn remove(entry: &std::fs::DirEntry) -> io::Result<()> {
+    let path = entry.path();
+    let kind = entry.file_type()?;
+    if kind.is_dir() {
+        std::fs::remove_dir_all(path)
+    } else if kind.is_symlink() {
+        // On Windows a link to a folder is deleted as a folder.
+        std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path))
+    } else {
+        std::fs::remove_file(path)
+    }
 }
 
 /// The instance the launcher works on: the one `wanted`, and the first of
@@ -598,6 +624,29 @@ mod tests {
             assert!(matches!(delete(&dirs, id), Err(InstanceError::Missing)), "{id:?} was not refused");
         }
         assert_eq!(snapshot(&dirs), before, "nothing left the disk");
+    }
+
+    /// On Windows a file some program has open can't be deleted.
+    #[cfg(windows)]
+    #[test]
+    fn a_delete_that_stops_half_way_leaves_an_instance_to_try_again() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (_temp, dirs) = dirs();
+        let instance = put(&dirs, "teste", "Teste", "1.21.11");
+        let folder = dirs.instance("teste");
+        for (part, file) in [("config", "a.toml"), ("mods", "a.jar"), ("saves/Mundo", "level.dat")] {
+            std::fs::create_dir_all(folder.join(part)).unwrap();
+            std::fs::write(folder.join(part).join(file), "x").unwrap();
+        }
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(folder.join("mods").join("a.jar")).unwrap();
+
+        assert!(matches!(delete(&dirs, "teste"), Err(InstanceError::Io { .. })));
+        assert_eq!(load(&dirs, "teste"), Some(instance), "still an instance, under its name");
+        assert!(folder.join("mods").join("a.jar").is_file());
+
+        drop(held);
+        delete(&dirs, "teste").unwrap();
+        assert!(!folder.exists());
     }
 
     #[test]

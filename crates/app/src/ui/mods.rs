@@ -110,9 +110,20 @@ fn row(ui: &mut egui::Ui, first: bool, icon: Option<&egui::TextureHandle>, title
     ui.horizontal(|ui| {
         ui.set_min_height(30.0);
         picture(ui, INSTALLED_ICON, icon, title);
-        ui.label(theme::bold(title, 14.5));
-        ui.label(theme::muted(detail, 13.0));
-        ui.with_layout(Layout::right_to_left(Align::Center), right);
+        name_line(ui, title, detail, right);
+    });
+}
+
+/// The rest of a line: a name and a detail on the left, `right` at the far
+/// end. The right side goes in first and the text is cut to the room it
+/// leaves, so a long name never pushes a button out of the card.
+fn name_line(ui: &mut egui::Ui, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        right(ui);
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(egui::Label::new(theme::bold(title, 14.5)).truncate());
+            ui.add(egui::Label::new(theme::muted(detail, 13.0)).truncate());
+        });
     });
 }
 
@@ -129,15 +140,13 @@ fn extras(ui: &mut egui::Ui, first: &mut bool, app: &App, kind: Kind) -> Option<
         let entry = lock.and_then(|lock| of_kind(&lock.entries, extra));
         let conflict = lock.and_then(|lock| of_kind(&lock.conflicts, extra));
         let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
-        // The lock knows the project by its id, whatever the player's list calls it.
-        let project = entry.as_ref().or(conflict.as_ref()).map_or(extra.as_str(), |entry| entry.project_id.as_str());
         let (title, detail) = match (&entry, &conflict) {
             (Some(entry), _) => (entry.title.as_str(), entry.version_number.as_str()),
             (None, Some(conflict)) => (conflict.title.as_str(), yours.as_str()),
             (None, None) if skipped => (extra.as_str(), "sem versão para este Minecraft"),
             (None, None) => (extra.as_str(), "entra na próxima vez que você jogar"),
         };
-        row(ui, *first, app.icon_of(project), title, detail, |ui| {
+        row(ui, *first, app.icon_of(extra), title, detail, |ui| {
             if ui.add_enabled(idle, egui::Button::new("Remover")).clicked() {
                 remove = Some(extra.clone());
             }
@@ -320,9 +329,7 @@ fn hit_row(ui: &mut egui::Ui, first: bool, icon: Option<&egui::TextureHandle>, h
         ui.vertical(|ui| {
             ui.horizontal(|ui| {
                 ui.set_min_height(30.0);
-                ui.label(theme::bold(title, 14.5));
-                ui.label(theme::muted(format!("por {}", hit.author), 13.0));
-                ui.with_layout(Layout::right_to_left(Align::Center), right);
+                name_line(ui, title, &format!("por {}", hit.author), right);
             });
             if let Some(description) = hit.description.as_deref() {
                 ui.add(egui::Label::new(theme::muted(description, 13.0)).truncate());
@@ -599,7 +606,8 @@ mod tests {
             });
             let before = text(&harness, title).rect();
             let edge = harness.query_by_label_contains(edge).expect("the line over the card").rect().left();
-            assert!(before.left() - edge >= room, "there is room for the icon before the name: {}", before.left() - edge);
+            let indent = before.left() - edge;
+            assert!((room..room + 12.0).contains(&indent), "the name starts right after the icon: {indent}");
 
             for project in ["m1", "s1"] {
                 app(&mut harness).on_event(Event::Icon { project: project.into(), pixels: icon_pixels() });
@@ -635,5 +643,72 @@ mod tests {
         let next = text(&harness, "BSL").rect();
         assert!(next.top() > description.bottom());
         assert_eq!(next.left(), title.left());
+    }
+
+    /// The whole window at its smallest, where the sheet leaves the least room for a row.
+    fn smallest_window(setup: impl FnOnce(&mut App)) -> Harness<'static, Option<TestApp>> {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Mods;
+            setup(app);
+        });
+        harness.set_size(egui::vec2(900.0, 600.0));
+        harness.run_steps(3);
+        harness
+    }
+
+    /// Where a card's contents end in the smallest window: the sheet's margins
+    /// (10 and 30) and the card's own (20) off the window's 900.
+    const CARD_RIGHT: f32 = 840.0;
+
+    #[test]
+    fn a_long_name_is_cut_and_leaves_the_add_buttons_in_the_card() {
+        let harness = smallest_window(|app| {
+            app.mods_view = View::Modrinth;
+            app.model.begin_search(Kind::Mod, "");
+            // As long as Modrinth lets a title and a user name be.
+            let mut long = hit("s1", &"T".repeat(64), ModrinthProjectType::Mod);
+            long.author = "a".repeat(39).into();
+            let result = ModrinthSearchResult { hits: [long, hit("s2", "Sodium", ModrinthProjectType::Mod)].into(), offset: 0, limit: 20, total_hits: 2 };
+            app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result });
+        });
+        let buttons: Vec<egui::Rect> = harness.get_all_by_label("Adicionar").map(|node| node.rect()).collect();
+        assert_eq!(buttons.len(), 2);
+        for button in &buttons {
+            assert!(button.right() <= CARD_RIGHT, "the button ends at {}", button.right());
+        }
+        let title = harness.query_by_label_contains("TTTT").expect("the long name").rect();
+        assert!(title.right() <= buttons[0].left(), "the name ends at {}, the button starts at {}", title.right(), buttons[0].left());
+    }
+
+    #[test]
+    fn a_long_detail_is_cut_and_leaves_remove_and_the_tag_in_the_card() {
+        let harness = smallest_window(|app| {
+            app.content_kind = Kind::Resourcepack;
+            app.model.config.extra_resourcepacks = vec!["r1".into(), "r2".into()];
+            let mut installed = lock(vec![entry(Kind::Resourcepack, "r2", "Faithful 64x", "faithful.zip")]);
+            installed.conflicts = vec![entry(Kind::Resourcepack, "r1", "Um pacote de texturas", "pacote.zip")];
+            app.model.lock = Some(installed);
+        });
+        let detail = harness.query_by_label_contains("já existe um arquivo seu").expect("the conflict").rect();
+        let buttons: Vec<egui::Rect> = harness.get_all_by_label("Remover").map(|node| node.rect()).collect();
+        assert_eq!(buttons.len(), 2);
+        for button in &buttons {
+            assert!(button.right() <= CARD_RIGHT, "the button ends at {}", button.right());
+        }
+        assert!(detail.right() <= buttons[0].left(), "the detail ends at {}, the button starts at {}", detail.right(), buttons[0].left());
+    }
+
+    #[test]
+    fn the_name_and_the_button_of_a_row_sit_on_one_line() {
+        let (harness, _) = content(|app| {
+            app.model.config.extra_mods = vec!["m1".into()];
+            app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar")]));
+        });
+        let name = text(&harness, "Minimapa").rect();
+        let version = text(&harness, "1.0").rect();
+        let remove = button(&harness, "Remover").rect();
+        assert!((name.center().y - remove.center().y).abs() <= 1.0, "{name:?} {remove:?}");
+        assert!((version.left() - name.right() - 10.0).abs() <= 1.0, "the detail follows the name: {name:?} {version:?}");
+        assert!(remove.left() > version.right());
     }
 }

@@ -28,7 +28,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Draws the screen. What the player asked for with the big button or a
-/// game's "Fechar" comes back instead of going to the backend, so tests can
+/// game's "Fechar jogo" comes back instead of going to the backend, so tests can
 /// see it without a game being downloaded or closed.
 fn screen(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
     let mut asked = None;
@@ -227,7 +227,7 @@ fn hint(ui: &mut egui::Ui, text: &str) {
 }
 
 /// The "Abertos agora" card: one line per open game, each with its own
-/// "Fechar". The game whose "Fechar" was clicked is returned.
+/// "Fechar jogo". The game whose button was clicked is returned.
 fn open_games(games: &[GameInfo], ui: &mut egui::Ui) -> Option<GameId> {
     let mut close = None;
     theme::card().show(ui, |ui| {
@@ -242,7 +242,7 @@ fn open_games(games: &[GameInfo], ui: &mut egui::Ui) -> Option<GameId> {
                 }
                 ui.label(theme::muted(detail(&game.mc_version, game.started.elapsed()), 13.5));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.button("Fechar").clicked() {
+                    if ui.button("Fechar jogo").clicked() {
                         close = Some(game.id);
                     }
                 });
@@ -502,7 +502,7 @@ mod tests {
         harness.run_steps(2);
         assert!(!is_enabled(&button(&harness, "Jogar no Screen")));
         assert_eq!(count(&harness, "Alt_01 já está com o jogo aberto. Escolha outra conta no canto para abrir mais um."), 1);
-        assert_eq!(count(&harness, "Fechar jogo"), 0);
+        assert_eq!(count(&harness, "Fechar jogo"), 1, "only the game's row in Abertos agora");
         assert_eq!(count(&harness, "Jogando…"), 0);
     }
 
@@ -537,7 +537,7 @@ mod tests {
         let mut harness = harness(window, |app| with_accounts(app, &[offline("Alt_01")]));
         harness.run_steps(2);
         assert_eq!(count(&harness, "Abertos agora"), 0);
-        assert_eq!(count(&harness, "Fechar"), 0);
+        assert_eq!(count(&harness, "Fechar jogo"), 0);
     }
 
     #[test]
@@ -546,15 +546,18 @@ mod tests {
             let accounts = [offline("Alt_01"), microsoft(1, "Jogador"), offline("Alt_02")];
             with_accounts(app, &accounts);
             app.model.apply(Event::Games(vec![started("1.21.11", &accounts[1], 1, 3), started("1.21.10", &accounts[2], 2, 0)]));
+            app.model.error = Some("sem internet".into());
         });
         harness.run_steps(2);
+        // The banner's button dismisses the message; only the rows' close a game.
+        button(&harness, "Fechar");
         assert_eq!(count(&harness, "Abertos agora"), 1);
         assert_eq!(count(&harness, "Jogador"), 1);
         assert_eq!(count(&harness, "Alt_02"), 1);
         assert_eq!(count(&harness, "offline"), 1, "only the offline account's game is tagged");
         assert_eq!(count(&harness, "1.21.11 · há 3 min"), 1);
         assert_eq!(count(&harness, "1.21.10 · agora"), 1);
-        assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Fechar").count(), 2);
+        assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Fechar jogo").count(), 2);
         assert_eq!(count(&harness, SHARED), 0, "games of different versions share nothing");
     }
 
@@ -571,18 +574,18 @@ mod tests {
     }
 
     #[test]
-    fn fechar_closes_only_its_own_game() {
+    fn fechar_jogo_closes_only_its_own_game() {
         let (mut harness, sent) = recording(|app| {
             let accounts = [offline("Alt_01"), offline("Alt_02")];
             with_accounts(app, &accounts);
             app.model.apply(Event::Games(vec![game(7, &accounts[0]), game(9, &accounts[1])]));
         });
         harness.run_steps(2);
-        harness.query_all_by_role_and_label(Role::Button, "Fechar").nth(1).expect("a second row").click();
+        harness.query_all_by_role_and_label(Role::Button, "Fechar jogo").nth(1).expect("a second row").click();
         harness.run_steps(2);
         assert!(matches!(sent.borrow().as_slice(), [Command::Kill(9)]), "{:?}", sent.borrow());
 
-        harness.query_all_by_role_and_label(Role::Button, "Fechar").next().expect("a first row").click();
+        harness.query_all_by_role_and_label(Role::Button, "Fechar jogo").next().expect("a first row").click();
         harness.run_steps(2);
         assert!(matches!(sent.borrow().as_slice(), [Command::Kill(9), Command::Kill(7)]), "{:?}", sent.borrow());
     }

@@ -109,8 +109,12 @@ struct App {
     nick_text: String,
     /// The nick field is open on the Play screen.
     offline_form: bool,
-    /// The Settings nick field scrolls into view and takes the focus the next
-    /// time it is drawn ("+ Conta offline" in the menu leads there).
+    /// The window that creates an offline account is open, over whatever screen.
+    offline_modal: bool,
+    /// What is typed in that window. Its own text, so a nick half typed on the
+    /// Play screen is not what it opens with.
+    modal_nick: String,
+    /// The nick field of that window takes the focus the next time it is drawn.
     focus_nick: bool,
     /// [`MICROSOFT_LOGIN`], kept here so tests can draw the screens of a build without it.
     microsoft_login: bool,
@@ -157,6 +161,8 @@ impl App {
             java_text: String::new(),
             nick_text: String::new(),
             offline_form: false,
+            offline_modal: false,
+            modal_nick: String::new(),
             focus_nick: false,
             microsoft_login: MICROSOFT_LOGIN,
             ctx: ctx.clone(),
@@ -164,6 +170,13 @@ impl App {
             heads_asked: HashSet::new(),
             skin_heads: false,
         }
+    }
+
+    /// Opens the window that creates an offline account, empty and ready to type in.
+    fn open_offline_modal(&mut self) {
+        self.offline_modal = true;
+        self.focus_nick = true;
+        self.modal_nick.clear();
     }
 
     /// The Minecraft version the play button would open right now.
@@ -404,6 +417,7 @@ impl App {
                 Tab::Settings => settings::show(self, ui),
             }
         });
+        accounts::offline_modal(self, ui);
     }
 }
 

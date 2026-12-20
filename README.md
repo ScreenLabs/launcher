@@ -33,7 +33,9 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
 - Guarda várias contas, e a marcada é a que o botão Jogar usa. Conta Microsoft:
   o token fica no cofre de senhas do sistema, nunca em arquivo. Conta offline:
   só um nick, sem skin, e não entra em servidor com autenticação ligada
-  (online-mode). Ela não depende de nenhuma conta Microsoft.
+  (online-mode). Ela não depende de nenhuma conta Microsoft. Criar uma é
+  digitar o nick numa janelinha que abre por cima de qualquer tela, por
+  "+ Conta offline" no menu de contas ou pelo botão em Ajustes.
 - Mostra a cabeça da skin de cada conta no seletor de contas (canto de cima à
   direita) e no menu dele. Para conta Microsoft é a skin da própria conta. Conta
   offline não tem skin, então aparece a da conta paga que tem o mesmo nick, se
@@ -517,6 +519,10 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   de mesmo nick, que pode não ser a que o servidor mostra para esse jogador. O
   recorte da cabeça foi conferido com uma skin real da Mojang, mas o desenho
   na janela só passou pelos testes sem janela.
+- A janelinha de conta offline também só foi exercitada pelos testes sem
+  janela (abrir, digitar, Enter, Cancelar, Esc); ninguém a viu na janela. Na
+  tela Jogar de quem ainda não tem conta, o campo de nick continua na própria
+  tela.
 - O launcher só acompanha os jogos que ele mesmo abriu naquela sessão. Feche os
   jogos antes de reabrir o launcher: um jogo aberto por uma sessão anterior não
   aparece em "Abertos agora" e não conta para a trava dos mods.

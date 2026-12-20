@@ -27,7 +27,7 @@ pub enum Refusal {
     Busy,
     #[error("{0} já está com o jogo aberto.")]
     AccountInUse(String),
-    #[error("Feche os jogos antes de mexer nos mods.")]
+    #[error("Feche os jogos antes de mexer em mods, texturas ou shaders.")]
     GamesOpen,
 }
 

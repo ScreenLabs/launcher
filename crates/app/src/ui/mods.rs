@@ -1,9 +1,13 @@
-//! What the pack installs, what the player added, and the Modrinth search.
+//! Mods, resource packs and shaders on one screen: what the pack installs,
+//! what the player added, and the Modrinth search for each of the three.
 
 use eframe::egui::{self, Align, Layout};
-use launcher::backend::Command;
+use launcher::{
+    backend::Command,
+    mods::{IRIS_PROJECT, Kind, Lock, LockEntry},
+};
 
-use super::{App, heading, progress, segmented, tag};
+use super::{App, heading, model::Search, progress, segmented, tag};
 use crate::theme;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -12,26 +16,87 @@ pub enum View {
     Modrinth,
 }
 
+/// How each kind is called on this screen.
+struct Words {
+    /// "Nenhuma textura ainda."
+    none_yet: &'static str,
+    search_hint: &'static str,
+    /// What the search leaves out, before the Minecraft version.
+    search_rule: &'static str,
+    /// On a search hit the player already has.
+    have: &'static str,
+    /// Where it shows up in the game, for the two kinds the game does not turn on by itself.
+    turn_on: Option<&'static str>,
+}
+
+fn words(kind: Kind) -> Words {
+    match kind {
+        Kind::Mod => Words {
+            none_yet: "Nenhum mod ainda.",
+            search_hint: "Buscar mod, tipo \"sodium\" ou \"minimapa\"…",
+            search_rule: "Só aparecem mods de Fabric que têm versão para o Minecraft",
+            have: "já está no jogo",
+            turn_on: None,
+        },
+        Kind::Resourcepack => Words {
+            none_yet: "Nenhuma textura ainda. Procure uma em Buscar no Modrinth.",
+            search_hint: "Buscar textura, tipo \"faithful\" ou \"32x\"…",
+            search_rule: "Só aparecem texturas que têm versão para o Minecraft",
+            have: "já está na sua lista",
+            turn_on: Some("O launcher baixa a textura para a pasta do jogo. Para usar, ative no jogo em Opções › Pacotes de recursos."),
+        },
+        Kind::Shader => Words {
+            none_yet: "Nenhum shader ainda. Procure um em Buscar no Modrinth.",
+            search_hint: "Buscar shader, tipo \"complementary\" ou \"bsl\"…",
+            search_rule: "Só aparecem shaders feitos para o Iris que têm versão para o Minecraft",
+            have: "já está na sua lista",
+            turn_on: Some(
+                "O launcher baixa o shader e instala o Iris, o mod que desenha shaders. Para usar, escolha no jogo em Opções › Configurações de vídeo › Pacotes de shaders.",
+            ),
+        },
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
-    let mut view = app.mods_view;
-    heading(ui, "Mods", "O que vem no pack e o que você colocou por cima.", |ui| {
-        segmented(ui, &mut view, &[(View::Installed, "Instalados"), (View::Modrinth, "Buscar no Modrinth")]);
+    for command in screen(app, ui) {
+        app.backend.send(command);
+    }
+}
+
+/// Draws the screen. What the player asked for comes back instead of being
+/// sent, so the screen can be drawn with nothing behind it.
+fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
+    let mut asked = Vec::new();
+    let mut kind = app.content_kind;
+    heading(ui, "Conteúdo", "Mods, texturas e shaders: o que vem no pack e o que você colocou por cima.", |ui| {
+        segmented(ui, &mut kind, &[(Kind::Mod, "Mods"), (Kind::Resourcepack, "Texturas"), (Kind::Shader, "Shaders")]);
     });
+    if kind != app.content_kind {
+        // What was searched for as a mod says nothing about textures.
+        app.content_kind = kind;
+        app.search_text.clear();
+        app.model.search = Search::default();
+    }
+
+    let mut view = app.mods_view;
+    ui.horizontal(|ui| segmented(ui, &mut view, &[(View::Installed, "Instalados"), (View::Modrinth, "Buscar no Modrinth")]));
     app.mods_view = view;
+    ui.add_space(10.0);
 
     if app.model.preparing {
         progress(ui, &app.model);
     }
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
         match app.mods_view {
-            View::Installed => installed(app, ui),
-            View::Modrinth => search(app, ui),
+            View::Installed => installed(app, ui, &mut asked),
+            View::Modrinth => search(app, ui, &mut asked),
         }
         ui.add_space(14.0);
     });
+    asked
 }
 
-/// One mod: name and a detail on the left, whatever fits the case on the right.
+/// One item: name and a detail on the left, whatever fits the case on the right.
 fn row(ui: &mut egui::Ui, first: bool, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
     if !first {
         ui.separator();
@@ -44,73 +109,129 @@ fn row(ui: &mut egui::Ui, first: bool, title: &str, detail: &str, right: impl Fn
     });
 }
 
-fn installed(app: &mut App, ui: &mut egui::Ui) {
+/// What the player added of `kind`, one row each with its "Remover".
+/// Returns the project to remove, if that was asked.
+fn extras(ui: &mut egui::Ui, first: &mut bool, app: &App, kind: Kind) -> Option<String> {
     let idle = app.model.idle();
-    let extras = app.model.config.extra_mods.clone();
+    let lock = app.model.lock.as_ref();
+    let of_kind = |entries: &'_ [LockEntry], project: &str| entries.iter().find(|entry| entry.kind == kind && entry.project_id == project).cloned();
+    let yours = format!("já existe um arquivo seu com esse nome em {}/, fiquei com o seu", kind.folder());
     let mut remove = None;
+
+    for extra in app.model.config.extras().of(kind) {
+        let entry = lock.and_then(|lock| of_kind(&lock.entries, extra));
+        let conflict = lock.and_then(|lock| of_kind(&lock.conflicts, extra));
+        let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
+        let (title, detail) = match (&entry, &conflict) {
+            (Some(entry), _) => (entry.title.as_str(), entry.version_number.as_str()),
+            (None, Some(conflict)) => (conflict.title.as_str(), yours.as_str()),
+            (None, None) if skipped => (extra.as_str(), "sem versão para este Minecraft"),
+            (None, None) => (extra.as_str(), "entra na próxima vez que você jogar"),
+        };
+        row(ui, *first, title, detail, |ui| {
+            if ui.add_enabled(idle, egui::Button::new("Remover")).clicked() {
+                remove = Some(extra.clone());
+            }
+        });
+        *first = false;
+    }
+    remove
+}
+
+fn installed(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
+    let idle = app.model.idle();
+    let kind = app.content_kind;
+    let words = words(kind);
 
     ui.horizontal(|ui| {
         ui.label(theme::bold(format!("No Minecraft {}", app.mc_version()), 18.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui.add_enabled(idle, egui::Button::new("Atualizar mods")).clicked() {
-                app.backend.send(Command::RefreshMods);
+            let update = ui.add_enabled(idle, egui::Button::new("Buscar atualizações")).on_hover_text("Procura versões mais novas dos mods, das texturas e dos shaders.");
+            if update.clicked() {
+                asked.push(Command::RefreshMods);
             }
         });
     });
 
+    let mut remove = None;
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let lock = app.model.lock.as_ref();
-        let entries = lock.map(|lock| lock.entries.as_slice()).unwrap_or_default();
-        let conflicts = lock.map(|lock| lock.conflicts.as_slice()).unwrap_or_default();
-        let yours = "já existe um arquivo seu com esse nome em mods/, fiquei com o seu";
         let mut first = true;
-
-        if lock.is_none() {
-            let version = app.mc_version();
-            for wanted in app.pack.mods.iter().filter(|wanted| wanted.applies_to(&version)) {
-                row(ui, first, wanted.label(), "baixa na primeira vez que você jogar", |ui| tag(ui, "do pack", theme::PRIMARY));
-                first = false;
-            }
+        if kind == Kind::Mod {
+            pack_mods(ui, &mut first, app);
         }
-        for entry in entries.iter().filter(|entry| entry.from_pack) {
-            row(ui, first, &entry.title, &entry.version_number, |ui| tag(ui, "do pack", theme::PRIMARY));
-            first = false;
+        remove = extras(ui, &mut first, app, kind);
+        if kind == Kind::Mod {
+            needed_mods(ui, &mut first, app);
         }
-        for entry in conflicts.iter().filter(|entry| entry.from_pack) {
-            row(ui, first, &entry.title, yours, |ui| tag(ui, "do pack", theme::PRIMARY));
-            first = false;
-        }
-        for extra in &extras {
-            let entry = entries.iter().find(|entry| entry.project_id == *extra);
-            let conflict = conflicts.iter().find(|entry| entry.project_id == *extra);
-            let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
-            let (title, detail) = match (entry, conflict) {
-                (Some(entry), _) => (entry.title.as_str(), entry.version_number.as_str()),
-                (None, Some(conflict)) => (conflict.title.as_str(), yours),
-                (None, None) if skipped => (extra.as_str(), "sem versão para este Minecraft"),
-                (None, None) => (extra.as_str(), "entra na próxima vez que você jogar"),
-            };
-            row(ui, first, title, detail, |ui| {
-                if ui.add_enabled(idle, egui::Button::new("Remover")).clicked() {
-                    remove = Some(extra.clone());
-                }
-            });
-            first = false;
-        }
-        for entry in entries.iter().filter(|entry| !entry.from_pack && !extras.contains(&entry.project_id)) {
-            row(ui, first, &entry.title, &entry.version_number, |ui| tag(ui, "necessário para outro mod", theme::MUTED));
-            first = false;
+        if first {
+            ui.label(theme::muted(words.none_yet, 14.0));
         }
     });
 
+    if let Some(turn_on) = words.turn_on {
+        ui.add_space(4.0);
+        ui.add(egui::Label::new(theme::muted(turn_on, 13.0)).wrap());
+    }
+    if kind == Kind::Shader && iris_is_missing(app.model.lock.as_ref(), &app.model.config.extra_shaders) {
+        ui.add_space(4.0);
+        let warning = format!(
+            "O Iris ainda não tem versão para o Minecraft {}. Os shaders ficam baixados, mas não aparecem no jogo nesta versão.",
+            app.mc_version()
+        );
+        ui.add(egui::Label::new(theme::text(warning, 13.0).color(theme::BAD)).wrap());
+    }
+
     if let Some(project) = remove {
-        app.backend.send(Command::RemoveMod(project));
+        asked.push(Command::Remove { kind, project });
     }
 }
 
-fn search(app: &mut App, ui: &mut egui::Ui) {
+/// True when the player has shaders and the mod that draws them has no build
+/// for this Minecraft version.
+fn iris_is_missing(lock: Option<&Lock>, shaders: &[String]) -> bool {
+    !shaders.is_empty() && lock.is_some_and(|lock| lock.skipped.iter().any(|skipped| skipped == IRIS_PROJECT))
+}
+
+/// The mods that come with the pack: nothing to remove here.
+fn pack_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
+    let yours = "já existe um arquivo seu com esse nome em mods/, fiquei com o seu";
+    let Some(lock) = app.model.lock.as_ref() else {
+        let version = app.mc_version();
+        for wanted in app.pack.mods.iter().filter(|wanted| wanted.applies_to(&version)) {
+            row(ui, *first, wanted.label(), "baixa na primeira vez que você jogar", |ui| tag(ui, "do pack", theme::PRIMARY));
+            *first = false;
+        }
+        return;
+    };
+    for entry in lock.of(Kind::Mod).filter(|entry| entry.from_pack) {
+        row(ui, *first, &entry.title, &entry.version_number, |ui| tag(ui, "do pack", theme::PRIMARY));
+        *first = false;
+    }
+    for entry in lock.conflicts.iter().filter(|entry| entry.from_pack) {
+        row(ui, *first, &entry.title, yours, |ui| tag(ui, "do pack", theme::PRIMARY));
+        *first = false;
+    }
+}
+
+/// Mods nobody asked for by name: what another mod needs, and Iris for the shaders.
+fn needed_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
+    let Some(lock) = app.model.lock.as_ref() else {
+        return;
+    };
+    let config = &app.model.config;
+    for entry in lock.of(Kind::Mod).filter(|entry| !entry.from_pack && !config.extra_mods.contains(&entry.project_id)) {
+        let for_shaders = entry.project_id == IRIS_PROJECT && !config.extra_shaders.is_empty();
+        let why = if for_shaders { "necessário para os shaders" } else { "necessário para outro mod" };
+        row(ui, *first, &entry.title, &entry.version_number, |ui| tag(ui, why, theme::MUTED));
+        *first = false;
+    }
+}
+
+fn search(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
     let idle = app.model.idle();
+    let kind = app.content_kind;
+    let words = words(kind);
     let mut submit = false;
     let mut add = None;
     let mut more = false;
@@ -119,7 +240,7 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             submit |= ui.add(theme::primary_button("Buscar").min_size(egui::vec2(0.0, 38.0))).clicked();
             let field = egui::TextEdit::singleline(&mut app.search_text)
-                .hint_text("Buscar mod, tipo \"sodium\" ou \"minimapa\"…")
+                .hint_text(words.search_hint)
                 .margin(egui::Margin::symmetric(14, 10))
                 .desired_width(f32::INFINITY);
             let response = ui.add(field);
@@ -127,13 +248,13 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
         });
     });
 
-    // Nothing asked yet: start with the most downloaded mods for this version.
+    // Nothing asked yet: start with the most downloaded for this version.
     if app.model.search.submitted.is_none() {
         submit = true;
     }
     let found = &app.model.search;
     ui.add_space(2.0);
-    ui.label(theme::muted(format!("Só aparecem mods de Fabric que têm versão para o Minecraft {}.", app.mc_version()), 13.0));
+    ui.label(theme::muted(format!("{} {}.", words.search_rule, app.mc_version()), 13.0));
     if found.submitted.is_some() && !found.waiting && found.hits.is_empty() {
         ui.add_space(6.0);
         ui.label(theme::muted("Não achei nada com esse nome para esta versão.", 14.0));
@@ -144,11 +265,11 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
             ui.set_width(ui.available_width());
             for (index, hit) in found.hits.iter().enumerate() {
                 let id = hit.project_id.to_string();
-                let have = app.model.config.extra_mods.contains(&id)
+                let have = app.model.config.extras().of(kind).contains(&id)
                     || app.model.lock.as_ref().is_some_and(|lock| lock.entries.iter().chain(&lock.conflicts).any(|entry| entry.project_id == id));
                 row(ui, index == 0, hit.title.as_deref().unwrap_or(&id), &format!("por {}", hit.author), |ui| {
                     if have {
-                        tag(ui, "já está no jogo", theme::GOOD);
+                        tag(ui, words.have, theme::GOOD);
                     } else if ui.add_enabled(idle, egui::Button::new("Adicionar")).clicked() {
                         add = Some(id.clone());
                     }
@@ -167,13 +288,203 @@ fn search(app: &mut App, ui: &mut egui::Ui) {
 
     if submit {
         let query = app.search_text.trim().to_string();
-        app.model.begin_search(&query);
-        app.backend.send(Command::Search { query, offset: 0 });
+        app.model.begin_search(kind, &query);
+        asked.push(Command::Search { kind, query, offset: 0 });
     }
     if more && let Some((query, offset)) = app.model.next_page() {
-        app.backend.send(Command::Search { query, offset });
+        asked.push(Command::Search { kind, query, offset });
     }
     if let Some(project) = add {
-        app.backend.send(Command::AddMod(project));
+        asked.push(Command::Add { kind, project });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{cell::RefCell, rc::Rc};
+
+    use egui_kittest::{Harness, kittest::Queryable};
+    use launcher::backend::Event;
+    use schema::modrinth::{ModrinthHit, ModrinthProjectType, ModrinthSearchResult};
+
+    use super::*;
+    use crate::ui::{
+        Tab,
+        testing::{TestApp, app, button, count, harness, is_enabled, text, window},
+    };
+
+    fn entry(kind: Kind, project: &str, title: &str, filename: &str) -> LockEntry {
+        LockEntry {
+            project_id: project.into(),
+            title: title.into(),
+            version_id: "v".into(),
+            version_number: "1.0".into(),
+            filename: filename.into(),
+            sha1: "0".repeat(40),
+            url: "http://127.0.0.1:9/never".into(),
+            from_pack: false,
+            kind,
+        }
+    }
+
+    fn lock(entries: Vec<LockEntry>) -> Lock {
+        Lock { mc_version: "1.21.11".into(), entries, ..Lock::default() }
+    }
+
+    /// The screen alone, with what it asks for kept instead of sent.
+    fn content(setup: impl FnOnce(&mut App)) -> (Harness<'static, Option<TestApp>>, Rc<RefCell<Vec<Command>>>) {
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let kept = Rc::clone(&asked);
+        let mut harness = harness(move |app, ui| kept.borrow_mut().extend(screen(app, ui)), setup);
+        harness.run_steps(2);
+        (harness, asked)
+    }
+
+    fn hit(project: &str, title: &str, kind: ModrinthProjectType) -> ModrinthHit {
+        ModrinthHit {
+            title: Some(title.into()),
+            description: Some("uma descrição".into()),
+            client_side: None,
+            server_side: None,
+            project_type: kind,
+            downloads: 0,
+            icon_url: None,
+            project_id: project.into(),
+            author: "alguém".into(),
+            display_categories: None,
+        }
+    }
+
+    #[test]
+    fn mods_resource_packs_and_shaders_share_one_screen() {
+        let mut harness = harness(window, |app| app.tab = Tab::Mods);
+        harness.run_steps(2);
+        button(&harness, "Conteúdo");
+        assert!(count(&harness, "do pack") > 0, "the pack's mods open the screen");
+        assert_eq!(count(&harness, "Opções › Pacotes de recursos"), 0);
+
+        button(&harness, "Texturas").click();
+        harness.run_steps(2);
+        assert!(app(&mut harness).content_kind == Kind::Resourcepack);
+        text(&harness, "Nenhuma textura ainda. Procure uma em Buscar no Modrinth.");
+        assert!(harness.query_by_label_contains("Opções › Pacotes de recursos").is_some());
+
+        button(&harness, "Shaders").click();
+        harness.run_steps(2);
+        text(&harness, "Nenhum shader ainda. Procure um em Buscar no Modrinth.");
+        assert!(harness.query_by_label_contains("Pacotes de shaders").is_some());
+    }
+
+    #[test]
+    fn each_kind_lists_only_its_own_and_removes_from_its_own_list() {
+        let (mut harness, asked) = content(|app| {
+            app.content_kind = Kind::Resourcepack;
+            app.model.config.extra_mods = vec!["m1".into()];
+            app.model.config.extra_resourcepacks = vec!["r1".into(), "r2".into()];
+            app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar"), entry(Kind::Resourcepack, "r1", "Faithful 64x", "faithful.zip")]));
+        });
+        text(&harness, "Faithful 64x");
+        text(&harness, "entra na próxima vez que você jogar");
+        assert_eq!(count(&harness, "Minimapa"), 0);
+        assert!(asked.borrow().is_empty(), "the installed list asks for nothing by itself");
+
+        harness.get_all_by_label("Remover").next().expect("a button").click();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::Remove { kind: Kind::Resourcepack, project }] if project == "r1"));
+
+        app(&mut harness).content_kind = Kind::Mod;
+        harness.run_steps(2);
+        text(&harness, "Minimapa");
+        assert_eq!(count(&harness, "Faithful 64x"), 0);
+    }
+
+    #[test]
+    fn nothing_is_removed_while_a_game_is_open() {
+        let (harness, _) = content(|app| {
+            app.content_kind = Kind::Shader;
+            app.model.config.extra_shaders = vec!["s1".into()];
+            app.model.preparing = true;
+        });
+        assert!(!is_enabled(&button(&harness, "Remover")));
+        assert!(!is_enabled(&button(&harness, "Buscar atualizações")));
+    }
+
+    #[test]
+    fn iris_is_listed_as_there_for_the_shaders() {
+        let iris = || lock(vec![entry(Kind::Mod, IRIS_PROJECT, "Iris Shaders", "iris.jar"), entry(Kind::Mod, "sod", "Sodium", "sodium.jar")]);
+        let (harness, _) = content(|app| {
+            app.model.config.extra_shaders = vec!["s1".into()];
+            app.model.lock = Some(iris());
+        });
+        assert_eq!(count(&harness, "necessário para os shaders"), 1);
+        assert_eq!(count(&harness, "necessário para outro mod"), 1);
+
+        // Without shaders it is just a mod another mod brought in.
+        let (harness, _) = content(|app| app.model.lock = Some(iris()));
+        assert_eq!(count(&harness, "necessário para os shaders"), 0);
+        assert_eq!(count(&harness, "necessário para outro mod"), 2);
+    }
+
+    #[test]
+    fn shaders_without_iris_for_this_version_say_so() {
+        let shaders = vec!["s1".to_string()];
+        let mut without = lock(vec![]);
+        assert!(!iris_is_missing(None, &shaders));
+        assert!(!iris_is_missing(Some(&without), &shaders));
+        without.skipped = vec![IRIS_PROJECT.into()];
+        assert!(iris_is_missing(Some(&without), &shaders));
+        assert!(!iris_is_missing(Some(&without), &[]));
+
+        let (harness, _) = content(|app| {
+            app.content_kind = Kind::Shader;
+            app.model.config.extra_shaders = shaders;
+            app.model.lock = Some(without);
+        });
+        assert!(harness.query_by_label_contains("O Iris ainda não tem versão para o Minecraft 1.21.11").is_some());
+    }
+
+    #[test]
+    fn the_search_asks_for_the_kind_on_screen_and_adds_to_its_list() {
+        let (mut harness, asked) = content(|app| {
+            app.content_kind = Kind::Shader;
+            app.mods_view = View::Modrinth;
+        });
+        assert!(
+            matches!(&asked.borrow()[..], [Command::Search { kind: Kind::Shader, query, offset: 0 }] if query.is_empty()),
+            "the screen opens on the most downloaded shaders, asked for once"
+        );
+        assert!(harness.query_by_label_contains("Só aparecem shaders feitos para o Iris").is_some());
+        asked.borrow_mut().clear();
+
+        let hits = [hit("s1", "Complementary", ModrinthProjectType::Shader), hit("s2", "BSL", ModrinthProjectType::Shader)];
+        let result = ModrinthSearchResult { hits: hits.into(), offset: 0, limit: 20, total_hits: 2 };
+        let app = app(&mut harness);
+        app.model.config.extra_shaders = vec!["s2".into()];
+        // A late answer about mods is not what this screen is showing.
+        app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result: result.clone() });
+        assert!(app.model.search.hits.is_empty());
+        app.model.apply(Event::SearchResults { kind: Kind::Shader, query: String::new(), offset: 0, result });
+        harness.run_steps(2);
+
+        text(&harness, "Complementary");
+        assert_eq!(count(&harness, "já está na sua lista"), 1);
+        button(&harness, "Adicionar").click();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::Add { kind: Kind::Shader, project }] if project == "s1"));
+    }
+
+    #[test]
+    fn changing_kind_starts_the_search_over() {
+        let (mut harness, asked) = content(|app| {
+            app.mods_view = View::Modrinth;
+            app.search_text = "sodium".into();
+            app.model.begin_search(Kind::Mod, "sodium");
+        });
+        assert!(asked.borrow().is_empty(), "a search already on its way is not asked for again");
+
+        button(&harness, "Texturas").click();
+        harness.run_steps(2);
+        assert!(app(&mut harness).search_text.is_empty());
+        assert!(matches!(&asked.borrow()[..], [Command::Search { kind: Kind::Resourcepack, query, offset: 0 }] if query.is_empty()));
     }
 }

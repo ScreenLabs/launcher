@@ -161,9 +161,14 @@ pub async fn load(client: &reqwest::Client, dirs: &Dirs) -> Pack {
     }
 }
 
+/// A name that is just a file name ending in `extension`, with no folder in it.
+pub(crate) fn is_plain_name(name: &str, extension: &str) -> bool {
+    name.len() > extension.len() && name.ends_with(extension) && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
+}
+
 /// A name that is just a jar file name, with no folder in it.
 pub(crate) fn is_plain_jar_name(name: &str) -> bool {
-    name.len() > ".jar".len() && name.ends_with(".jar") && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
+    is_plain_name(name, ".jar")
 }
 
 #[derive(thiserror::Error, Debug)]

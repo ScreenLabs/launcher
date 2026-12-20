@@ -12,11 +12,14 @@ use super::{App, Icon, Tab, model::Model, pill_frame, settings, tag};
 use crate::theme;
 
 const MENU_WIDTH: f32 = 250.0;
+const MODAL_WIDTH: f32 = 380.0;
+const OFFLINE_NOTE: &str = "Só um nick, sem senha. Não entra em servidor com autenticação ligada.";
 pub(super) const NICK_HINT: &str = "Nick, de 3 a 16 caracteres";
 
 /// The pill at the top right and the menu it opens. Laid out from the right.
 pub fn menu(app: &mut App, ui: &mut egui::Ui) {
     let label = pill_label(&app.model);
+    let head = app.model.selected_account().and_then(|account| app.heads.get(&account.uuid)).cloned();
     let mut pill = pill_frame().begin(ui);
     // The whole pill is the button: pressing on the name must not start selecting it.
     pill.content_ui.style_mut().interaction.selectable_labels = false;
@@ -25,9 +28,7 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
         // Laid out from the right: the name goes in first so it ends up after the square.
         PillLabel::Account { initial, name } => {
             ui.label(theme::bold(name, 13.5));
-            let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(20.0), Sense::hover());
-            ui.painter().rect_filled(rect, 6.0, theme::PRIMARY);
-            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(12.0), theme::ON_INK);
+            avatar(ui, 20.0, head.as_ref(), initial);
         },
         PillLabel::NoAccount => {
             ui.label(theme::muted("Sem conta", 13.5));
@@ -47,7 +48,8 @@ pub fn menu(app: &mut App, ui: &mut egui::Ui) {
 fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     ui.set_width(MENU_WIDTH);
     for row in rows(&app.model) {
-        if menu_row(ui, &row).clicked() {
+        let head = app.heads.get(&row.uuid).cloned();
+        if menu_row(ui, &row, head.as_ref()).clicked() {
             app.backend.send(Command::SelectAccount(row.uuid));
             ui.close();
         }
@@ -58,8 +60,7 @@ fn menu_items(app: &mut App, ui: &mut egui::Ui) {
         ui.close();
     }
     if ui.button("+ Conta offline").clicked() {
-        app.tab = Tab::Settings;
-        app.focus_nick = true;
+        app.open_offline_modal();
         ui.close();
     }
     if ui.button("Gerenciar contas").clicked() {
@@ -68,9 +69,9 @@ fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-/// One account in the menu: the mark, the name, a dot while its game is
-/// open, and its tag on the right. The whole line is the button.
-fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
+/// One account in the menu: the mark, the head, the name, a dot while its game
+/// is open, and its tag on the right. The whole line is the button.
+fn menu_row(ui: &mut egui::Ui, row: &Row, head: Option<&egui::TextureHandle>) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, row.selected, &row.name));
     if response.hovered() {
@@ -83,6 +84,7 @@ fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
     line.style_mut().interaction.selectable_labels = false;
     line.spacing_mut().item_spacing.x = 7.0;
     check_mark(&mut line, row.selected);
+    avatar(&mut line, 18.0, head, &initial(&row.name));
     line.label(theme::bold(&row.name, 14.0));
     if row.playing {
         theme::dot(&mut line, theme::GOOD);
@@ -93,6 +95,24 @@ fn menu_row(ui: &mut egui::Ui, row: &Row) -> egui::Response {
         });
     }
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// The account's face: the head of its skin, or its initial on orange while
+/// there is none (no skin, or not fetched yet).
+fn avatar(ui: &mut egui::Ui, side: f32, head: Option<&egui::TextureHandle>, initial: &str) {
+    let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(side), Sense::hover());
+    match head {
+        Some(head) => theme::paint_texture(ui, head, rect, (side * 0.25) as u8),
+        None => {
+            ui.painter().rect_filled(rect, side * 0.3, theme::PRIMARY);
+            ui.painter().text(rect.center(), Align2::CENTER_CENTER, initial, theme::bold_font(side * 0.6), theme::ON_INK);
+        },
+    }
+}
+
+/// The letter that stands for an account without a head.
+fn initial(name: &str) -> String {
+    name.chars().next().unwrap_or('?').to_uppercase().to_string()
 }
 
 /// `✓` beside the selected account; the same room left empty beside the others,
@@ -108,10 +128,10 @@ fn check_mark(ui: &mut egui::Ui, selected: bool) {
 pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
     let rows = rows(&app.model);
     let login_url = app.model.login_url.clone();
-    let focus = std::mem::take(&mut app.focus_nick);
     let preparing = app.model.preparing;
     let mut remove = None;
     let mut login = false;
+    let mut offline = false;
     settings::section(ui, "Contas", "A conta marcada é a que o botão Jogar usa.", |_| {}, |ui| {
         ui.add_space(4.0);
         if rows.is_empty() {
@@ -143,13 +163,44 @@ pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| login_link(ui, url));
             }
         }
-        nick_form(app, ui, "Adicionar conta offline", focus);
+        offline = ui.button("Adicionar conta offline").clicked();
     });
+    if offline {
+        app.open_offline_modal();
+    }
     if let Some(uuid) = remove {
         app.backend.send(Command::RemoveAccount(uuid));
     }
     if login {
         app.backend.send(Command::Login);
+    }
+}
+
+/// The window that creates an offline account, over whatever screen is
+/// showing: a nick and its button. Enter counts as the button. "Cancelar", Esc
+/// or a click outside close it with nothing done.
+pub fn offline_modal(app: &mut App, ui: &egui::Ui) {
+    if !app.offline_modal {
+        return;
+    }
+    let focus = std::mem::take(&mut app.focus_nick);
+    let frame = egui::Frame::popup(ui.style()).inner_margin(Margin::same(22)).corner_radius(18);
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::unique("offline-account")).frame(frame).show(ui.ctx(), |ui| {
+        ui.set_width(MODAL_WIDTH);
+        ui.label(theme::bold("Conta offline", 20.0));
+        ui.add(egui::Label::new(theme::muted(OFFLINE_NOTE, 13.5)).wrap());
+        ui.add_space(12.0);
+        // The form works on `nick_text`: for as long as it is drawn, that is this window's text.
+        std::mem::swap(&mut app.nick_text, &mut app.modal_nick);
+        close |= nick_form(app, ui, "Adicionar", focus);
+        std::mem::swap(&mut app.nick_text, &mut app.modal_nick);
+        ui.add_space(8.0);
+        close |= ui.add(egui::Button::new(theme::muted("Cancelar", 14.0)).frame(false)).clicked();
+    });
+    if close || modal.should_close() {
+        app.offline_modal = false;
+        app.modal_nick.clear();
     }
 }
 
@@ -222,7 +273,7 @@ impl PillLabel {
 fn pill_label(model: &Model) -> PillLabel {
     match model.selected_account() {
         Some(account) => PillLabel::Account {
-            initial: account.name.chars().next().unwrap_or('?').to_uppercase().to_string(),
+            initial: initial(&account.name),
             name: account.name.clone(),
         },
         None => PillLabel::NoAccount,
@@ -433,32 +484,114 @@ mod tests {
         assert_eq!(count(&harness, "Contas"), 1);
     }
 
-    #[test]
-    fn plus_offline_account_leads_to_the_settings_field() {
-        let mut harness = harness(window, |_| {});
+    /// How many nick fields are on screen and still empty.
+    fn nick_fields(harness: &Harness<'_, Option<TestApp>>) -> usize {
+        harness.query_all_by(|node| node.placeholder() == Some(NICK_HINT)).count()
+    }
+
+    /// Opens the offline account window from the menu behind the pill.
+    fn open_the_nick_window(harness: &mut Harness<'_, Option<TestApp>>, pill: &str) {
+        button(harness, pill).click();
         harness.run_steps(2);
-        button(&harness, "Sem conta").click();
-        harness.run_steps(2);
-        button(&harness, "+ Conta offline").click();
+        button(harness, "+ Conta offline").click();
         harness.run_steps(3);
-        assert!(app(&mut harness).tab == Tab::Settings);
-        // The field is under the fold: it is brought into view and takes the typing.
-        assert!(nick_field(&harness).is_focused());
-        assert!(!app(&mut harness).focus_nick, "only once");
-        nick_field(&harness).type_text("Alt_01");
-        harness.run_steps(2);
-        assert_eq!(app(&mut harness).nick_text, "Alt_01");
     }
 
     #[test]
-    fn gerenciar_contas_leaves_the_focus_alone() {
+    fn plus_offline_account_opens_a_window_that_creates_the_account() {
+        let mut harness = harness(window, |_| {});
+        harness.run_steps(2);
+        open_the_nick_window(&mut harness, "Sem conta");
+
+        assert!(app(&mut harness).tab == Tab::Play, "the screen behind stays where it was");
+        assert!(app(&mut harness).offline_modal);
+        assert_eq!(count(&harness, "Conta offline"), 1);
+        assert_eq!(count(&harness, OFFLINE_NOTE), 1);
+        // The field takes the typing at once.
+        assert!(nick_field(&harness).is_focused());
+        assert!(!app(&mut harness).focus_nick, "only once");
+        assert!(!is_enabled(&button(&harness, "Adicionar")), "nothing typed yet");
+
+        nick_field(&harness).type_text("Alt_01");
+        harness.run_steps(2);
+        assert_eq!(app(&mut harness).modal_nick, "Alt_01");
+        assert_eq!(app(&mut harness).nick_text, "", "the Play screen's field is another text");
+        button(&harness, "Adicionar").click();
+        step_until(&mut harness, |app| app.model.accounts.accounts.len() == 1);
+
+        assert_eq!(app(&mut harness).saved_accounts().selected(), Some(&offline("Alt_01")));
+        assert!(!app(&mut harness).offline_modal);
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Conta offline"), 0, "the window closed");
+        button(&harness, "Alt_01");
+    }
+
+    #[test]
+    fn enter_in_the_nick_window_creates_the_account() {
+        let mut harness = harness(window, |_| {});
+        harness.run_steps(2);
+        open_the_nick_window(&mut harness, "Sem conta");
+        nick_field(&harness).type_text("Alt_02");
+        harness.run_steps(2);
+        harness.key_press(egui::Key::Enter);
+        step_until(&mut harness, |app| app.model.accounts.accounts.len() == 1);
+        assert!(!app(&mut harness).offline_modal);
+    }
+
+    #[test]
+    fn the_nick_window_says_what_is_wrong_and_adds_nothing() {
+        let mut harness = harness(window, |app| with_accounts(app, &[offline("Alt_01")]));
+        harness.run_steps(2);
+        open_the_nick_window(&mut harness, "Alt_01");
+
+        nick_field(&harness).type_text("ab");
+        harness.run_steps(2);
+        assert_eq!(count(&harness, LENGTH), 1);
+        assert!(!is_enabled(&button(&harness, "Adicionar")));
+        // Enter on a nick that can't be used leaves the window open, to keep typing.
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(app(&mut harness).offline_modal);
+        assert_eq!(app(&mut harness).model.accounts.accounts.len(), 1);
+    }
+
+    #[test]
+    fn the_nick_window_closes_with_nothing_done() {
+        let mut harness = harness(window, |_| {});
+        harness.run_steps(2);
+
+        // "Cancelar".
+        open_the_nick_window(&mut harness, "Sem conta");
+        nick_field(&harness).type_text("Alt_01");
+        harness.run_steps(2);
+        button(&harness, "Cancelar").click();
+        harness.run_steps(2);
+        assert!(!app(&mut harness).offline_modal);
+        assert_eq!(count(&harness, "Conta offline"), 0);
+
+        // Esc. And the window opens empty again, not with what was typed before.
+        open_the_nick_window(&mut harness, "Sem conta");
+        assert_eq!(app(&mut harness).modal_nick, "");
+        assert_eq!(nick_fields(&harness), 1);
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(2);
+        assert!(!app(&mut harness).offline_modal);
+
+        assert!(app(&mut harness).model.accounts.accounts.is_empty());
+        assert!(!app(&mut harness).dirs.accounts_file().exists(), "nothing was asked of the backend");
+    }
+
+    #[test]
+    fn gerenciar_contas_opens_settings_without_the_nick_window() {
         let mut harness = harness(window, |_| {});
         harness.run_steps(2);
         button(&harness, "Sem conta").click();
         harness.run_steps(2);
         button(&harness, "Gerenciar contas").click();
         harness.run_steps(3);
-        assert!(!nick_field(&harness).is_focused());
+        assert!(app(&mut harness).tab == Tab::Settings);
+        assert!(!app(&mut harness).offline_modal);
+        assert_eq!(nick_fields(&harness), 0);
     }
 
     #[test]
@@ -578,7 +711,10 @@ mod tests {
             let rect = button(&harness, item).rect();
             click_at(&harness, egui::pos2(rect.left() + 20.0, rect.center().y));
             harness.run_steps(3);
-            assert!(app(&mut harness).tab == Tab::Settings, "{item}");
+            // One opens the nick window where the player is, the other leads to Settings.
+            let offline = item == "+ Conta offline";
+            assert_eq!(app(&mut harness).offline_modal, offline, "{item}");
+            assert!(app(&mut harness).tab == if offline { Tab::Play } else { Tab::Settings }, "{item}");
             assert_eq!(count(&harness, "Gerenciar contas"), 0, "{item}: the menu closed");
         }
     }
@@ -590,8 +726,9 @@ mod tests {
         assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
         assert_eq!(count(&harness, "A conta marcada é a que o botão Jogar usa."), 1);
         button(&harness, "Adicionar conta Microsoft");
-        assert!(!is_enabled(&button(&harness, "Adicionar conta offline")));
-        nick_field(&harness);
+        // The nick is typed in its own window, not here.
+        assert!(is_enabled(&button(&harness, "Adicionar conta offline")));
+        assert_eq!(nick_fields(&harness), 0);
         assert_eq!(count(&harness, "Remover"), 0);
     }
 
@@ -666,17 +803,20 @@ mod tests {
         let mut harness = harness(window, |app| app.tab = Tab::Settings);
         harness.run_steps(2);
         // The card is at the foot of the screen, under the fold.
-        nick_field(&harness).scroll_to_me();
+        button(&harness, "Adicionar conta offline").scroll_to_me();
         harness.run_steps(3);
-        nick_field(&harness).click();
-        harness.run_steps(2);
+        button(&harness, "Adicionar conta offline").click();
+        harness.run_steps(3);
+        assert!(app(&mut harness).tab == Tab::Settings);
+        assert!(nick_field(&harness).is_focused(), "the window opened over Settings, ready to type in");
         nick_field(&harness).type_text("Alt_01");
         harness.run_steps(2);
-        button(&harness, "Adicionar conta offline").click();
+        button(&harness, "Adicionar").click();
         step_until(&mut harness, |app| app.model.accounts.accounts.len() == 1);
         let saved = app(&mut harness).saved_accounts();
         assert_eq!(saved.selected(), Some(&offline("Alt_01")));
-        assert_eq!(app(&mut harness).nick_text, "");
+        assert_eq!(app(&mut harness).modal_nick, "");
+        assert!(!app(&mut harness).offline_modal);
 
         harness.run_steps(2);
         button(&harness, "Remover").click();
@@ -684,5 +824,55 @@ mod tests {
         assert_eq!(app(&mut harness).saved_accounts().accounts, []);
         harness.run_steps(2);
         assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
+    }
+
+    #[test]
+    fn a_head_from_the_backend_becomes_the_accounts_picture() {
+        use launcher::backend::Event;
+
+        let mut harness = harness(window, |app| {
+            three_accounts(app);
+        });
+        harness.run_steps(2);
+        let accounts = app(&mut harness).model.accounts.accounts.clone();
+        let head = vec![255; launcher::skins::SIDE * launcher::skins::SIDE * 4];
+
+        let window = app(&mut harness);
+        window.on_event(Event::Head { account: accounts[0].uuid, pixels: Some(head.clone()) });
+        window.on_event(Event::Head { account: accounts[1].uuid, pixels: Some(vec![1, 2, 3]) });
+        assert!(window.heads.contains_key(&accounts[0].uuid));
+        assert!(!window.heads.contains_key(&accounts[1].uuid), "a head cut short is not a picture");
+
+        // The pill and the menu draw with the picture, and still name the account.
+        harness.run_steps(2);
+        button(&harness, "Alt_01").click();
+        harness.run_steps(2);
+        assert!(count(&harness, "Jogador") > 0, "the menu opened with the other accounts");
+
+        let window = app(&mut harness);
+        window.on_event(Event::Head { account: accounts[0].uuid, pixels: None });
+        assert!(window.heads.is_empty(), "a skin that is gone takes its picture with it");
+    }
+
+    #[test]
+    fn each_head_is_asked_for_once_and_only_by_a_real_window() {
+        let ctx = egui::Context::default();
+        let mut test = TestApp::new(&ctx);
+        let app = &mut test.app;
+        let (a, b) = (offline("Alt_01"), microsoft(1, "Jogador"));
+        let list = |accounts: &[Account]| Accounts { selected: None, accounts: accounts.to_vec() };
+
+        assert!(app.heads_to_ask(&list(&[a.clone(), b.clone()])).is_empty(), "a test's window never reaches Mojang");
+
+        app.skin_heads = true;
+        assert_eq!(app.heads_to_ask(&list(&[a.clone(), b.clone()])), [a.uuid, b.uuid]);
+        assert!(app.heads_to_ask(&list(&[a.clone(), b.clone()])).is_empty());
+
+        // An account that leaves takes its picture; back in the list, it is asked for again.
+        let head = vec![255; launcher::skins::SIDE * launcher::skins::SIDE * 4];
+        app.on_event(launcher::backend::Event::Head { account: b.uuid, pixels: Some(head) });
+        assert!(app.heads_to_ask(&list(&[a.clone()])).is_empty());
+        assert!(app.heads.is_empty());
+        assert_eq!(app.heads_to_ask(&list(&[a, b.clone()])), [b.uuid]);
     }
 }

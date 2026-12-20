@@ -8,7 +8,10 @@ use std::{
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
-use crate::dirs::Dirs;
+use crate::{
+    dirs::Dirs,
+    mods::{Extras, Kind},
+};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -20,6 +23,10 @@ pub struct Config {
     pub java_path: Option<PathBuf>,
     /// Modrinth projects installed on top of the pack.
     pub extra_mods: Vec<String>,
+    /// Resource packs from Modrinth, downloaded to `resourcepacks/`.
+    pub extra_resourcepacks: Vec<String>,
+    /// Shader packs from Modrinth, downloaded to `shaderpacks/`.
+    pub extra_shaders: Vec<String>,
     /// Version of the last launch, the source of `options.txt` for a new one.
     pub last_version: Option<String>,
     pub connect_on_launch: bool,
@@ -32,6 +39,8 @@ impl Default for Config {
             memory_mb: 4096,
             java_path: None,
             extra_mods: Vec::new(),
+            extra_resourcepacks: Vec::new(),
+            extra_shaders: Vec::new(),
             last_version: None,
             connect_on_launch: true,
         }
@@ -58,6 +67,20 @@ impl Config {
 
     pub fn save(&self, dirs: &Dirs) -> io::Result<()> {
         write_json_atomic(&dirs.config_file(), self)
+    }
+
+    /// Everything the player put on top of the pack.
+    pub fn extras(&self) -> Extras<'_> {
+        Extras { mods: &self.extra_mods, resourcepacks: &self.extra_resourcepacks, shaders: &self.extra_shaders }
+    }
+
+    /// The player's list of one kind, to add to or take from.
+    pub fn extras_mut(&mut self, kind: Kind) -> &mut Vec<String> {
+        match kind {
+            Kind::Mod => &mut self.extra_mods,
+            Kind::Resourcepack => &mut self.extra_resourcepacks,
+            Kind::Shader => &mut self.extra_shaders,
+        }
     }
 }
 
@@ -103,11 +126,36 @@ mod tests {
             version: Some("1.21.11".into()),
             memory_mb: 6144,
             extra_mods: vec!["sodium".into()],
+            extra_resourcepacks: vec!["faithful".into()],
+            extra_shaders: vec!["bsl".into()],
             connect_on_launch: false,
             ..Config::default()
         };
         config.save(&dirs).unwrap();
         assert_eq!(Config::load(&dirs), config);
+    }
+
+    #[test]
+    fn each_kind_has_its_own_list() {
+        let mut config = Config::default();
+        config.extras_mut(Kind::Mod).push("sodium".into());
+        config.extras_mut(Kind::Resourcepack).push("faithful".into());
+        config.extras_mut(Kind::Shader).push("bsl".into());
+        assert_eq!((config.extra_mods.as_slice(), config.extra_resourcepacks.as_slice()), (&["sodium".to_string()][..], &["faithful".to_string()][..]));
+        for kind in Kind::ALL {
+            assert_eq!(config.extras().of(kind), &config.clone().extras_mut(kind)[..]);
+        }
+        assert_eq!(config.extras().of(Kind::Shader), ["bsl"]);
+    }
+
+    #[test]
+    fn a_config_of_an_older_launcher_has_no_resource_packs_or_shaders() {
+        let (_temp, dirs) = temp_dirs();
+        std::fs::create_dir_all(&dirs.root).unwrap();
+        std::fs::write(dirs.config_file(), r#"{"extra_mods": ["sodium"]}"#).unwrap();
+        let config = Config::load(&dirs);
+        assert_eq!(config.extra_mods, ["sodium"]);
+        assert!(config.extra_resourcepacks.is_empty() && config.extra_shaders.is_empty());
     }
 
     #[test]

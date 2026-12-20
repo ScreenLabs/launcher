@@ -10,7 +10,7 @@ use launcher::{
     backend::Event,
     config::Config,
     games::{GameId, GameInfo},
-    mods::Lock,
+    mods::{Kind, Lock},
     ping::PingResult,
     update::Outcome,
 };
@@ -54,6 +54,8 @@ pub enum ServerStatus {
 
 #[derive(Default)]
 pub struct Search {
+    /// What is being searched for: mods, resource packs or shaders.
+    pub kind: Kind,
     /// The query whose results are on screen or on their way.
     pub submitted: Option<String>,
     pub waiting: bool,
@@ -118,6 +120,8 @@ impl Model {
                 self.expired = expired;
             },
             Event::LoginUrl(url) => self.login_url = url,
+            // The window keeps the heads itself, as pictures.
+            Event::Head { .. } => {},
             Event::Progress { label, done, total } => self.progress = Some(Progress { label, done, total }),
             Event::Busy(busy) => {
                 self.preparing = busy;
@@ -146,8 +150,8 @@ impl Model {
             // The window keeps the pack itself; nothing here depends on it.
             Event::Pack(_) => {},
             Event::Update(outcome) => self.update = Some(outcome),
-            Event::SearchResults { query, offset, result } => {
-                if self.search.submitted.as_deref() != Some(&query) {
+            Event::SearchResults { kind, query, offset, result } => {
+                if self.search.kind != kind || self.search.submitted.as_deref() != Some(&query) {
                     return;
                 }
                 self.search.waiting = false;
@@ -229,8 +233,8 @@ impl Model {
     }
 
     /// Starts a new search; results of any earlier query are no longer wanted.
-    pub fn begin_search(&mut self, query: &str) {
-        self.search = Search { submitted: Some(query.to_string()), waiting: true, hits: Vec::new(), total: 0 };
+    pub fn begin_search(&mut self, kind: Kind, query: &str) {
+        self.search = Search { kind, submitted: Some(query.to_string()), waiting: true, hits: Vec::new(), total: 0 };
     }
 
     /// Asks for the page after the hits already on screen.
@@ -284,6 +288,7 @@ mod tests {
 
     fn results(query: &str, offset: usize, ids: &[&str], total: usize) -> Event {
         Event::SearchResults {
+            kind: Kind::Mod,
             query: query.into(),
             offset,
             result: ModrinthSearchResult { hits: ids.iter().map(|id| hit(id)).collect(), offset, limit: 20, total_hits: total },
@@ -459,8 +464,8 @@ mod tests {
     #[test]
     fn results_of_an_older_search_are_dropped() {
         let mut model = Model::default();
-        model.begin_search("sod");
-        model.begin_search("sodium");
+        model.begin_search(Kind::Mod, "sod");
+        model.begin_search(Kind::Mod, "sodium");
         model.apply(results("sod", 0, &["errado"], 1));
         assert!(model.search.waiting);
         assert!(model.search.hits.is_empty());
@@ -472,14 +477,23 @@ mod tests {
     }
 
     #[test]
+    fn results_of_another_kind_are_dropped() {
+        let mut model = Model::default();
+        model.begin_search(Kind::Shader, "bsl");
+        model.apply(results("bsl", 0, &["um mod"], 1));
+        assert!(model.search.waiting);
+        assert!(model.search.hits.is_empty());
+    }
+
+    #[test]
     fn a_new_search_clears_the_old_hits_and_a_next_page_adds_to_them() {
         let mut model = Model::default();
-        model.begin_search("mapa");
+        model.begin_search(Kind::Mod, "mapa");
         model.apply(results("mapa", 0, &["a", "b"], 3));
         model.apply(results("mapa", 2, &["c"], 3));
         assert_eq!(ids(&model), ["a", "b", "c"]);
 
-        model.begin_search("luz");
+        model.begin_search(Kind::Mod, "luz");
         assert!(model.search.hits.is_empty());
         assert!(model.search.waiting);
     }
@@ -487,7 +501,7 @@ mod tests {
     #[test]
     fn an_error_stays_until_the_next_attempt() {
         let mut model = Model::default();
-        model.begin_search("mapa");
+        model.begin_search(Kind::Mod, "mapa");
         model.apply(Event::Error("sem internet".into()));
         assert_eq!(model.error.as_deref(), Some("sem internet"));
         assert!(!model.search.waiting, "a search that failed is not still loading");

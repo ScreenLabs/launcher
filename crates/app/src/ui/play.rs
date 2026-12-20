@@ -53,7 +53,7 @@ fn screen(app: &mut App, ui: &mut egui::Ui) -> Option<Command> {
 }
 
 fn hero(app: &App, ui: &mut egui::Ui) {
-    let mods = app.model.lock.as_ref().map_or(app.pack.mods.len(), |lock| lock.entries.len());
+    let mods = app.model.lock.as_ref().map_or(app.pack.mods.len(), |lock| lock.of(launcher::mods::Kind::Mod).count());
     theme::hero(ui, &app.art.hero, |ui| {
         ui.set_width(ui.available_width());
         ui.add_space(82.0);

@@ -1,7 +1,10 @@
 //! The first screen: the big button and the two choices that matter.
 
 use eframe::egui::{self, Align, Layout};
-use launcher::backend::{Command, RunState};
+use launcher::{
+    account::MICROSOFT_LOGIN,
+    backend::{Command, RunState},
+};
 
 use super::App;
 use crate::theme;
@@ -57,6 +60,10 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.label(theme::bold("Jogando…", 17.0));
             hint(ui, "O Minecraft está aberto. Boa partida!");
+        },
+        RunState::Idle if app.model.account.is_none() && !MICROSOFT_LOGIN => {
+            ui.add_enabled(false, theme::hero_button("Entrar com Microsoft", 240.0));
+            hint(ui, "O login com a Microsoft chega numa próxima versão.");
         },
         RunState::Idle if app.model.account.is_none() => {
             if ui.add(theme::hero_button("Entrar com Microsoft", 240.0)).clicked() {

@@ -18,10 +18,16 @@ use crate::{config::Account, dirs::Dirs, launch::Session};
 /// True when this build logs in with the borrowed development id.
 pub use auth::constants::IS_DEV_CLIENT_ID;
 
+/// False in a release built without Screen's Microsoft application id: there
+/// is no way to log in, and the Play screen says so.
+pub const MICROSOFT_LOGIN: bool = auth::constants::CLIENT_ID.is_some();
+
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 #[derive(thiserror::Error, Debug)]
 pub enum AccountError {
+    #[error("esta versão do launcher ainda não tem login com a Microsoft")]
+    NoMicrosoftLogin,
     #[error("nenhuma conta conectada")]
     NotLoggedIn,
     #[error("a sessão expirou; entre de novo com a conta Microsoft")]
@@ -86,6 +92,9 @@ async fn minecraft_token(
 /// Logs in through the browser. `open_url` receives the Microsoft page to
 /// open; the answer comes back to a local address this function listens on.
 pub async fn login(client: &reqwest::Client, dirs: &Dirs, open_url: impl FnOnce(&str)) -> Result<Account, AccountError> {
+    if !MICROSOFT_LOGIN {
+        return Err(AccountError::NoMicrosoftLogin);
+    }
     let mut authenticator = Authenticator::new(client.clone());
     let pending = authenticator.create_authorization();
     open_url(pending.url.as_str());
@@ -116,6 +125,9 @@ pub async fn login(client: &reqwest::Client, dirs: &Dirs, open_url: impl FnOnce(
 
 /// A session ready to start the game with, refreshing tokens when needed.
 pub async fn session(client: &reqwest::Client, dirs: &Dirs) -> Result<Session, AccountError> {
+    if !MICROSOFT_LOGIN {
+        return Err(AccountError::NoMicrosoftLogin);
+    }
     let account = Account::load(dirs).ok_or(AccountError::NotLoggedIn)?;
     let storage = PlatformSecretStorage::new().await?;
     let mut credentials = storage.read_credentials(account.uuid).await?.ok_or(AccountError::SessionExpired)?;

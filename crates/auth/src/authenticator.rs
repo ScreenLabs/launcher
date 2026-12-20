@@ -133,7 +133,7 @@ impl Authenticator {
 
     fn oauth2_client(&self) -> &OAuthClient {
         self.oauth2_client.get_or_init(|| {
-            Client::new(ClientId::new(constants::CLIENT_ID.to_string()))
+            Client::new(ClientId::new(constants::CLIENT_ID.unwrap_or_default().to_string()))
                 .set_auth_type(oauth2::AuthType::RequestBody)
                 .set_auth_uri(AuthUrl::new(constants::AUTH_URL.to_string()).unwrap())
                 .set_token_uri(TokenUrl::new(constants::TOKEN_URL.to_string()).unwrap())
@@ -185,7 +185,7 @@ impl Authenticator {
     }
 
     pub async fn refresh_msa(&mut self, refresh: &str, force_client_id: &Option<Arc<str>>) -> Result<Option<MsaTokens>, MsaAuthorizationError> {
-        let client = if let Some(force_client_id) = force_client_id && &**force_client_id != constants::CLIENT_ID {
+        let client = if let Some(force_client_id) = force_client_id && Some(&**force_client_id) != constants::CLIENT_ID {
             &Client::new(ClientId::new(force_client_id.to_string()))
                 .set_auth_type(oauth2::AuthType::RequestBody)
                 .set_auth_uri(AuthUrl::new(constants::AUTH_URL.to_string()).unwrap())

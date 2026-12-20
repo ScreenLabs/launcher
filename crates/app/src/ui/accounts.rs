@@ -109,6 +109,7 @@ pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
     let rows = rows(&app.model);
     let login_url = app.model.login_url.clone();
     let focus = std::mem::take(&mut app.focus_nick);
+    let preparing = app.model.preparing;
     let mut remove = None;
     let mut login = false;
     settings::section(ui, "Contas", "A conta marcada é a que o botão Jogar usa.", |_| {}, |ui| {
@@ -124,9 +125,11 @@ pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
                     tag(ui, kind.text(), kind.color());
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let button = ui
-                        .add_enabled(!row.playing, egui::Button::new("Remover"))
-                        .on_disabled_hover_text("Feche o jogo dessa conta primeiro");
+                    // While a game is being prepared the backend refuses to
+                    // remove its account, and the window can't tell which one it is.
+                    let why = if preparing { "Espere o jogo terminar de abrir" } else { "Feche o jogo dessa conta primeiro" };
+                    let button =
+                        ui.add_enabled(!row.playing && !preparing, egui::Button::new("Remover")).on_disabled_hover_text(why);
                     if button.clicked() {
                         remove = Some(row.uuid);
                     }
@@ -621,6 +624,29 @@ mod tests {
         let removable: Vec<bool> = harness.query_all_by_role_and_label(Role::Button, "Remover").map(|node| is_enabled(&node)).collect();
         assert_eq!(removable, [true, true, false], "the account with a game open can't be removed");
         button(&harness, "Adicionar conta Microsoft");
+    }
+
+    #[test]
+    fn no_account_can_be_removed_while_a_game_opens() {
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Settings;
+            three_accounts(app);
+            app.model.preparing = true;
+        });
+        harness.run_steps(2);
+        let removable: Vec<bool> = harness.query_all_by_role_and_label(Role::Button, "Remover").map(|node| is_enabled(&node)).collect();
+        assert_eq!(removable, [false, false, false]);
+
+        let first = harness.query_all_by_role_and_label(Role::Button, "Remover").next().expect("a first row");
+        first.scroll_to_me();
+        harness.run_steps(3);
+        harness.query_all_by_role_and_label(Role::Button, "Remover").next().expect("a first row").hover();
+        // egui waits a moment before it shows a tooltip.
+        for _ in 0..40 {
+            harness.step();
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        assert_eq!(count(&harness, "Espere o jogo terminar de abrir"), 1);
     }
 
     #[test]

@@ -68,16 +68,15 @@ O instalador não pede administrador nem pergunta a pasta:
 O endereço fixo da última versão:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-setup-windows-x64.exe`
 
-Esse endereço vale a partir da primeira versão do launcher publicada depois da
-`0.1.0`: a `v0.1.0` saiu sem o instalador, e uma versão já publicada não é
-publicada de novo.
+Esse endereço vale desde a `v0.2.0`, a primeira publicada com o instalador (a
+`v0.1.0` saiu sem ele).
 
 Para gerar um instalador na mão, precisa do [Inno Setup 6](https://jrsoftware.org/isinfo.php)
 (`winget install -e --id JRSoftware.InnoSetup`):
 
 ```powershell
 cargo build --release -p screen-launcher
-powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.1.0 -Exe target/release/screen-launcher.exe -OutDir target/dist
+powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.2.0 -Exe target/release/screen-launcher.exe -OutDir target/dist
 ```
 
 O resultado é `target\dist\screen-launcher-setup-windows-x64.exe`. Sem o
@@ -380,7 +379,7 @@ releases `v…` são marcadas como "latest" no GitHub, o que também dá um ende
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
 (e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esses endereços valem desde a
-`v0.1.0`, que é a "latest" do repositório. Uma release criada à mão e marcada
+`v0.1.0`; a "latest" do repositório hoje é a `v0.2.0`. Uma release criada à mão e marcada
 como "latest" corta a atualização, até a próxima `v…`. O workflow não refaz uma
 release que já existe: o que muda no launcher só chega aos jogadores com uma
 versão nova em `Cargo.toml`.
@@ -456,12 +455,13 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 
 - Só o Windows foi usado de verdade até agora. No macOS e no Linux o CI compila
   e roda os testes, mas ninguém abriu a janela nem o jogo neles. O build de
-  release dos três sistemas rodou no CI e gerou a `v0.1.0`. Conte com ajustes.
-- O `release.yml` já rodou no `main` e publicou o mod, o pack e a `v0.1.0`. A
-  atualização foi provada, no Windows, de ponta a ponta contra um servidor
-  local: baixar, conferir, trocar o executável e reiniciar pelo botão. A troca
-  do executável em macOS e Linux só passou pelos testes. Os passos do
-  instalador no `build.yml` e no `release.yml` nunca rodaram no CI.
+  release dos três sistemas rodou no CI e gerou a `v0.1.0` e a `v0.2.0`. Conte
+  com ajustes.
+- O `release.yml` já rodou no `main` e publicou o mod, o pack, a `v0.1.0` e a
+  `v0.2.0`. A atualização foi provada, no Windows, de ponta a ponta contra um
+  servidor local: baixar, conferir, trocar o executável e reiniciar pelo botão.
+  A troca do executável em macOS e Linux só passou pelos testes. Ninguém viu
+  ainda um launcher `v0.1.0` instalado se atualizar sozinho para a `v0.2.0`.
 - A atualização não tem assinatura de código: o launcher confia no GitHub por
   https e no sha256 do `latest.json`. O Windows (SmartScreen) e o macOS
   (Gatekeeper) seguem reclamando do executável baixado à mão, e no Linux e no
@@ -485,9 +485,9 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   desinstalador e o instalador em silêncio saem com erro e deixam o
   executável, o atalho e a entrada em "Apps instalados" como estavam; com ele
   fechado, o desinstalador remove a pasta e os dados em `%APPDATA%\RedeScreen`
-  ficam. O instalador chega com a próxima versão do launcher, porque uma
-  versão já publicada não é publicada de novo. As telas do assistente (modo
-  interativo) e os passos do CI que o geram nunca rodaram.
+  ficam. O instalador saiu pela primeira vez na `v0.2.0`, gerado pelo CI. O
+  arquivo publicado ainda não foi instalado por ninguém, e as telas do
+  assistente (modo interativo) nunca rodaram.
 - A versão que aparece em "Apps instalados" é a do instalador: a atualização
   automática troca o executável e não mexe nela.
 - O SmartScreen avisa ao abrir o instalador também, porque nada é assinado.
@@ -504,7 +504,7 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   que acontece depois que o clique em Jogar chega ao backend (a sessão, abrir
   o jogo, fechá-lo, um segundo jogo da mesma versão sem mexer nos mods) foi
   lido no código, não rodado. O login Microsoft com duas contas reais nunca
-  foi tentado.
+  foi tentado. A `v0.2.0` foi publicada assim.
 
 ## De onde vem o código
 

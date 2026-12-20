@@ -500,8 +500,11 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 - As telas de contas e de vários jogos só foram exercitadas por testes
   automáticos que desenham as telas sem janela (cliques e digitação simulados,
   com o backend de verdade numa pasta temporária). Ninguém olhou essas telas na
-  janela, nem abriu dois jogos de verdade lado a lado, e o login Microsoft com
-  duas contas reais nunca foi tentado.
+  janela. Nenhum jogo foi aberto pelo caminho novo de abertura, nem um só: o
+  que acontece depois que o clique em Jogar chega ao backend (a sessão, abrir
+  o jogo, fechá-lo, um segundo jogo da mesma versão sem mexer nos mods) foi
+  lido no código, não rodado. O login Microsoft com duas contas reais nunca
+  foi tentado.
 
 ## De onde vem o código
 

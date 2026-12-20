@@ -1,17 +1,19 @@
 /// Microsoft (Azure) application id used for the login.
 ///
 /// Screen has to register its own application and have it approved by Mojang
-/// before the launcher is handed to players. Until then debug builds fall back
-/// to PandoraLauncher's id so the login can be tried locally, and release
-/// builds refuse to compile without `SCREEN_MSA_CLIENT_ID`.
-pub const CLIENT_ID: &str = match OWN_CLIENT_ID {
-    Some(id) => id,
-    None if cfg!(debug_assertions) => "e5226706-5096-431d-9516-ae48fe263401",
-    None => panic!("release builds need the SCREEN_MSA_CLIENT_ID environment variable (Screen's own Microsoft application id)"),
+/// before the launcher can offer the Microsoft login to players. This is
+/// `SCREEN_MSA_CLIENT_ID` when it was set at build time; otherwise debug builds
+/// fall back to PandoraLauncher's id so the login can be tried locally, and
+/// release builds have `None`: they still compile, with the login turned off.
+pub const CLIENT_ID: Option<&str> = match OWN_CLIENT_ID {
+    Some(id) => Some(id),
+    None if cfg!(debug_assertions) => Some("e5226706-5096-431d-9516-ae48fe263401"),
+    None => None,
 };
 
-/// True when the build is using the borrowed development id.
-pub const IS_DEV_CLIENT_ID: bool = OWN_CLIENT_ID.is_none();
+/// True only in a debug build that is using the borrowed development id. A
+/// release build without an id has no login at all, so it is not "dev".
+pub const IS_DEV_CLIENT_ID: bool = OWN_CLIENT_ID.is_none() && cfg!(debug_assertions);
 
 /// An empty variable (a CI secret that is not set) counts as missing.
 const OWN_CLIENT_ID: Option<&str> = match option_env!("SCREEN_MSA_CLIENT_ID") {

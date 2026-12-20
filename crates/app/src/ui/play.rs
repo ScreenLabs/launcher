@@ -1,9 +1,12 @@
-//! The first screen: the server, the big button, and the two choices that matter.
+//! The first screen: the big button and the two choices that matter.
 
 use eframe::egui::{self, Align, Layout};
-use launcher::backend::{Command, RunState};
+use launcher::{
+    account::MICROSOFT_LOGIN,
+    backend::{Command, RunState},
+};
 
-use super::{App, model::ServerStatus};
+use super::App;
 use crate::theme;
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -16,41 +19,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         ui.add_space(6.0);
         options(app, ui);
-        ui.add_space(6.0);
-        status(app, ui);
         ui.add_space(14.0);
     });
-}
-
-/// Keeps only what the fonts can draw: server messages love rare symbols.
-fn printable(ui: &egui::Ui, text: &str) -> String {
-    let font = egui::TextStyle::Body.resolve(ui.style());
-    let kept: String =
-        ui.ctx().fonts_mut(|fonts| text.chars().filter(|c| c.is_whitespace() || fonts.has_glyph(&font, *c)).collect());
-    kept.split_whitespace().collect::<Vec<_>>().join(" ")
-}
-
-fn status(app: &App, ui: &mut egui::Ui) {
-    let (color, title, detail) = match &app.model.server {
-        ServerStatus::Checking => (theme::MUTED, "Conferindo o servidor…", String::new()),
-        ServerStatus::Offline => (theme::BAD, "Sem resposta do servidor agora.", "Dá pra abrir o jogo mesmo assim.".to_string()),
-        ServerStatus::Online(ping) => {
-            let lines: Vec<String> = ping.motd.lines().map(|line| printable(ui, line)).filter(|line| !line.is_empty()).collect();
-            (theme::GOOD, "Servidor no ar.", lines.join("  ·  "))
-        },
-    };
-    egui::Frame::NONE
-        .stroke(egui::Stroke::new(1.0, theme::HAIRLINE))
-        .corner_radius(16)
-        .inner_margin(egui::Margin::symmetric(18, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                theme::dot(ui, color);
-                ui.label(theme::bold(title, 14.5));
-                ui.add(egui::Label::new(theme::muted(detail, 14.5)).truncate());
-            });
-        });
 }
 
 fn hero(app: &App, ui: &mut egui::Ui) {
@@ -90,6 +60,10 @@ fn action(app: &mut App, ui: &mut egui::Ui) {
             }
             ui.label(theme::bold("Jogando…", 17.0));
             hint(ui, "O Minecraft está aberto. Boa partida!");
+        },
+        RunState::Idle if app.model.account.is_none() && !MICROSOFT_LOGIN => {
+            ui.add_enabled(false, theme::hero_button("Entrar com Microsoft", 240.0));
+            hint(ui, "O login com a Microsoft chega numa próxima versão.");
         },
         RunState::Idle if app.model.account.is_none() => {
             if ui.add(theme::hero_button("Entrar com Microsoft", 240.0)).clicked() {

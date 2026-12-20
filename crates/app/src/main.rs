@@ -8,6 +8,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod cli;
+mod instance;
 mod logbuf;
 mod theme;
 mod ui;
@@ -15,6 +16,7 @@ mod ui;
 fn main() -> std::process::ExitCode {
     log::set_logger(&StderrLogger).ok();
     log::set_max_level(log::LevelFilter::Info);
+    instance::hold();
 
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     if arguments.is_empty() { window() } else { cli::run(&arguments) }

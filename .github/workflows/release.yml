@@ -232,14 +232,29 @@ jobs:
           mkdir -p dist
           cp "target/release/${{ matrix.binary }}" "dist/${{ matrix.asset }}"
 
+      # Only Windows has an installer. It wraps the executable named above.
+      - name: Windows installer
+        if: matrix.name == 'windows-x64'
+        shell: bash
+        run: |
+          powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 \
+            -Version "${{ needs.plan.outputs.launcher_version }}" \
+            -Exe "dist/${{ matrix.asset }}" \
+            -OutDir dist
+
       - name: Upload to the unpublished draft
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release upload "$LAUNCHER_DRAFT" "dist/${{ matrix.asset }}" --clobber
+        run: |
+          gh release upload "$LAUNCHER_DRAFT" "dist/${{ matrix.asset }}" --clobber
+          if [ "${{ matrix.name }}" = windows-x64 ]; then
+            gh release upload "$LAUNCHER_DRAFT" dist/screen-launcher-setup-windows-x64.exe --clobber
+          fi
 
   # All three executables or none: launchers of every system update from the
-  # same latest.json.
+  # same latest.json. The installer is not one of them: it is uploaded to the
+  # draft by the Windows build and goes out with it.
   launcher-publish:
     name: launcher ${{ needs.plan.outputs.launcher_version }}
     needs: [plan, launcher-build]
@@ -261,7 +276,13 @@ jobs:
       - name: Retrieve all three binaries for hashing
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "$LAUNCHER_DRAFT" --pattern 'screen-launcher-*' --dir dist
+        # Exact names, not a glob: the installer also starts with screen-launcher-
+        # and must not be counted (or hashed) with the executables.
+        run: |
+          gh release download "$LAUNCHER_DRAFT" --dir dist \
+            --pattern screen-launcher-windows-x64.exe \
+            --pattern screen-launcher-linux-x64 \
+            --pattern screen-launcher-macos-arm64
 
       - name: Write latest.json
         shell: bash

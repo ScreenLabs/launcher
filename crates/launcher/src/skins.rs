@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::{
     accounts::{Account, AccountKind},
     dirs::Dirs,
-    http::DownloadError,
+    http::{self, DownloadError},
 };
 
 /// A head is `SIDE` by `SIDE` pixels, four bytes each (RGBA, opaque).
@@ -124,17 +124,7 @@ fn skin_hash(profile_json: &str) -> Option<String> {
 
 /// A GET whose "there is no such thing" is an answer, not a failure.
 async fn get(client: &reqwest::Client, url: String) -> Result<Option<Vec<u8>>, DownloadError> {
-    let request_error = |source| DownloadError::Request { url: url.clone(), source };
-    let response = client.get(&url).send().await.map_err(request_error)?;
-    let status = response.status();
-    if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::NO_CONTENT {
-        return Ok(None);
-    }
-    if !status.is_success() {
-        return Err(DownloadError::Status { url, status });
-    }
-    let body = response.bytes().await.map_err(request_error)?;
-    Ok((body.len() <= MAX_SKIN_BYTES).then(|| body.to_vec()))
+    http::get_capped(client, &url, MAX_SKIN_BYTES).await
 }
 
 /// Asks Mojang for the head `account` should show. `Ok(None)`: there is no

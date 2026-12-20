@@ -122,6 +122,8 @@ impl Model {
             Event::LoginUrl(url) => self.login_url = url,
             // The window keeps the heads itself, as pictures.
             Event::Head { .. } => {},
+            // And the icons, the same way.
+            Event::Icon { .. } => {},
             Event::Progress { label, done, total } => self.progress = Some(Progress { label, done, total }),
             Event::Busy(busy) => {
                 self.preparing = busy;

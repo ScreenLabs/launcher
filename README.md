@@ -57,6 +57,11 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   Iris (o mod que desenha shaders) e o que ele precisa entram sozinhos nos
   mods. O launcher só baixa: ligar a textura ou o shader é dentro do jogo, em
   Opções.
+- Mostra o ícone de cada mod, textura e shader na tela Conteúdo, na busca e
+  nos instalados. Os ícones vêm do servidor de imagens do Modrinth
+  (`cdn.modrinth.com`) e ficam guardados em `icons/` na pasta de dados, para
+  aparecer na hora e sem rede da próxima vez. O que não tem ícone, ou ainda
+  não baixou, aparece com a inicial do nome.
 - Coloca a Rede Screen na lista de servidores sem mexer nos outros, e pode
   entrar direto nela ao abrir o jogo.
 - Mostra quantos jogadores estão online e os logs do jogo.

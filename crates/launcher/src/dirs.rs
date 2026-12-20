@@ -72,4 +72,9 @@ impl Dirs {
     pub fn heads(&self) -> PathBuf {
         self.root.join("heads")
     }
+
+    /// The icons of Modrinth projects, kept for a start without network.
+    pub fn icons(&self) -> PathBuf {
+        self.root.join("icons")
+    }
 }

@@ -214,6 +214,8 @@ pub struct Art {
     pub frame: TextureHandle,
     pub hero: TextureHandle,
     pub logo: TextureHandle,
+    /// The Screen mark, for what on a list is the network's own.
+    pub mark: TextureHandle,
 }
 
 impl Art {
@@ -241,10 +243,17 @@ impl Art {
             .to_rgba8();
         let logo = ColorImage::from_rgba_unmultiplied([logo.width() as usize, logo.height() as usize], &logo);
 
+        let mark = image::load_from_memory(include_bytes!("../assets/screen-mark.png"))
+            .expect("o símbolo embutido é um PNG válido")
+            .resize(128, 128, image::imageops::FilterType::CatmullRom)
+            .to_rgba8();
+        let mark = ColorImage::from_rgba_unmultiplied([mark.width() as usize, mark.height() as usize], &mark);
+
         Art {
             frame: ctx.load_texture("frame", frame, TextureOptions::LINEAR),
             hero: ctx.load_texture("hero", hero, TextureOptions::LINEAR),
             logo: ctx.load_texture("logo", logo, TextureOptions::LINEAR),
+            mark: ctx.load_texture("mark", mark, TextureOptions::LINEAR),
         }
     }
 }

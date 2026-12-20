@@ -22,7 +22,7 @@ Version written into the installer, e.g. 0.1.0.
 Path of the release screen-launcher.exe to package.
 
 .PARAMETER OutDir
-Folder that receives the installer; created when missing.
+Folder that receives the installer; created when missing. Must not end in a backslash.
 
 .EXAMPLE
 powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.1.0 -Exe target/release/screen-launcher.exe -OutDir target/dist
@@ -33,6 +33,7 @@ param(
     [Parameter(Mandatory = $true)][string]$OutDir
 )
 
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $ErrorActionPreference = 'Stop'
 
 function Get-FullPath([string]$Path) {
@@ -78,6 +79,10 @@ $iss = Get-FullPath (Join-Path $PSScriptRoot '..\..\installer\screen-launcher.is
 $iscc = Find-Iscc
 if (-not $iscc -and $env:CI) {
     choco install innosetup --no-progress -y
+    if ($LASTEXITCODE -ne 0) {
+        [Console]::Error.WriteLine("A instalação do Inno Setup com o Chocolatey falhou (choco install, código $LASTEXITCODE).")
+        exit 1
+    }
     $iscc = Find-Iscc
 }
 if (-not $iscc) {

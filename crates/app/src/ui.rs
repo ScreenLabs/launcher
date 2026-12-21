@@ -7,6 +7,7 @@ pub mod model;
 mod mods;
 mod play;
 mod settings;
+mod servers;
 #[cfg(test)]
 mod testing;
 
@@ -107,6 +108,7 @@ struct App {
     mods_view: mods::View,
     /// The list of instances, or the inside of the selected one.
     instances_view: instances::View,
+    servers: servers::List,
     /// The window that makes an instance, while it is open.
     new_instance: Option<instances::NewInstance>,
     /// The instance the window that asks before deleting is about, while it is open.
@@ -178,6 +180,7 @@ impl App {
             tab,
             mods_view,
             instances_view: instances::View::List,
+            servers: servers::List::default(),
             new_instance: None,
             deleting: None,
             rename: instances::Rename::default(),
@@ -264,6 +267,7 @@ impl App {
                 let icon = self.ctx.load_texture(format!("icon-{project}"), image, egui::TextureOptions::LINEAR);
                 self.icons.insert(project.clone(), icon);
             },
+            Event::Servers { .. } | Event::ServerPing { .. } => self.servers.apply(&self.ctx, &event),
             Event::Instances { selected, list } => {
                 self.instance_icons.retain(|id, _| list.iter().any(|item| &item.instance.id == id));
                 for item in list {

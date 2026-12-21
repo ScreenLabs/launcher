@@ -116,8 +116,10 @@ fn fonts() -> FontDefinitions {
     add("jakarta", include_bytes!("../assets/fonts/PlusJakartaSans-Medium.ttf"));
     add("jakarta-bold", include_bytes!("../assets/fonts/PlusJakartaSans-Bold.ttf"));
     add("jetbrains-mono", include_bytes!("../assets/fonts/JetBrainsMono-Regular.ttf"));
+    add("jersey", include_bytes!("../assets/fonts/Jersey10-Regular.ttf"));
 
     let fallback = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    fonts.families.insert(FontFamily::Name("motd".into()), std::iter::once("jersey".to_string()).chain(fallback.clone()).collect());
     fonts.families.entry(FontFamily::Proportional).or_default().insert(0, "jakarta".into());
     fonts.families.entry(FontFamily::Monospace).or_default().insert(0, "jetbrains-mono".into());
     fonts.families.insert(FontFamily::Name(BOLD.into()), std::iter::once("jakarta-bold".to_string()).chain(fallback).collect());

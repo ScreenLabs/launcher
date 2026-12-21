@@ -713,6 +713,25 @@ impl<'a> ListRefMut<'a> {
         self.get_self_node().1.len()
     }
 
+    pub fn compound_mut(&mut self, index: usize) -> Option<CompoundRefMut<'_>> {
+        let (kind, children) = self.get_self_node();
+        if kind != super::TAG_COMPOUND_ID {
+            return None;
+        }
+        let node_idx = *children.get(index)?;
+        Some(CompoundRefMut { nbt: self.nbt, node_idx })
+    }
+
+    pub fn remove_index(&mut self, index: usize) -> bool {
+        let (_, children) = self.get_self_node_mut();
+        if index >= children.len() {
+            return false;
+        }
+        let node = children.remove(index);
+        self.nbt.remove_node(node);
+        true
+    }
+
     pub fn move_index(&mut self, from: usize, to: usize) -> bool {
         let (_, children) = self.get_self_node_mut();
         if from >= children.len() || to >= children.len() || from == to {

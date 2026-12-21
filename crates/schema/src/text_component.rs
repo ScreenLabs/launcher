@@ -11,13 +11,13 @@ pub struct TextComponentStyle {
     pub strikethrough: Option<bool>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TextComponentRun {
     pub range: Range<usize>,
     pub style: TextComponentStyle,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct FlatTextComponent {
     pub content: String,
     pub runs: Vec<TextComponentRun>,

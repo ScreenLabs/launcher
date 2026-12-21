@@ -6,7 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use schema::server_status::ServerStatus;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use schema::{server_status::ServerStatus, text_component::FlatTextComponent};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpStream,
@@ -24,6 +25,8 @@ pub struct PingResult {
     pub max: i32,
     pub latency_ms: u64,
     pub motd: String,
+    pub description: FlatTextComponent,
+    pub icon: Option<Vec<u8>>,
     pub version: String,
 }
 
@@ -81,6 +84,13 @@ pub(crate) fn parse_status(json: &str) -> io::Result<PingResult> {
         max: players.max,
         latency_ms: 0,
         motd: plain_motd(&status.description.content),
+        description: status.description,
+        icon: status.favicon.as_deref()
+            .and_then(|uri| uri.strip_prefix("data:image/png;base64,"))
+            .filter(|data| data.len() <= 65536)
+            .and_then(|data| STANDARD.decode(data).ok())
+            .filter(|png| png.get(16..24) == Some(&[0, 0, 0, 64, 0, 0, 0, 64]))
+            .and_then(|png| crate::icons::icon_from_image(&png)),
         version: status.version.map(|version| version.name.to_string()).unwrap_or_default(),
     })
 }
@@ -248,6 +258,9 @@ mod tests {
         assert_eq!(status.max, 500);
         assert_eq!(status.version, "Paper 1.21.11");
         assert_eq!(status.motd, "Rede Screen");
+        assert_eq!(status.description.runs[0].style.colour, Some(0xffaa00));
+        assert_eq!(status.description.runs[1].style.bold, Some(true));
+        assert!(status.icon.is_none());
     }
 
     #[test]

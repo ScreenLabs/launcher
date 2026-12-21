@@ -145,7 +145,7 @@ impl Model {
             // The window keeps the heads itself, as pictures.
             Event::Head { .. } => {},
             // And the icons, the same way.
-            Event::Icon { .. } => {},
+            Event::Icon { .. } | Event::Servers { .. } | Event::ServerPing { .. } => {},
             Event::Progress { label, done, total } => self.progress = Some(Progress { label, done, total }),
             Event::Busy(busy) => {
                 self.preparing = busy;
@@ -657,7 +657,7 @@ mod tests {
         assert!(matches!(model.server, ServerStatus::Checking));
         model.apply(Event::Server(None));
         assert!(matches!(model.server, ServerStatus::Offline));
-        let ping = PingResult { online: 195, max: 2026, latency_ms: 4, motd: String::new(), version: String::new() };
+        let ping = PingResult { online: 195, max: 2026, latency_ms: 4, motd: String::new(), description: Default::default(), icon: None, version: String::new() };
         model.apply(Event::Server(Some(ping)));
         assert!(matches!(model.server, ServerStatus::Online(PingResult { online: 195, .. })));
     }

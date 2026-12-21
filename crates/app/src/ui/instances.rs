@@ -33,6 +33,7 @@ pub enum View {
 pub enum Part {
     Content(Kind),
     Worlds,
+    Servers,
     Settings,
 }
 
@@ -210,13 +211,50 @@ fn detail(listed: &Listed, now: DateTime<Utc>) -> String {
 }
 
 /// The parts of an opened instance, as its row of choices names them.
-const PARTS: [(Part, &str); 5] = [
+const PARTS: [(Part, &str); 6] = [
     (Part::Content(Kind::Mod), "Mods"),
     (Part::Content(Kind::Resourcepack), "Texturas"),
     (Part::Content(Kind::Shader), "Shaders"),
     (Part::Worlds, "Mundos"),
+    (Part::Servers, "Servidores"),
     (Part::Settings, "Ajustes"),
 ];
+
+fn duration(seconds: u64) -> String {
+    match seconds {
+        0..60 => format!("{seconds} s"),
+        60..3600 => format!("{} min {:02} s", seconds / 60, seconds % 60),
+        _ => format!("{} h {:02} min", seconds / 3600, seconds / 60 % 60),
+    }
+}
+
+fn playtime(app: &App, ui: &mut egui::Ui, instance: &Instance) {
+    let mut active = 0;
+    let mut elapsed = 0;
+    for game in app.model.games.iter().filter(|game| game.instance == instance.id) {
+        active += 1;
+        elapsed += game.started.elapsed().as_secs();
+    }
+    if active > 0 {
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+    }
+    ui.horizontal(|ui| {
+        let title = if active > 1 { "Sessões ativas" } else { "Sessão atual" };
+        for (label, value) in [(title, elapsed), ("Tempo total", instance.playtime_secs.saturating_add(elapsed))] {
+            theme::card().inner_margin(Margin::symmetric(14, 8)).show(ui, |ui| {
+                let size = egui::vec2(186.0, 24.0);
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_width(size.x);
+                    ui.label(theme::muted(label, 14.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(theme::bold(duration(value), 14.0));
+                    });
+                });
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
 
 /// The selected instance, opened: the way back, its name with "Jogar"
 /// beside it, and one of its parts.
@@ -239,13 +277,17 @@ fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>
         asked.extend(play::play_command(app));
     }
 
+    playtime(app, ui, &instance);
+
     // Where the content is shown, the choice between the installed and the
     // search goes at the end of the same line when the window has the room
     // for both, and on a line of its own when it does not.
     let switch = match part {
         Part::Content(kind) => Some(kind),
-        Part::Worlds | Part::Settings => None,
+        Part::Worlds | Part::Servers | Part::Settings => None,
     };
+    let padding = ui.spacing().button_padding.x;
+    ui.spacing_mut().button_padding.x = 10.0;
     let both = |kind| segmented_width(ui, &PARTS) + ui.spacing().item_spacing.x + segmented_width(ui, &mods::views(kind));
     let one_line = switch.is_some_and(|kind| ui.available_width() >= both(kind));
     let mut chosen = part;
@@ -259,17 +301,22 @@ fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>
         ui.add_space(6.0);
         ui.horizontal(|ui| mods::view_switch(app, ui, kind));
     }
+    ui.spacing_mut().button_padding.x = padding;
     ui.add_space(16.0);
     if chosen != part {
         app.instances_view = View::Inside(chosen);
         if chosen == Part::Worlds {
             asked.push(Command::LoadWorlds(instance.id.clone()));
+        } else if chosen == Part::Servers {
+            app.servers = Default::default();
+            asked.push(app.servers.load(&instance));
         }
     }
 
     match part {
         Part::Content(kind) => asked.extend(mods::content(app, ui, kind)),
         Part::Worlds => worlds(app, ui, &instance),
+        Part::Servers => super::servers::show(app, ui, &instance, asked),
         Part::Settings => settings(app, ui, &instance, asked),
     }
 }
@@ -1111,6 +1158,76 @@ mod tests {
     }
 
     #[test]
+    fn adding_a_server_validates_and_saves_the_open_instance() {
+        use launcher::servers::Edit;
+        let (mut harness, sent) = inside(Part::Servers, |_| {});
+        let refresh = button(&harness, "Atualizar").rect();
+        let add = button(&harness, "Adicionar").rect();
+        assert_eq!(refresh.size(), add.size());
+        assert_eq!(refresh.top(), add.top());
+        button(&harness, "Adicionar").click();
+        harness.run_steps(3);
+        assert!(!is_enabled(&button(&harness, "Salvar")));
+        for (index, value) in [(1, "Amigos"), (0, "localhost:25599")] {
+            harness.query_all_by_role(Role::TextInput).rev().nth(index).unwrap().click();
+            harness.run_steps(2);
+            harness.query_all_by_role(Role::TextInput).rev().nth(index).unwrap().type_text(value);
+            harness.run_steps(2);
+        }
+        assert!(is_enabled(&button(&harness, "Salvar")));
+        button(&harness, "Salvar").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::EditServers {
+            instance, expected, edit: Edit::Save { index: None, name, address }, ..
+        }] if instance == "rede-screen" && expected.is_empty() && name == "Amigos" && address == "localhost:25599"), "{:?}", sent.borrow());
+    }
+
+    #[test]
+    fn servers_belong_to_the_open_instance() {
+        let (mut harness, sent) = inside(Part::Content(Kind::Mod), |app| {
+            with_accounts(app, &[offline("Alt_01")]);
+            app.model.current_mut().unwrap().playtime_secs = 42960;
+        });
+        button(&harness, "Servidores").click();
+        harness.run_steps(2);
+        let Some(Command::LoadServers { instance, request }) = sent.borrow_mut().pop() else { panic!("missing query") };
+        assert_eq!(instance, "rede-screen");
+        let entries = Some(vec![("Survival".into(), "localhost:25599".into())]);
+        app(&mut harness).on_event(Event::Servers { request, entries });
+        app(&mut harness).on_event(Event::Servers { request: uuid::Uuid::nil(), entries: None });
+        app(&mut harness).on_event(Event::ServerPing { request, index: 0, status: None });
+        harness.run_steps(2);
+        text(&harness, "11 h 56 min");
+        text(&harness, "Survival");
+        text(&harness, "Sem resposta");
+        let aligned = |harness: &Harness<'_, Option<TestApp>>| {
+            let name = harness.get_by_label("Survival").rect();
+            let address = harness.get_by_label("localhost:25599").rect();
+            assert_eq!(name.bottom(), address.bottom());
+            assert!(name.right() < address.left());
+        };
+        aligned(&harness);
+        let status = launcher::ping::PingResult {
+            online: 150,
+            max: 2026,
+            latency_ms: 31,
+            motd: "Bem-vindo!".into(),
+            description: schema::text_component::FlatTextComponent { content: "Bem-vindo!".into(), runs: vec![] },
+            icon: None,
+            version: "1.21.11".into(),
+        };
+        app(&mut harness).on_event(Event::ServerPing { request, index: 0, status: Some(status) });
+        harness.run_steps(2);
+        text(&harness, "Bem-vindo!");
+        text(&harness, "150/2026  ·  31 ms");
+        aligned(&harness);
+        button(&harness, "Entrar").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::Join { instance, address, .. }]
+            if instance == "rede-screen" && address == "localhost:25599"));
+    }
+
+    #[test]
     fn worlds_are_asked_for_and_listed() {
         let (mut harness, sent) = inside(Part::Content(Kind::Mod), |_| {});
         button(&harness, "Mundos").click();
@@ -1291,6 +1408,21 @@ mod tests {
         let (mut harness, _) = inside(Part::Settings, |app| with_instances(app, &[]));
         assert_eq!(app(&mut harness).instances_view, View::List);
         button(&harness, "Nova instância");
+    }
+
+    #[test]
+    fn playtime_is_aligned_above_the_instance_tabs() {
+        for part in [Part::Content(Kind::Mod), Part::Servers, Part::Worlds, Part::Settings] {
+            let (mut harness, _) = inside(part, |app| current(app).playtime_secs = 42960);
+            harness.set_size(egui::vec2(900.0, 600.0));
+            harness.run_steps(3);
+            let session = text(&harness, "Sessão atual").rect();
+            for label in ["0 s", "Tempo total", "11 h 56 min"] {
+                let rect = text(&harness, label).rect();
+                assert!((rect.center().y - session.center().y).abs() <= 1.0, "{label}: {rect:?} {session:?}");
+            }
+            assert!(session.bottom() < button(&harness, "Mods").rect().top());
+        }
     }
 
     #[test]

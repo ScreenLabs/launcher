@@ -94,6 +94,9 @@ pub enum Command {
     LoadVersions,
     /// List that instance's worlds; answers with [`Event::Worlds`].
     LoadWorlds(String),
+    LoadServers { instance: String, request: Uuid },
+    EditServers { instance: String, request: Uuid, expected: Vec<(String, String)>, edit: servers::Edit },
+    Join { account: Uuid, instance: String, address: String },
     /// Look for a newer launcher and put it where `exe`, the running
     /// executable, is. Answers with [`Event::Update`] when there is one.
     CheckUpdate { exe: PathBuf },
@@ -123,6 +126,8 @@ pub enum Event {
     Log { game: Option<GameId>, line: String },
     Error(String),
     Server(Option<PingResult>),
+    Servers { request: Uuid, entries: Option<Vec<(String, String)>> },
+    ServerPing { request: Uuid, index: usize, status: Option<PingResult> },
     Mods(Option<Lock>),
     SearchResults { kind: Kind, query: String, offset: usize, result: ModrinthSearchResult },
     /// The pack in effect changed: a newer one was published.
@@ -241,7 +246,7 @@ pub(crate) async fn prepare_instance(
 
     let lock = mods::sync(client, &folder, pack, instance.extras(), &instance.minecraft, false, progress).await?;
 
-    if pack.covers(&instance.minecraft) {
+    if pack.covers(&instance.minecraft) && instance.removed_server.as_ref() != Some(&pack.server.address) {
         let servers_dat = folder.join("servers.dat");
         match servers::ensure_server(&servers_dat, &pack.server.name, &pack.server.address) {
             Ok(ServerListChange::SkippedUnreadable) => log::warn!("servers.dat ilegível; a lista de servidores ficou como estava"),
@@ -264,12 +269,9 @@ pub fn launch_options(pack: &Pack, config: &Config, instance: &Instance, connect
 /// Starts the game that [`prepare`] left ready.
 pub fn start(
     prepared: Prepared,
-    pack: &Pack,
-    config: &Config,
     session: &Session,
-    connect: bool,
+    options: LaunchOptions,
 ) -> Result<Launched, LaunchError> {
-    let options = launch_options(pack, config, &prepared.instance, connect);
     let args = launch::build_args(&prepared.version, &prepared.files, &prepared.folder, session, &options);
     let java = prepared.files.java;
     let child = launch::spawn(&java, args, &prepared.folder).map_err(|source| LaunchError::Spawn { java, source })?;
@@ -285,13 +287,13 @@ pub async fn prepare_and_launch(
     instance: &Instance,
     options_from: Option<&str>,
     session: &Session,
-    connect: bool,
+    options: LaunchOptions,
     frozen: bool,
     progress: &Progress,
 ) -> Result<Launched, LaunchError> {
     let prepared = prepare(client, dirs, pack, config, instance, options_from, frozen, progress).await?;
     progress(ProgressUpdate { label: "Abrindo o jogo", done: 0, total: 0 });
-    start(prepared, pack, config, session, connect)
+    start(prepared, session, options)
 }
 
 /// Handle the interface keeps: send commands in, take events out.
@@ -743,7 +745,10 @@ impl Shared {
             },
             Command::Play { account, connect } => {
                 let asked = self.current_or_restored().map(|instance| instance.id);
-                tokio::spawn(self.play(account, connect, asked));
+                tokio::spawn(self.play(account, connect, asked, None));
+            },
+            Command::Join { account, instance, address } => {
+                tokio::spawn(self.play(account, false, Some(instance), Some(address)));
             },
             Command::Kill(id) => {
                 let kill = self.kills.lock().unwrap().get(&id).cloned();
@@ -779,6 +784,50 @@ impl Shared {
                         Ok(result) => self.emit(Event::SearchResults { kind, query, offset, result }),
                         Err(error) => self.error(error),
                     }
+                });
+            },
+            Command::EditServers { instance, request, expected, edit } => {
+                let address = self.pack().server.address.clone();
+                let matches_pack = |ip: &str| address.eq_ignore_ascii_case(ip);
+                let preference = match &edit {
+                    servers::Edit::Save { address, .. } if matches_pack(address) => Some(None),
+                    servers::Edit::Remove(i) | servers::Edit::Save { index: Some(i), .. }
+                        if expected.get(*i).is_some_and(|(_, ip)| matches_pack(ip)) => Some(Some(address)),
+                    _ => None,
+                };
+                let result = {
+                    let games = self.games.lock().unwrap();
+                    if games.is_preparing() || games.running_in(&instance) {
+                        Err(std::io::Error::other("Aguarde a preparação ou feche o jogo desta instância."))
+                    } else if instances::load(&self.dirs, &instance).is_none() {
+                        Err(std::io::Error::other("A instância não existe mais."))
+                    } else {
+                        servers::edit(&self.dirs.instance(&instance).join("servers.dat"), &expected, edit)
+                    }
+                };
+                if let Err(error) = result {
+                    self.error(format!("Não consegui salvar os servidores. {error}"));
+                } else if let Some(value) = preference {
+                    self.change_instance(&instance, |instance| instance.removed_server = value);
+                }
+                self.handle(Command::LoadServers { instance, request });
+            },
+            Command::LoadServers { instance, request } => {
+                use futures_util::{StreamExt, stream};
+                tokio::spawn(async move {
+                    let path = self.dirs.instance(&instance).join("servers.dat");
+                    let entries = match path.try_exists() {
+                        Ok(false) => Some(Vec::new()),
+                        _ => servers::list_servers(&path),
+                    };
+                    self.emit(Event::Servers { request, entries: entries.clone() });
+                    let shared = &self;
+                    stream::iter(entries.unwrap_or_default().into_iter().enumerate())
+                        .for_each_concurrent(6, |(index, (_, address))| async move {
+                            let status = ping::ping(&address).await.ok();
+                            shared.emit(Event::ServerPing { request, index, status });
+                        })
+                        .await;
                 });
             },
             Command::Ping => {
@@ -994,7 +1043,7 @@ impl Shared {
     /// Once `begin_launch` said yes, every way out goes through `finish` (no
     /// game) or `opened` and later `closed` (a game), so the books never
     /// keep a preparation or a game that is not there.
-    async fn play(self: Arc<Self>, account: Uuid, connect: bool, asked: Option<String>) {
+    async fn play(self: Arc<Self>, account: Uuid, connect: bool, asked: Option<String>, server: Option<String>) {
         // Looked up under the `games` lock, so the account can't be removed
         // between being found and being marked as in use.
         let begun = {
@@ -1027,12 +1076,20 @@ impl Shared {
             self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
             let session = account::session(&self.client, &account).await?;
             // After the pack was read: by then the network has its instance.
-            let instance = self.target(asked, made).ok_or(LaunchError::NoInstance)?;
+            let instance = if server.is_some() {
+                asked.as_deref().and_then(|id| instances::load(&self.dirs, id))
+            } else {
+                self.target(asked, made)
+            }.ok_or(LaunchError::NoInstance)?;
             let list = instances::list(&self.dirs);
             let options_from = instances::played_last(&list, &instance.id).map(|played| played.id.as_str());
             // Nothing else can open a game, nor delete an instance, while
             // this one prepares, so the answer holds until it is open.
             let frozen = self.games.lock().unwrap().running_in(&instance.id);
+            let mut options = launch_options(&pack, &config, &instance, connect);
+            if server.is_some() {
+                options.quick_play = server;
+            }
             let launched = prepare_and_launch(
                 &self.client,
                 &self.dirs,
@@ -1041,7 +1098,7 @@ impl Shared {
                 &instance,
                 options_from,
                 &session,
-                connect,
+                options,
                 frozen,
                 &self.progress(),
             )
@@ -1107,6 +1164,10 @@ impl Shared {
             Err(error) => format!("[launcher] Perdi o contato com o jogo: {error}"),
         };
         self.emit(Event::Log { game: Some(game.id), line });
+        let elapsed = game.started.elapsed().as_secs();
+        self.change_instance(&game.instance, |instance| {
+            instance.playtime_secs = instance.playtime_secs.saturating_add(elapsed);
+        });
         let mut games = self.games.lock().unwrap();
         games.closed(game.id);
         self.kills.lock().unwrap().remove(&game.id);

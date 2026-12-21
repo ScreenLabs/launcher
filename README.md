@@ -53,6 +53,13 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   para restaurar o original. Na tela Jogar, escolha a instância ao lado do
   botão de iniciar o jogo. Em Ajustes, abra o diretório base do launcher,
   gerencie contas e defina os padrões de memória e Java.
+- O cabeçalho da instância mostra o tempo da sessão atual e o total jogado.
+  A contagem começa na versão 0.5.4 e o total é salvo quando o jogo fecha.
+- Em **Servidores**, busque pelo nome ou endereço, consulte a mensagem do
+  servidor, a quantidade de jogadores e o ping. Use **Entrar** para abrir o
+  jogo com conexão direta nas versões com Quick Play. Com o jogo fechado,
+  use **Adicionar**, o menu **Opções** para editar ou remover e as setas para
+  mudar a ordem. A lista é a mesma do menu Multijogador do Minecraft.
 - Uma instância pode ser de qualquer release do Minecraft a partir da 1.19 que
   o Fabric marca como estável. O pack da rede só entra nas versões que ele
   lista (veja [O pack](#o-pack)): fora delas a instância começa só com o
@@ -653,6 +660,6 @@ sob licença MIT. O que mudou neles está em [`NOTICE`](NOTICE); a licença, em
 [`LICENSE-PANDORA`](LICENSE-PANDORA). O resto (`crates/launcher`, `crates/app`)
 foi escrito para este projeto.
 
-O launcher usa Plus Jakarta Sans e JetBrains Mono (licença OFL em
+O launcher usa Plus Jakarta Sans, JetBrains Mono e Jersey 10 (licença OFL em
 `crates/app/assets/fonts`). O mod e o launcher compartilham a Plus Jakarta Sans,
 o logo e a [imagem do portal](https://i.imgur.com/a2RdC5g.jpeg) da loja da Rede Screen.

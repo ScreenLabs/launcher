@@ -48,7 +48,9 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   título para ver a lista completa. Clique no nome de uma instância para
   acessar o botão **Jogar** e gerenciar os
   mods, as texturas, os shaders, os mundos e os ajustes dela (renomear, memória
-  própria, abrir a pasta, apagar). Na tela Jogar, escolha a instância ao lado do
+  própria, abrir a pasta, apagar). O ícone padrão é o da Screen. Para trocá-lo,
+  arraste uma imagem para a tela **Ajustes** da instância. Clique em **Usar padrão**
+  para restaurar o original. Na tela Jogar, escolha a instância ao lado do
   botão de iniciar o jogo. Em Ajustes, abra o diretório base do launcher,
   gerencie contas e defina os padrões de memória e Java.
 - Uma instância pode ser de qualquer release do Minecraft a partir da 1.19 que

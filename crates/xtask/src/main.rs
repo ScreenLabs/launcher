@@ -1,6 +1,9 @@
 //! What the release workflow runs. Uses the launcher's own types, so what is
 //! published is what the launcher reads.
 
+#[cfg(feature = "icon")]
+mod block_icon;
+
 use std::{collections::BTreeMap, path::Path, process::ExitCode};
 
 use manifest::{
@@ -16,8 +19,8 @@ Uso: cargo run -p xtask -- <comando>
       imprime o pack com a entrada do mod Screen apontando para esse jar
   manifest --version <v> --dir <pasta>
       grava <pasta>/latest.json com os executáveis do launcher que estão nela
-  icon --mark <png> --out <ico>
-      grava o ícone do Windows (16 a 256 pixels) a partir da marca do Screen
+  icon --out <ico> --png <png>
+      desenha o ícone do launcher: o do Windows (16 a 256 pixels) e o PNG da janela
 ";
 
 /// The sizes Windows asks an icon for, smallest first.
@@ -51,7 +54,7 @@ fn run(arguments: &[String]) -> Result<String, String> {
         "pack" => pack(Path::new(option("base")?), Path::new(option("jar")?), option("mod-version")?, option("minecraft")?, options.get("modern-dir").map(Path::new)),
         "manifest" => manifest(option("version")?, Path::new(option("dir")?)).map(|()| String::new()),
         #[cfg(feature = "icon")]
-        "icon" => icon(Path::new(option("mark")?), Path::new(option("out")?)).map(|()| String::new()),
+        "icon" => icon(Path::new(option("out")?), Path::new(option("png")?)).map(|()| String::new()),
         #[cfg(not(feature = "icon"))]
         "icon" => Err("o comando `icon` exige a feature `icon` (rode sem --no-default-features)".into()),
         other => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
@@ -128,31 +131,26 @@ fn manifest(version: &str, dir: &Path) -> Result<(), String> {
     std::fs::write(&path, json).map_err(|error| format!("{}: {error}", path.display()))
 }
 
-/// Writes an `.ico` with every size in `ICON_SIZES`. Shrinking is smooth; the
-/// one size larger than the picture is enlarged with `Nearest` so pixel art
-/// stays sharp.
+/// Writes the launcher's icon as an `.ico` with every size in `ICON_SIZES` and
+/// as the PNG the window uses.
 #[cfg(feature = "icon")]
-fn icon(mark: &Path, out: &Path) -> Result<(), String> {
+fn icon(out: &Path, png: &Path) -> Result<(), String> {
     use image::{
-        ExtendedColorType, ImageReader,
+        ExtendedColorType,
         codecs::ico::{IcoEncoder, IcoFrame},
-        imageops::{FilterType, resize},
     };
 
-    let picture = ImageReader::open(mark).map_err(|error| format!("{}: {error}", mark.display()))?
-        .decode().map_err(|error| format!("{}: {error}", mark.display()))?
-        .into_rgba8();
+    let draw = |size: u32| block_icon::draw(size).ok_or_else(|| format!("sem desenho do ícone para {size} pixels"));
 
     let mut frames = Vec::new();
     for size in ICON_SIZES {
-        let filter = if size > picture.width().max(picture.height()) { FilterType::Nearest } else { FilterType::CatmullRom };
-        let scaled = resize(&picture, size, size, filter);
-        let frame = IcoFrame::as_png(scaled.as_raw(), size, size, ExtendedColorType::Rgba8).map_err(|error| error.to_string())?;
+        let frame = IcoFrame::as_png(draw(size)?.as_raw(), size, size, ExtendedColorType::Rgba8).map_err(|error| error.to_string())?;
         frames.push(frame);
     }
 
     let file = std::fs::File::create(out).map_err(|error| format!("{}: {error}", out.display()))?;
-    IcoEncoder::new(std::io::BufWriter::new(file)).encode_images(&frames).map_err(|error| format!("{}: {error}", out.display()))
+    IcoEncoder::new(std::io::BufWriter::new(file)).encode_images(&frames).map_err(|error| format!("{}: {error}", out.display()))?;
+    draw(256)?.save_with_format(png, image::ImageFormat::Png).map_err(|error| format!("{}: {error}", png.display()))
 }
 
 #[cfg(test)]
@@ -291,7 +289,9 @@ mod tests {
     fn icon_holds_every_size_windows_asks_for() {
         let temp = tempfile::tempdir().unwrap();
         let out = temp.path().join("screen.ico");
-        run(&arguments(&["icon", "--mark", "../app/assets/screen-mark.png", "--out", text(&out)])).unwrap();
+        let png = temp.path().join("icon.png");
+        run(&arguments(&["icon", "--out", text(&out), "--png", text(&png)])).unwrap();
+        assert_eq!(image::image_dimensions(&png).unwrap(), (256, 256));
 
         let file = std::fs::File::open(&out).unwrap();
         let decoder = image::codecs::ico::IcoDecoder::new(std::io::BufReader::new(file)).unwrap();
@@ -304,8 +304,8 @@ mod tests {
 
     #[cfg(feature = "icon")]
     #[test]
-    fn icon_from_a_missing_picture_is_an_error() {
-        assert!(run(&arguments(&["icon", "--mark", "nope.png", "--out", "x.ico"])).is_err());
+    fn icon_into_a_missing_folder_is_an_error() {
+        assert!(run(&arguments(&["icon", "--out", "nope/x.ico", "--png", "nope/x.png"])).is_err());
     }
 
     #[test]

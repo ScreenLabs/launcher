@@ -300,10 +300,11 @@ fn gradient(size: [usize; 2], base: [u8; 3], layers: &[Radial]) -> ColorImage {
     ColorImage::from_rgba_unmultiplied(size, &pixels)
 }
 
-/// Window icon: the network's "S".
+/// Window icon: the launcher's own block, so it is not mistaken for the panel,
+/// which uses the network's "S".
 pub fn icon() -> egui::IconData {
-    let mark = image::load_from_memory(include_bytes!("../assets/screen-mark.png")).expect("o ícone embutido é um PNG válido").to_rgba8();
-    egui::IconData { width: mark.width(), height: mark.height(), rgba: mark.into_raw() }
+    let icon = image::load_from_memory(include_bytes!("../assets/launcher-icon.png")).expect("o ícone embutido é um PNG válido").to_rgba8();
+    egui::IconData { width: icon.width(), height: icon.height(), rgba: icon.into_raw() }
 }
 
 #[cfg(test)]

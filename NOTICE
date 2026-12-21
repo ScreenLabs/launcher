@@ -14,8 +14,9 @@ own names in the system credential store and has a translated login page;
 logic of PandoraLauncher's `server_list_pinger.rs` and `launch/mod.rs`.
 
 The window uses the fonts Plus Jakarta Sans (Copyright 2020 The Plus Jakarta Sans
-Project Authors) and JetBrains Mono (Copyright 2020 The JetBrains Mono Project
-Authors), both under the SIL Open Font License 1.1. The files and the license
+Project Authors), JetBrains Mono (Copyright 2020 The JetBrains Mono Project
+Authors) and Jersey 10 (Copyright 2023 The Soft Type Project Authors),
+all under the SIL Open Font License 1.1. The files and the license
 texts are in `crates/app/assets/fonts`.
 
 `crates/app/assets/screen-logo.png` and `screen-mark.png` are the Rede Screen

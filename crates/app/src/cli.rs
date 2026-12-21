@@ -131,7 +131,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
                 &instance,
                 options_from.as_deref(),
                 &session,
-                connect,
+                backend::launch_options(&pack, &config, &instance, connect),
                 false,
                 &progress_printer(),
             )

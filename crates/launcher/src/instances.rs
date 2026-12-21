@@ -54,6 +54,12 @@ pub struct Instance {
     pub extra_resourcepacks: Vec<String>,
     #[serde(default)]
     pub extra_shaders: Vec<String>,
+    /// Completed game sessions. Active sessions are added by the UI.
+    #[serde(default)]
+    pub playtime_secs: u64,
+    /// A pack address deliberately removed from this instance's list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_server: Option<String>,
     /// The last time a game opened in it.
     #[serde(default)]
     pub last_played: Option<DateTime<Utc>>,
@@ -70,6 +76,8 @@ impl Instance {
             extra_mods: Vec::new(),
             extra_resourcepacks: Vec::new(),
             extra_shaders: Vec::new(),
+            playtime_secs: 0,
+            removed_server: None,
             last_played: None,
         }
     }
@@ -685,7 +693,8 @@ mod tests {
         let value: serde_json::Value = serde_json::from_slice(&std::fs::read(dirs.instance("a").join(FILE)).unwrap()).unwrap();
         let mut keys: Vec<&str> = value.as_object().unwrap().keys().map(String::as_str).collect();
         keys.sort_unstable();
-        assert_eq!(keys, ["extra_mods", "extra_resourcepacks", "extra_shaders", "format", "last_played", "memory_mb", "minecraft", "name"]);
+        assert_eq!(keys, ["extra_mods", "extra_resourcepacks", "extra_shaders", "format", "last_played", "memory_mb", "minecraft", "name", "playtime_secs"]);
+        assert_eq!(value["playtime_secs"], 0);
         assert_eq!(value["format"], 1);
     }
 

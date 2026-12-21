@@ -52,6 +52,12 @@ pub struct NewInstance {
     pub focus: bool,
 }
 
+impl NewInstance {
+    pub(super) fn new(app: &App) -> Self {
+        Self { name: String::new(), minecraft: app.pack.default_version.clone(), focus: true }
+    }
+}
+
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     for command in screen(app, ui) {
         app.backend.send(command);
@@ -116,21 +122,26 @@ fn list(app: &mut App, ui: &mut egui::Ui, asked: &mut Vec<Command>) {
     });
 
     if new {
-        app.new_instance = Some(NewInstance { name: String::new(), minecraft: app.pack.default_version.clone(), focus: true });
+        app.new_instance = Some(NewInstance::new(app));
         if app.network {
             asked.push(Command::LoadVersions);
         }
     }
     if let Some(id) = open {
-        if app.model.selected.as_deref() != Some(id.as_str()) {
-            // The backend answers with the same selection; until then the
-            // inside already shows the one that was opened.
-            app.model.selected = Some(id.clone());
-            asked.push(Command::SelectInstance(id));
-        }
-        app.mods_view = mods::View::Installed;
-        app.instances_view = View::Inside(Part::Content(Kind::Mod));
+        asked.extend(self::open(app, id));
     }
+}
+
+pub(super) fn open(app: &mut App, id: String) -> Option<Command> {
+    app.tab = Tab::Instances;
+    app.mods_view = mods::View::Installed;
+    app.instances_view = View::Inside(Part::Content(Kind::Mod));
+    if app.model.selected.as_ref() == Some(&id) {
+        return None;
+    }
+    // Show the opened instance while the backend confirms the selection.
+    app.model.selected = Some(id.clone());
+    Some(Command::SelectInstance(id))
 }
 
 /// One instance: its picture, its name with what is true of it right now,
@@ -588,6 +599,8 @@ fn new_window(app: &mut App, ui: &egui::Ui) -> Option<Command> {
     });
 
     if let Some(name) = create {
+        app.tab = Tab::Instances;
+        app.mods_view = mods::View::Installed;
         app.instances_view = View::Inside(Part::Content(Kind::Mod));
         return Some(Command::CreateInstance { name, minecraft: form.minecraft });
     }
@@ -651,20 +664,52 @@ mod tests {
     }
 
     #[test]
-    fn the_menu_has_instances_above_logs() {
+    fn the_menu_lists_instances_below_settings() {
         let mut harness = harness(window, |app| with_instances(app, &[]));
         harness.run_steps(2);
-        let (instances, logs) = (button(&harness, "Instâncias").rect(), button(&harness, "Logs").rect());
-        assert!(instances.bottom() <= logs.top(), "{instances:?} {logs:?}");
+        let (instances, logs) = (button(&harness, "INSTÂNCIAS").rect(), button(&harness, "Logs").rect());
+        assert!(instances.top() >= logs.bottom(), "{instances:?} {logs:?}");
 
-        button(&harness, "Instâncias").click();
+        button(&harness, "INSTÂNCIAS").click();
         // Opening the screen reads the instances from disk again.
         step_until(&mut harness, |app| !app.model.instances.is_empty());
         harness.run_steps(2);
         text(&harness, "Cada uma com a própria versão, mods, mundos e opções.");
-        assert_eq!(count(&harness, "Rede Screen"), 2, "the name and the tag of the network's instance");
+        assert_eq!(count(&harness, "Rede Screen"), 3, "the sidebar, the name and the network tag");
         text(&harness, "selecionada");
         text(&harness, "Fabric 1.21.11 · nunca jogada");
+    }
+
+    #[test]
+    fn sidebar_opens_an_instance_and_offers_play() {
+        let mut harness = harness(window, |app| {
+            app.backend.send(Command::CreateInstance { name: "Criativo".into(), minecraft: "1.21.11".into() });
+            app.wait_for(|event| matches!(event, Event::Instances { .. }));
+            assert_eq!(app.model.current().unwrap().name, "Criativo");
+            app.model.update = Some(launcher::update::Outcome::Installed { version: "1.0.0".into() });
+        });
+        harness.set_size(egui::vec2(900.0, 600.0));
+        harness.run_steps(3);
+        let network = button(&harness, "Rede Screen");
+        assert!(network.rect().bottom() <= button(&harness, "Reiniciar para atualizar").rect().top());
+        network.click();
+        harness.run_steps(2);
+        assert_eq!(app(&mut harness).model.current().unwrap().name, "Rede Screen");
+        assert_eq!(app(&mut harness).instances_view, View::Inside(Part::Content(Kind::Mod)));
+        assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Jogar").count(), 2);
+    }
+
+    #[test]
+    fn sidebar_can_add_from_play() {
+        let mut harness = harness(window, |_| {});
+        harness.set_size(egui::vec2(900.0, 600.0));
+        harness.run_steps(3);
+        button(&harness, "+").click();
+        harness.run_steps(2);
+        assert!(app(&mut harness).new_instance.is_some());
+        button(&harness, "Cancelar").click();
+        harness.run_steps(2);
+        assert!(app(&mut harness).tab == Tab::Play);
     }
 
     #[test]
@@ -675,7 +720,7 @@ mod tests {
         });
         harness.run_steps(2);
         assert_eq!(count(&harness, "Nova instância"), 0);
-        button(&harness, "Instâncias").click();
+        button(&harness, "INSTÂNCIAS").click();
         harness.run_steps(2);
         assert_eq!(app(&mut harness).instances_view, View::List);
         button(&harness, "Nova instância");
@@ -852,7 +897,7 @@ mod tests {
         // margins (10 and 30) and the card's own (20) off the window's 900.
         let open = button(&harness, "Abrir").rect();
         assert!(open.right() <= 840.0, "the button ends at {}", open.right());
-        let name = harness.query_by_label_contains("WWWW").expect("the long name").rect();
+        let name = harness.query_all_by_label_contains("WWWW").find(|node| node.rect().left() > 214.0).expect("the long name").rect();
         for label in ["selecionada", "Rede Screen", "aberta"] {
             let tag = text(&harness, label).rect();
             assert!(tag.left() >= name.right(), "{label} starts at {}, the name ends at {}", tag.left(), name.right());
@@ -1159,7 +1204,7 @@ mod tests {
         // "Jogar" keeps its place beside a name too long for one line.
         let play = rightmost(&harness, "Jogar");
         assert!(play.right() <= 860.0, "Jogar ends at {}", play.right());
-        let name = harness.query_by_label_contains("WWWW").expect("the name").rect();
+        let name = harness.query_all_by_label_contains("WWWW").find(|node| node.rect().left() > 214.0).expect("the name").rect();
         assert!(name.right() <= play.left(), "the name ends at {}, Jogar starts at {}", name.right(), play.left());
     }
 

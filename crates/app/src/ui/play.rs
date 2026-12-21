@@ -521,12 +521,12 @@ mod tests {
     fn the_hero_names_the_instance_and_counts_its_mods() {
         let mut harness = harness(window, |app| with_instances(app, &[instance("criativo", "Criativo", "1.20.1")]));
         harness.run_steps(2);
-        assert_eq!(count(&harness, "Criativo"), 1);
+        assert_eq!(count(&harness, "Criativo"), 2, "sidebar and hero");
         assert_eq!(count(&harness, "Fabric  1.20.1    ·    0 mods"), 1, "the pack has nothing for this version");
 
         let mut harness = self::harness(window, |_| {});
         harness.run_steps(2);
-        assert_eq!(count(&harness, "Rede Screen"), 1);
+        assert_eq!(count(&harness, "Rede Screen"), 2, "sidebar and hero");
         assert!(harness.query_by_label_contains("Fabric  1.21.11    ·    ").is_some());
         assert_eq!(count(&harness, "Fabric  1.21.11    ·    0 mods"), 0, "what the pack will install counts before the first play");
     }

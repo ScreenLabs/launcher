@@ -43,8 +43,10 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
 ## O que ele faz
 
 - Tem instâncias, como o Prism: cada uma é um jogo separado, com nome, versão
-  do Minecraft, mods, texturas, shaders, mundos e opções próprios. A tela
-  Instâncias lista todas, cria (nome e versão) e, dentro de cada uma, mostra os
+  do Minecraft, mods, texturas, shaders, mundos e opções próprios. Na barra
+  lateral, use o **+** ao lado de **Instâncias** para criar uma ou clique no
+  título para ver a lista completa. Clique no nome de uma instância para
+  acessar o botão **Jogar** e gerenciar os
   mods, as texturas, os shaders, os mundos e os ajustes dela (renomear, memória
   própria, abrir a pasta, apagar). Na tela Jogar, escolha a instância ao lado do
   botão de iniciar o jogo. Em Ajustes, abra o diretório base do launcher,
@@ -454,7 +456,7 @@ releases `v…` são marcadas como "latest" no GitHub, o que também dá um ende
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
 (e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esses endereços valem desde a
-`v0.1.0`; a "latest" do repositório hoje é a `v0.5.1`. Uma release criada à mão e marcada
+`v0.1.0`. Uma release criada à mão e marcada
 como "latest" corta a atualização, até a próxima `v…`. O workflow não refaz uma
 release que já existe: o que muda no launcher só chega aos jogadores com uma
 versão nova em `Cargo.toml`.

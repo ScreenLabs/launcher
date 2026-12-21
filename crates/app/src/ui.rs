@@ -360,7 +360,6 @@ impl App {
         ui.add_space(20.0);
 
         self.nav_item(ui, Tab::Play, Icon::Play);
-        self.nav_item(ui, Tab::Instances, Icon::Folder);
         link_item(ui, "Loja", Icon::Bag, STORE_URL);
         section(ui, "LAUNCHER");
         self.nav_item(ui, Tab::Logs, Icon::Lines);
@@ -373,7 +372,44 @@ impl App {
                 ui.label(theme::bold("build de desenvolvimento", 12.5).color(Color32::WHITE));
             }
             self.update_notice(ui);
+            ui.with_layout(Layout::top_down(Align::LEFT), |ui| self.instance_menu(ui));
         });
+    }
+
+    fn instance_menu(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let title = theme::bold("INSTÂNCIAS", 11.5).color(theme::white(0xd8)).extra_letter_spacing(1.2);
+            if ui.add(egui::Button::new(title).frame(false)).on_hover_text("Ver todas as instâncias").clicked() {
+                self.open_tab(Tab::Instances);
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let add = egui::Button::new(theme::bold("+", 19.0).color(theme::PRIMARY)).min_size(egui::Vec2::splat(28.0));
+                if ui.add(add).on_hover_text("Adicionar instância").clicked() {
+                    self.new_instance = Some(instances::NewInstance::new(self));
+                    if self.network {
+                        self.backend.send(Command::LoadVersions);
+                    }
+                }
+            });
+        });
+        let mut open = None;
+        egui::ScrollArea::vertical().id_salt("sidebar_instances").auto_shrink(false).show(ui, |ui| {
+            for listed in &self.model.instances {
+                let instance = &listed.instance;
+                let selected = self.model.selected.as_ref() == Some(&instance.id);
+                let row = Self::menu_row(ui, &instance.name, Icon::Folder, selected);
+                if row.on_hover_text(format!("{} · Fabric {}", instance.name, instance.minecraft)).clicked() {
+                    open = Some(instance.id.clone());
+                }
+            }
+        });
+        if let Some(id) = open {
+            if let Some(command) = instances::open(self, id) {
+                self.backend.send(command);
+            }
+        }
     }
 
     /// A newer launcher, at the foot of the menu. Laid out from the bottom,
@@ -419,9 +455,14 @@ impl App {
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, tab: Tab, icon: Icon) {
-        let selected = self.tab == tab;
+        if Self::menu_row(ui, tab.title(), icon, self.tab == tab).clicked() {
+            self.open_tab(tab);
+        }
+    }
+
+    fn menu_row(ui: &mut egui::Ui, title: &str, icon: Icon, selected: bool) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
-        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, tab.title()));
+        response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, title));
 
         let fill = match (selected, response.hovered()) {
             (true, _) => theme::faded(theme::PRIMARY, 42),
@@ -434,11 +475,11 @@ impl App {
         let ink = if selected { theme::PRIMARY } else { theme::INK };
         icon.paint(painter, icon_rect, ink);
         let font = if selected { theme::bold_font(15.0) } else { egui::FontId::proportional(15.0) };
-        painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, tab.title(), font, ink);
-
-        if response.clicked() {
-            self.open_tab(tab);
-        }
+        let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), font, ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 52.0).max(0.0));
+        let text = painter.layout_job(job);
+        painter.galley(egui::pos2(rect.left() + 44.0, rect.center().y - text.size().y / 2.0), text, ink);
+        response
     }
 
     /// Goes to a screen of the menu.

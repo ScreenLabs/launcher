@@ -163,7 +163,7 @@ fn row(app: &App, ui: &mut egui::Ui, listed: &Listed, now: DateTime<Utc>) -> boo
     let mut open = false;
     ui.horizontal(|ui| {
         ui.set_min_height(ROW_ICON + 8.0);
-        picture(ui, ROW_ICON, covered.then_some(&app.art.mark), &instance.name);
+        picture(ui, ROW_ICON, Some(icon(app, &instance.id)), &instance.name);
         // The button goes in first and the name is cut to the room that is
         // left after the tags, so a long name pushes nothing out of the card.
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -345,6 +345,77 @@ fn open_folder(app: &mut App, folder: &Path) {
     }
 }
 
+const ICON_FILE: &str = ".screen-icon.png";
+
+pub(super) fn icon<'a>(app: &'a App, id: &str) -> &'a egui::TextureHandle {
+    app.instance_icons.get(id).unwrap_or(&app.art.mark)
+}
+
+fn read_icon(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
+    let file = std::fs::File::open(path).ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_BYTES + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() > MAX_BYTES as usize {
+        return None;
+    }
+    launcher::icons::icon_from_image(&bytes)
+}
+
+pub(super) fn load_icon(app: &mut App, id: &str) {
+    if let Some(pixels) = read_icon(&app.dirs.instance(id).join(ICON_FILE)) {
+        let image = egui::ColorImage::from_rgba_unmultiplied([launcher::icons::SIDE; 2], &pixels);
+        let texture = app.ctx.load_texture(format!("instance-{id}"), image, egui::TextureOptions::LINEAR);
+        app.instance_icons.insert(id.to_owned(), texture);
+    }
+}
+
+fn change_icon(app: &mut App, id: &str, source: Option<&Path>) -> Result<(), String> {
+    let folder = app.dirs.instance(id);
+    let target = folder.join(ICON_FILE);
+    if let Some(source) = source {
+        let pixels = read_icon(source).ok_or("Use uma imagem PNG, JPEG, WebP ou GIF de até 8 MB e 4096 × 4096 pixels.")?;
+        let side = launcher::icons::SIDE as u32;
+        let image = image::RgbaImage::from_raw(side, side, pixels).expect("fixed-size RGBA icon");
+        let mut temp = tempfile::NamedTempFile::new_in(folder).map_err(|e| e.to_string())?;
+        image.write_to(temp.as_file_mut(), image::ImageFormat::Png).map_err(|e| e.to_string())?;
+        temp.persist(target).map_err(|e| e.to_string())?;
+        load_icon(app, id);
+    } else {
+        std::fs::remove_file(target).or_else(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) }
+        }).map_err(|e| e.to_string())?;
+        app.instance_icons.remove(id);
+    }
+    Ok(())
+}
+
+fn icon_settings(app: &mut App, ui: &mut egui::Ui, id: &str) {
+    let mut reset = false;
+    section(
+        ui,
+        "Ícone",
+        "Arraste uma imagem para esta tela para trocar o ícone.",
+        |ui| {
+            if app.instance_icons.contains_key(id) {
+                reset = ui.button("Usar padrão").clicked();
+            }
+            picture(ui, ROW_ICON, Some(icon(app, id)), "");
+        },
+        |_| {},
+    );
+    let dropped = ui.input(|input| input.raw.dropped_files.first().map(|file| file.path().to_owned()));
+    if (reset || dropped.is_some()) && ui.is_enabled() && !ui.ctx().memory(|m| m.top_modal_layer().is_some())
+        && let Err(error) = change_icon(app, id, dropped.as_deref())
+    {
+        app.model.error = Some(format!("Não consegui trocar o ícone. {error}"));
+    }
+}
+
 /// What can be changed in an instance, and the way to delete it.
 fn settings(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked: &mut Vec<Command>) {
     if app.rename.instance != instance.id {
@@ -354,6 +425,8 @@ fn settings(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked: &mut V
     let mut open = false;
     egui::ScrollArea::vertical().id_salt("ajustes-da-instancia").auto_shrink(false).show(ui, |ui| {
         rename(app, ui, instance, asked);
+        ui.add_space(4.0);
+        icon_settings(app, ui, &instance.id);
         ui.add_space(4.0);
         section(
             ui,
@@ -700,11 +773,59 @@ mod tests {
     }
 
     #[test]
+    fn instance_icon_survives_reload_and_can_be_reset() {
+        #[derive(Debug)]
+        struct DropImage(std::path::PathBuf);
+        impl egui::DroppedFile for DropImage {
+            fn path(&self) -> &Path {
+                &self.0
+            }
+            fn bytes(&self) -> Result<Vec<u8>, String> {
+                std::fs::read(&self.0).map_err(|e| e.to_string())
+            }
+        }
+
+        let mut harness = harness(window, |app| {
+            app.tab = Tab::Instances;
+            app.instances_view = View::Inside(Part::Settings);
+        });
+        let app_state = app(&mut harness);
+        let id = app_state.model.current().unwrap().id.clone();
+        let default = app_state.art.mark.id();
+        assert_eq!(icon(app_state, &id).id(), default);
+        let path = app_state.dirs.root.join("custom.png");
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([40, 80, 120, 255])).save(&path).unwrap();
+        harness.run_steps(2);
+        harness.input_mut().dropped_files.push(std::sync::Arc::new(DropImage(path.clone())));
+        harness.run_steps(2);
+        let app_state = app(&mut harness);
+        assert_ne!(icon(app_state, &id).id(), default);
+        app_state.instance_icons.clear();
+        load_icon(app_state, &id);
+        let custom = icon(app_state, &id).id();
+        assert_ne!(custom, default);
+        assert_eq!(icon(app_state, "other").id(), default);
+        std::fs::write(&path, b"invalid").unwrap();
+        assert!(change_icon(app_state, &id, Some(&path)).is_err());
+        assert_eq!(icon(app_state, &id).id(), custom);
+        harness.run_steps(3);
+        button(&harness, "Usar padrão").click();
+        harness.run_steps(2);
+        let app_state = app(&mut harness);
+        assert_eq!(icon(app_state, &id).id(), default);
+        assert!(!app_state.dirs.instance(&id).join(ICON_FILE).exists());
+    }
+
+    #[test]
     fn sidebar_can_add_from_play() {
         let mut harness = harness(window, |_| {});
         harness.set_size(egui::vec2(900.0, 600.0));
         harness.run_steps(3);
-        button(&harness, "+").click();
+        let add = button(&harness, "Adicionar instância");
+        let title = button(&harness, "INSTÂNCIAS").rect();
+        assert!((add.rect().center().y - title.center().y).abs() <= 1.0);
+        assert!(add.rect().width() <= 22.0 && add.rect().height() <= 22.0);
+        add.click();
         harness.run_steps(2);
         assert!(app(&mut harness).new_instance.is_some());
         button(&harness, "Cancelar").click();
@@ -1102,6 +1223,8 @@ mod tests {
             app.model.selected = Some("criativo".into());
         });
         assert_eq!(count(&harness, "Apagar Criativo?"), 0);
+        button(&harness, "Apagar…").scroll_to_me();
+        harness.run_steps(3);
         button(&harness, "Apagar…").click();
         harness.run_steps(3);
         text(&harness, "Apagar Criativo?");
@@ -1119,6 +1242,8 @@ mod tests {
     #[test]
     fn cancelling_the_delete_leaves_everything() {
         let (mut harness, sent) = inside(Part::Settings, |app| with_instances(app, &two_of_the_network()));
+        button(&harness, "Apagar…").scroll_to_me();
+        harness.run_steps(3);
         button(&harness, "Apagar…").click();
         harness.run_steps(3);
         button(&harness, "Cancelar").click();

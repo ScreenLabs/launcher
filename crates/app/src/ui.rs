@@ -139,6 +139,7 @@ struct App {
     heads_asked: HashSet<Uuid>,
     /// The icon of each Modrinth project, under what it was asked for by: its id or its slug.
     icons: HashMap<String, egui::TextureHandle>,
+    instance_icons: HashMap<String, egui::TextureHandle>,
     /// Projects whose icon was already asked for, so each is asked for once.
     icons_asked: HashSet<String>,
     /// Whether anything outside this machine is asked for at all: heads and
@@ -194,6 +195,7 @@ impl App {
             heads: HashMap::new(),
             heads_asked: HashSet::new(),
             icons: HashMap::new(),
+            instance_icons: HashMap::new(),
             icons_asked: HashSet::new(),
             network: false,
         }
@@ -262,7 +264,14 @@ impl App {
                 let icon = self.ctx.load_texture(format!("icon-{project}"), image, egui::TextureOptions::LINEAR);
                 self.icons.insert(project.clone(), icon);
             },
-            Event::Instances { selected, .. } => {
+            Event::Instances { selected, list } => {
+                self.instance_icons.retain(|id, _| list.iter().any(|item| &item.instance.id == id));
+                for item in list {
+                    let id = &item.instance.id;
+                    if !self.instance_icons.contains_key(id) {
+                        instances::load_icon(self, id);
+                    }
+                }
                 // Inside an instance, another one taking its place starts at its
                 // first part: the worlds on screen were asked for the old one.
                 if self.model.selected.is_none() && self.tab == Tab::Instances && selected.is_some() {
@@ -378,15 +387,23 @@ impl App {
 
     fn instance_menu(&mut self, ui: &mut egui::Ui) {
         ui.add_space(14.0);
-        ui.horizontal(|ui| {
+        let side = 22.0;
+        ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), side), Layout::left_to_right(Align::Center), |ui| {
+            ui.spacing_mut().interact_size.y = side;
+            ui.spacing_mut().button_padding = egui::Vec2::ZERO;
             ui.add_space(12.0);
             let title = theme::bold("INSTÂNCIAS", 11.5).color(theme::white(0xd8)).extra_letter_spacing(1.2);
             if ui.add(egui::Button::new(title).frame(false)).on_hover_text("Ver todas as instâncias").clicked() {
                 self.open_tab(Tab::Instances);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let add = egui::Button::new(theme::bold("+", 19.0).color(theme::PRIMARY)).min_size(egui::Vec2::splat(28.0));
-                if ui.add(add).on_hover_text("Adicionar instância").clicked() {
+                let add = ui.add(egui::Button::new("").min_size(egui::Vec2::splat(side)));
+                add.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Adicionar instância"));
+                let center = add.rect.center();
+                for arm in [egui::vec2(4.5, 0.0), egui::vec2(0.0, 4.5)] {
+                    ui.painter().line_segment([center - arm, center + arm], Stroke::new(1.7, theme::PRIMARY));
+                }
+                if add.on_hover_text("Adicionar instância").clicked() {
                     self.new_instance = Some(instances::NewInstance::new(self));
                     if self.network {
                         self.backend.send(Command::LoadVersions);
@@ -399,7 +416,8 @@ impl App {
             for listed in &self.model.instances {
                 let instance = &listed.instance;
                 let selected = self.model.selected.as_ref() == Some(&instance.id);
-                let row = Self::menu_row(ui, &instance.name, Icon::Folder, selected);
+                let icon = instances::icon(self, &instance.id);
+                let row = Self::menu_row(ui, &instance.name, Icon::Instance(icon.id()), selected);
                 if row.on_hover_text(format!("{} · Fabric {}", instance.name, instance.minecraft)).clicked() {
                     open = Some(instance.id.clone());
                 }
@@ -770,13 +788,13 @@ fn progress(ui: &mut egui::Ui, model: &Model) {
     ui.add_space(6.0);
 }
 
-/// Menu pictures, drawn as lines on a 24 by 24 grid.
+/// Menu pictures, with line icons drawn on a 24 by 24 grid.
 #[derive(Clone, Copy)]
 enum Icon {
     Play,
     Bag,
     Lines,
-    Folder,
+    Instance(egui::TextureId),
     Sliders,
     /// An arrow pointing up and out, for what opens in the browser.
     Outward,
@@ -811,9 +829,9 @@ impl Icon {
                 line((9.0, 6.0), (18.0, 6.0));
                 line((18.0, 6.0), (18.0, 15.0));
             },
-            Icon::Folder => {
-                let outline = vec![at(3.0, 5.5), at(9.5, 5.5), at(12.0, 8.5), at(21.0, 8.5), at(21.0, 19.0), at(3.0, 19.0)];
-                painter.add(egui::Shape::closed_line(outline, stroke));
+            Icon::Instance(texture) => {
+                let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
+                painter.image(texture, rect.expand(2.0), uv, Color32::WHITE);
             },
             Icon::Lines => {
                 line((4.0, 6.0), (20.0, 6.0));

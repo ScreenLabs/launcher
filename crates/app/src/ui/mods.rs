@@ -439,7 +439,7 @@ mod tests {
         for title in ["Mods", "Texturas", "Shaders"] {
             assert_eq!(count(&harness, title), 0);
         }
-        button(&harness, "Instâncias").click();
+        button(&harness, "INSTÂNCIAS").click();
         harness.run_steps(2);
         button(&harness, "Abrir").click();
         harness.run_steps(2);

@@ -494,11 +494,13 @@ arquivos como o CI gera:
 ```sh
 cargo run -p xtask -- pack --base pack/screen.json --jar <jar> --mod-version <v> --minecraft <versão> --modern-dir <pasta-dos-jars-26>
 cargo run -p xtask -- manifest --version <v> --dir <pasta com os executáveis>
-cargo run -p xtask -- icon --mark crates/app/assets/screen-mark.png --out crates/app/assets/screen.ico
+cargo run -p xtask -- icon --out crates/app/assets/screen.ico --png crates/app/assets/launcher-icon.png
 ```
 
-O último gera o ícone do executável e do instalador a partir do logo; o
-`screen.ico` já está no repositório, então só precisa rodar se o logo mudar.
+O último desenha o ícone do launcher (executável, instalador e janela), que é
+diferente do "S" usado no painel. O desenho está em
+`crates/xtask/src/block_icon.rs`; os dois arquivos já estão no repositório, então
+só precisa rodar se ele mudar.
 
 ## O ID da Microsoft
 

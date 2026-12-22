@@ -6,10 +6,12 @@ use std::{io::Read, path::Path, time::SystemTime};
 use chrono::{DateTime, Days, Local, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::{dirs::Dirs, instances, servers};
+use crate::{config::{read_json, write_json_atomic}, dirs::Dirs, instances, servers};
 
 /// How many servers are remembered.
 const KEPT: usize = 30;
+/// How many places taken off the list are remembered.
+const FORGOTTEN: usize = 200;
 /// More than a log usually has; of a bigger one, the beginning is enough.
 const MAX_LOG: u64 = 8 * 1024 * 1024;
 
@@ -17,6 +19,16 @@ const MAX_LOG: u64 = 8 * 1024 * 1024;
 pub enum Place {
     World { folder: String, icon: Option<Vec<u8>> },
     Server { address: String },
+}
+
+impl Place {
+    fn is(&self, other: &Place) -> bool {
+        match (self, other) {
+            (Place::World { folder, .. }, Place::World { folder: other, .. }) => folder == other,
+            (Place::Server { address }, Place::Server { address: other }) => address.eq_ignore_ascii_case(other),
+            _ => false,
+        }
+    }
 }
 
 /// A place the player was in.
@@ -33,6 +45,49 @@ struct Joined {
     instance: String,
     address: String,
     at: DateTime<Utc>,
+}
+
+impl Recent {
+    /// The same place of the same instance, whenever it was.
+    pub fn is(&self, instance: &str, place: &Place) -> bool {
+        self.instance == instance && self.place.is(place)
+    }
+}
+
+/// A place the player took off the list, which stays off until they go back
+/// to it. The worlds and the log would bring it back by themselves.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Forgotten {
+    instance: String,
+    #[serde(default)]
+    world: Option<String>,
+    #[serde(default)]
+    server: Option<String>,
+    at: DateTime<Utc>,
+}
+
+impl Forgotten {
+    fn new(instance: &str, place: &Place) -> Forgotten {
+        let (world, server) = match place {
+            Place::World { folder, .. } => (Some(folder.clone()), None),
+            Place::Server { address } => (None, Some(address.to_ascii_lowercase())),
+        };
+        Forgotten { instance: instance.into(), world, server, at: Utc::now() }
+    }
+
+    fn is(&self, other: &Forgotten) -> bool {
+        self.instance == other.instance && self.world == other.world && self.server == other.server
+    }
+}
+
+/// Takes a place off the list. The world or the server itself stays.
+pub fn forget(dirs: &Dirs, instance: &str, place: &Place) -> std::io::Result<()> {
+    let forgotten = Forgotten::new(instance, place);
+    let mut list: Vec<Forgotten> = read_json(&dirs.forgotten_file()).unwrap_or_default();
+    list.retain(|old| !old.is(&forgotten));
+    list.insert(0, forgotten);
+    list.truncate(FORGOTTEN);
+    write_json_atomic(&dirs.forgotten_file(), &list)
 }
 
 /// The server a line of the game's log says it is connecting to. Chat goes
@@ -116,6 +171,11 @@ pub fn list(dirs: &Dirs, count: usize) -> Vec<Recent> {
             places.push(Recent { instance: instance.id.clone(), name: world.name, at, place });
         }
     }
+    let forgotten: Vec<Forgotten> = read_json(&dirs.forgotten_file()).unwrap_or_default();
+    places.retain(|recent| {
+        let this = Forgotten::new(&recent.instance, &recent.place);
+        !forgotten.iter().any(|old| old.is(&this) && recent.at <= old.at.into())
+    });
     places.sort_by(|a, b| b.at.cmp(&a.at).then_with(|| a.name.cmp(&b.name)));
     places.truncate(count);
     places
@@ -164,6 +224,40 @@ mod tests {
         let expected = [("a", "Rede Screen"), ("a", "localhost:25599"), ("b", "Vila")].map(|(id, name)| (id.to_string(), name.to_string()));
         assert_eq!(names(10), expected);
         assert_eq!(names(1), expected[..1]);
+    }
+
+    #[test]
+    fn a_forgotten_place_comes_back_when_played_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let dirs = Dirs::at(temp.path().to_path_buf());
+        for id in ["a", "b"] {
+            Instance::new(id.into(), id.to_uppercase(), "1.21.11".into()).save(&dirs).unwrap();
+            joined(&dirs, id, "exemplo.com".into()).unwrap();
+        }
+        let world = dirs.instance("b").join("saves").join("Vila");
+        std::fs::create_dir_all(&world).unwrap();
+        std::fs::write(world.join("level.dat"), "x").unwrap();
+        // The log says it too, and must not bring it back.
+        let logs = dirs.instance("a").join("logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::write(logs.join("latest.log"), format!("[{}] [Render thread/INFO]: Connecting to exemplo.com, 25565\n", Local::now().format("%H:%M:%S"))).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+
+        let left = || {
+            let mut left: Vec<_> = list(&dirs, 10).into_iter().map(|recent| (recent.instance, recent.name)).collect();
+            left.sort();
+            left.into_iter().map(|(instance, name)| format!("{instance} {name}")).collect::<Vec<_>>()
+        };
+        assert_eq!(left(), ["a exemplo.com", "b Vila", "b exemplo.com"]);
+        forget(&dirs, "a", &Place::Server { address: "Exemplo.com".into() }).unwrap();
+        assert_eq!(left(), ["b Vila", "b exemplo.com"], "the other instance keeps its own");
+        forget(&dirs, "b", &Place::World { folder: "Vila".into(), icon: None }).unwrap();
+        assert_eq!(left(), ["b exemplo.com"]);
+        assert!(world.join("level.dat").is_file(), "the world stays");
+
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        joined(&dirs, "a", "exemplo.com".into()).unwrap();
+        assert_eq!(left(), ["a exemplo.com", "b exemplo.com"]);
     }
 
     #[test]

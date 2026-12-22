@@ -27,6 +27,9 @@ const CLOCK_EVERY: Duration = Duration::from_secs(5);
 /// The narrowest an instance's tile gets, and its height.
 const TILE: egui::Vec2 = egui::vec2(168.0, 126.0);
 
+/// The side of the button that takes a place off the recent ones.
+const FORGET: f32 = 24.0;
+
 /// A place the player was in, as it is shown.
 struct Spot {
     instance: String,
@@ -54,8 +57,13 @@ impl Home {
     pub fn apply(&mut self, ctx: &egui::Context, event: &Event) {
         match event {
             Event::Recent { request, places } if self.request == Some(*request) => {
+                let mut before = std::mem::take(&mut self.spots);
                 let spot = |(index, recent): (usize, &Recent)| {
                     let mut row = servers::Row::new(recent.name.clone(), String::new());
+                    // What was known of it stays until the new answer.
+                    if let Some(old) = before.iter().position(|old| recent.is(&old.instance, &old.place)) {
+                        row = servers::Row { name: row.name, ..before.swap_remove(old).row };
+                    }
                     if let Place::World { icon: Some(pixels), .. } = &recent.place {
                         let image = egui::ColorImage::from_rgba_unmultiplied([launcher::icons::SIDE; 2], pixels);
                         row.icon = Some(ctx.load_texture(format!("recent-{index}"), image, egui::TextureOptions::LINEAR));
@@ -135,7 +143,7 @@ fn recent(app: &mut App, ui: &mut egui::Ui, account: Option<Uuid>, asked: &mut V
         return;
     }
     title(ui, "Recentes");
-    let mut chosen = None;
+    let (mut chosen, mut forgotten) = (None, None);
     ui.columns(2, |columns| {
         for (index, (spot, listed)) in spots.into_iter().enumerate() {
             let ui = &mut columns[index % 2];
@@ -144,10 +152,17 @@ fn recent(app: &mut App, ui: &mut egui::Ui, account: Option<Uuid>, asked: &mut V
             let server = matches!(spot.place, Place::Server { .. });
             let kind = if server { "Servidor" } else { "Mundo" };
             let detail = format!("{kind} · {} · {}", listed.instance.name, ago(spot.at.elapsed().unwrap_or_default()));
-            let room = if server { quickplay::STATS } else { 0.0 };
+            let room = FORGET + if server { quickplay::STATS + ui.spacing().item_spacing.x } else { 0.0 };
             ui.push_id(index, |ui| {
                 quickplay::card(ui, |ui| {
-                    let right = |ui: &mut egui::Ui| quickplay::stats(ui, &spot.row);
+                    let right = |ui: &mut egui::Ui| {
+                        if forget_button(ui, &spot.row.name, server).clicked() {
+                            forgotten = Some((spot.instance.clone(), spot.place.clone()));
+                        }
+                        if server {
+                            quickplay::stats(ui, &spot.row);
+                        }
+                    };
                     if quickplay::row(ui, account.is_some(), spot.row.icon.as_ref(), &spot.row.name, &detail, room, right) {
                         chosen = Some((spot.instance.clone(), spot.place.clone()));
                     }
@@ -155,6 +170,13 @@ fn recent(app: &mut App, ui: &mut egui::Ui, account: Option<Uuid>, asked: &mut V
             });
         }
     });
+    if let Some((instance, place)) = forgotten {
+        app.home.spots.retain(|spot| spot.instance != instance || spot.place != place);
+        asked.push(Command::ForgetRecent { instance, place });
+        // An older one may take its place.
+        app.home.refresh();
+        return;
+    }
     if let (Some((instance, place)), Some(account)) = (chosen, account) {
         let play = match place {
             Place::World { folder, .. } => Command::PlayWorld { account, instance: instance.clone(), folder },
@@ -162,6 +184,22 @@ fn recent(app: &mut App, ui: &mut egui::Ui, account: Option<Uuid>, asked: &mut V
         };
         enter(app, instance, play, asked);
     }
+}
+
+/// The "×" that takes a place off the recent ones.
+fn forget_button(ui: &mut egui::Ui, name: &str, server: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(FORGET), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Tirar {name} dos recentes")));
+    let lit = response.hovered() || response.has_focus();
+    if lit {
+        ui.painter().circle_filled(rect.center(), FORGET / 2.0, theme::FILL_2);
+    }
+    let stroke = egui::Stroke::new(1.5, if lit { theme::INK } else { theme::MUTED });
+    for arm in [egui::vec2(4.0, 4.0), egui::vec2(4.0, -4.0)] {
+        ui.painter().line_segment([rect.center() - arm, rect.center() + arm], stroke);
+    }
+    let hint = if server { "Tirar dos recentes" } else { "Tirar dos recentes. O mundo continua salvo." };
+    response.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(hint)
 }
 
 /// Every instance, the one played last first, and the way to make another.
@@ -731,6 +769,17 @@ mod tests {
         harness.run_steps(2);
         assert!(matches!(sent.borrow().as_slice(), [Command::SelectInstance(id), Command::PlayWorld { instance, folder, .. }]
             if id == "b" && instance == "b" && folder == "New World"), "{:?}", sent.borrow());
+
+        // Off the list, and neither opened nor asked about.
+        let (mut harness, sent) = open();
+        let (stats, forget) = (harness.get_by_label("Offline").rect(), button(&harness, "Tirar Amigos dos recentes").rect());
+        assert!(stats.right() <= forget.left(), "{stats:?} {forget:?}");
+        button(&harness, "Tirar Amigos dos recentes").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::ForgetRecent { instance, place: Place::Server { address } }]
+            if instance == "a" && address == "exemplo.com"), "{:?}", sent.borrow());
+        assert_eq!((count(&harness, "Amigos"), count(&harness, "Vila")), (0, 1));
+        assert!(app(&mut harness).home.request.is_none(), "the list is asked for again");
 
         // The one already selected is not selected again.
         let (mut harness, sent) = open();

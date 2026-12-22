@@ -47,6 +47,8 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   instância com o seu botão de jogar. Clicar num mundo ou servidor abre o jogo
   direto nele, a partir do Minecraft 1.20. Os servidores vêm do log do jogo e
   ficam em `recent.json`, na pasta de dados; nada disso sai do seu computador.
+  O **×** tira um lugar dos recentes até você entrar nele de novo; o mundo
+  continua salvo.
 - Tem instâncias, como o Prism: cada uma é um jogo separado, com nome, versão
   do Minecraft, mods, texturas, shaders, mundos e opções próprios. Na barra
   lateral, use o **+** ao lado de **Instâncias** para criar uma ou clique no

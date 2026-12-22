@@ -83,6 +83,11 @@ impl Dirs {
         self.root.join("recent.json")
     }
 
+    /// The places the player took off the recent ones.
+    pub fn forgotten_file(&self) -> PathBuf {
+        self.root.join("recent-forgotten.json")
+    }
+
     /// The games that are open, one file for each.
     pub fn running(&self) -> PathBuf {
         self.root.join("running")

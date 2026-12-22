@@ -135,6 +135,8 @@ pub enum Command {
     /// Find where the player was last, in every instance; answers with
     /// [`Event::Recent`] and one [`Event::ServerPing`] per server in it.
     LoadRecent { request: Uuid },
+    /// Take a place off the recent ones, until the player goes back to it.
+    ForgetRecent { instance: String, place: Place },
     EditServers { instance: String, request: Uuid, expected: Vec<(String, String)>, edit: servers::Edit },
     Join { account: Uuid, instance: String, address: String },
     /// Open the game straight into a world: `folder` is its folder in `saves/`.
@@ -968,6 +970,12 @@ impl Shared {
                     let addresses = entries.unwrap_or_default().into_iter().map(|(_, address)| address);
                     self.ping_all(request, addresses.enumerate()).await;
                 });
+            },
+            // Not in a task: the list asked for next is without it.
+            Command::ForgetRecent { instance, place } => {
+                if let Err(error) = recent::forget(&self.dirs, &instance, &place) {
+                    self.error(format!("Não consegui tirar dos recentes: {error}"));
+                }
             },
             Command::LoadRecent { request } => {
                 tokio::spawn(async move {

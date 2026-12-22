@@ -185,7 +185,7 @@ jobs:
 
   # Runs the full workspace test suite in parallel with launcher-build so
   # release binaries never spend time compiling dev/kittest dependencies on
-  # all three operating systems.
+  # every operating system.
   launcher-test:
     name: launcher ${{ needs.plan.outputs.launcher_version }} (tests)
     needs: [plan]
@@ -234,10 +234,14 @@ jobs:
             os: ubuntu-24.04
             binary: screen-launcher
             asset: screen-launcher-linux-x64
-          - name: macos-arm64
-            os: macos-latest
-            binary: screen-launcher
-            asset: screen-launcher-macos-arm64
+          # Paused since 0.6.0: the job waits for a Mac GitHub does not have, fails,
+          # and holds the release for everyone. To bring it back, uncomment it here
+          # and in build.yml, and in launcher-publish download it too and count one
+          # more file.
+          # - name: macos-arm64
+          #   os: macos-latest
+          #   binary: screen-launcher
+          #   asset: screen-launcher-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -291,7 +295,7 @@ jobs:
             gh release upload "$LAUNCHER_DRAFT" dist/screen-launcher-setup-windows-x64.exe --clobber
           fi
 
-  # All three executables or none: launchers of every system update from the
+  # All the executables or none: launchers of every system update from the
   # same latest.json. The installer is not one of them: it is uploaded to the
   # draft by the Windows build and goes out with it.
   launcher-publish:
@@ -310,7 +314,7 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - name: Retrieve all three binaries for hashing
+      - name: Retrieve the binaries for hashing
         env:
           GH_TOKEN: ${{ github.token }}
         # Exact names, not a glob: the installer also starts with screen-launcher-
@@ -318,15 +322,14 @@ jobs:
         run: |
           gh release download "$LAUNCHER_DRAFT" --dir dist \
             --pattern screen-launcher-windows-x64.exe \
-            --pattern screen-launcher-linux-x64 \
-            --pattern screen-launcher-macos-arm64
+            --pattern screen-launcher-linux-x64
 
       - name: Write latest.json
         shell: bash
         run: |
           cargo run --profile xtask -p xtask --no-default-features -- manifest --version "$VERSION" --dir dist
           cat dist/latest.json
-          test "$(ls dist | wc -l)" -eq 4
+          test "$(ls dist | wc -l)" -eq 3
 
       # The only kind of release marked as the latest: launchers find
       # latest.json through releases/latest.

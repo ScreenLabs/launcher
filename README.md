@@ -509,8 +509,9 @@ Nenhuma dessas falhas impede de abrir ou de jogar: só aparecem no terminal, em 
 releases `v…` são marcadas como "latest" no GitHub, o que também dá um endereço
 fixo para o site:
 `https://github.com/ScreenLabs/launcher/releases/latest/download/screen-launcher-windows-x64.exe`
-(e `screen-launcher-linux-x64`, `screen-launcher-macos-arm64`). Esses endereços valem desde a
-`v0.1.0`. Uma release criada à mão e marcada
+(e `screen-launcher-linux-x64`). Esses endereços valem desde a
+`v0.1.0`. O macOS está pausado desde a `v0.6.0`: a última versão com executável
+para ele é a `v0.5.5`. Uma release criada à mão e marcada
 como "latest" corta a atualização, até a próxima `v…`. O workflow não refaz uma
 release que já existe: o que muda no launcher só chega aos jogadores com uma
 versão nova em `Cargo.toml`.

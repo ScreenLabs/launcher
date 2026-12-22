@@ -1,14 +1,14 @@
-//! Mods, resource packs and shaders: the pack's and the player's extras, from
-//! Modrinth or CurseForge.
+//! Mods, resource packs and shaders: what the player added to an instance,
+//! from Modrinth or CurseForge.
 //!
-//! The pack and the config name Modrinth *projects*. For the chosen Minecraft
-//! version they are resolved to files once and written to `pack.lock.json`
+//! An instance names *projects*. For its Minecraft version they are resolved
+//! to files once and written to `pack.lock.json`
 //! in the game folder. The lock is also the list of files the launcher owns:
 //! a file in `mods/`, `resourcepacks/` or `shaderpacks/` that is not in the
 //! lock belongs to the player and is never touched.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
     io,
     path::{Path, PathBuf},
 };
@@ -24,8 +24,8 @@ use crate::{
     curseforge::{self, CurseForge},
     http::{self, DownloadError},
     install::{Progress, ProgressUpdate},
+    instances::Instance,
     loader::Loader,
-    pack::{Pack, PackModSource, is_plain_name},
 };
 
 pub const LOCK_FILE: &str = "pack.lock.json";
@@ -53,6 +53,11 @@ pub enum Kind {
     Mod,
     Resourcepack,
     Shader,
+}
+
+/// A name that is just a file name ending in `extension`, with no folder in it.
+fn is_plain_name(name: &str, extension: &str) -> bool {
+    name.len() > extension.len() && name.ends_with(extension) && !name.starts_with('.') && !name.contains(['/', '\\', ':'])
 }
 
 impl Kind {
@@ -145,7 +150,7 @@ impl std::fmt::Display for Placed {
     }
 }
 
-/// What the player put on top of the pack, as projects, and what they took from it.
+/// What the player put in an instance, as projects.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Extras<'a> {
     /// What the mods have to be made for.
@@ -153,10 +158,8 @@ pub struct Extras<'a> {
     pub mods: &'a [String],
     pub resourcepacks: &'a [String],
     pub shaders: &'a [String],
-    /// Installed and turned off, by [`LockEntry::key`] or by the pack's slug.
+    /// Installed and turned off, by [`LockEntry::key`].
     pub disabled: &'a [String],
-    /// Mods of the pack that stay out, named the same way.
-    pub removed: &'a [String],
 }
 
 impl<'a> Extras<'a> {
@@ -199,7 +202,8 @@ pub struct LockEntry {
     pub filename: String,
     pub sha1: String,
     pub url: String,
-    /// Part of the pack, or needed by it.
+    /// Came from the pack launchers up to 0.7 had: see [`keep_pack_mods`].
+    #[serde(default)]
     pub from_pack: bool,
     /// Left out of the file for a mod, so a lock with only mods is the file
     /// older launchers wrote.
@@ -210,7 +214,7 @@ pub struct LockEntry {
     pub needed: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub disabled: bool,
-    /// What the pack calls it, when that is not its id.
+    /// What that pack called it, when that was not its id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
 }
@@ -220,8 +224,8 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl LockEntry {
-    /// The name that stays when the mod is updated. The id of a file the
-    /// pack hosts has the version in it, so that one goes by its title.
+    /// The name that stays when the mod is updated. The id of a file that
+    /// pack hosted has the version in it, so that one goes by its title.
     pub fn key(&self) -> String {
         if self.project_id.starts_with("url:") { format!("url:{}", self.title) } else { self.project_id.clone() }
     }
@@ -231,18 +235,6 @@ impl LockEntry {
         let key = self.key();
         names.iter().any(|name| *name == key || Some(name) == self.slug.as_ref())
     }
-}
-
-/// [`LockEntry::key`] of a pack's mod, before it is installed.
-pub fn pack_key(wanted: &crate::pack::PackMod) -> String {
-    match &wanted.source {
-        PackModSource::Modrinth { modrinth, .. } => modrinth.clone(),
-        PackModSource::Url { filename, name, .. } => format!("url:{}", url_title(filename, name.as_deref())),
-    }
-}
-
-fn url_title(filename: &str, name: Option<&str>) -> String {
-    name.unwrap_or_else(|| filename.trim_end_matches(".jar")).to_string()
 }
 
 impl Lock {
@@ -264,14 +256,10 @@ impl Lock {
 pub enum ModsError {
     #[error(transparent)]
     Download(#[from] DownloadError),
-    #[error("o mod '{project}' do pack ainda não tem versão para o Minecraft {mc_version}")]
-    PackModUnavailable { project: String, mc_version: String },
     #[error("erro de disco em {path}: {source}")]
     Io { path: PathBuf, source: io::Error },
     #[error("o Modrinth devolveu um nome de arquivo inválido: {0}")]
     UnsafeFilename(String),
-    #[error("dois mods do pack usam o mesmo arquivo: {0}")]
-    DuplicateFile(String),
     #[error("já existe um arquivo em {0}")]
     Taken(PathBuf),
     #[error("Esta versão do launcher não fala com o CurseForge.")]
@@ -279,44 +267,32 @@ pub enum ModsError {
 }
 
 /// Chooses the file to install among a project's versions (newest first, as
-/// Modrinth lists them). With a pin, exactly that `version_number`. Without,
-/// the newest release; a beta only when there is no release, never an alpha.
-pub fn pick_version<'a>(
-    versions: &'a [ModrinthProjectVersion],
-    pin: Option<&str>,
-) -> Option<&'a ModrinthProjectVersion> {
-    if let Some(pin) = pin {
-        return versions.iter().find(|version| version.version_number.as_deref() == Some(pin));
-    }
+/// Modrinth lists them): the newest release; a beta only when there is no
+/// release, never an alpha.
+pub fn pick_version(versions: &[ModrinthProjectVersion]) -> Option<&ModrinthProjectVersion> {
     let newest_of = |kind| versions.iter().find(|version| version.version_type == Some(kind));
     newest_of(ModrinthVersionType::Release).or_else(|| newest_of(ModrinthVersionType::Beta))
 }
 
 /// Like [`pick_version`], but stays on the version already installed
-/// (`kept_version_id`) while Modrinth still lists it. A pin wins over both.
-pub fn pick_version_keeping<'a>(
-    versions: &'a [ModrinthProjectVersion],
-    pin: Option<&str>,
-    kept_version_id: Option<&str>,
-) -> Option<&'a ModrinthProjectVersion> {
-    let kept = kept_version_id.filter(|_| pin.is_none()).and_then(|id| versions.iter().find(|version| &*version.id == id));
-    kept.or_else(|| pick_version(versions, pin))
+/// (`kept_version_id`) while Modrinth still lists it.
+pub fn pick_version_keeping<'a>(versions: &'a [ModrinthProjectVersion], kept_version_id: Option<&str>) -> Option<&'a ModrinthProjectVersion> {
+    let kept = kept_version_id.and_then(|id| versions.iter().find(|version| &*version.id == id));
+    kept.or_else(|| pick_version(versions))
 }
 
 /// One requested project after asking Modrinth.
 pub(crate) struct Resolved {
     /// Slug or id it was asked for by.
     pub request: String,
-    pub from_pack: bool,
     pub kind: Kind,
     pub needed: bool,
     pub version: Option<ModrinthProjectVersion>,
 }
 
-/// Turns what Modrinth answered into a lock. A pack mod without a build is
-/// an error, because the pack is not usable without it; an extra without a
-/// build is only left out and listed in `skipped`. So is a resource pack or
-/// a shader whose file is not a plain `.zip`: the game opens without it.
+/// Turns what Modrinth answered into a lock. An extra without a build is only
+/// left out and listed in `skipped`. So is a resource pack or a shader whose
+/// file is not a plain `.zip`: the game opens without it.
 pub(crate) fn assemble_lock(
     mc_version: &str,
     inputs: Vec<String>,
@@ -325,12 +301,9 @@ pub(crate) fn assemble_lock(
 ) -> Result<Lock, ModsError> {
     let mut lock = Lock { mc_version: mc_version.to_string(), inputs, entries: Vec::new(), skipped: Vec::new(), conflicts: Vec::new() };
 
-    for Resolved { request, from_pack, kind, needed, version } in resolved {
+    for Resolved { request, kind, needed, version } in resolved {
         let file = version.as_ref().and_then(|v| v.files.iter().find(|f| f.primary).or_else(|| v.files.first()));
         let (Some(version), Some(file)) = (&version, file) else {
-            if from_pack {
-                return Err(ModsError::PackModUnavailable { project: request, mc_version: mc_version.to_string() });
-            }
             lock.skipped.push(request);
             continue;
         };
@@ -343,10 +316,9 @@ pub(crate) fn assemble_lock(
             continue;
         }
 
-        // The same project can be asked for twice: as a pack mod and as an
-        // extra, or as a dependency of two mods.
+        // The same project can be asked for twice: as an extra and as a
+        // dependency, or as a dependency of two mods.
         if let Some(existing) = lock.entries.iter_mut().find(|entry| *entry.project_id == *version.project_id) {
-            existing.from_pack |= from_pack;
             existing.needed &= needed;
             continue;
         }
@@ -372,11 +344,9 @@ pub(crate) fn assemble_lock(
             filename: file.filename.to_string(),
             sha1: file.hashes.sha1.to_string(),
             url: file.url.to_string(),
-            from_pack,
             kind,
             needed,
-            disabled: false,
-            slug: (from_pack && !needed && request != *version.project_id).then_some(request),
+            ..LockEntry::default()
         });
     }
 
@@ -499,88 +469,84 @@ pub(crate) fn retry_conflicts(lock: &mut Lock) {
     lock.entries.append(&mut lock.conflicts);
 }
 
-/// The pack's mods for `mc_version`. They are Fabric's: none with another loader.
-fn pack_mods<'a>(pack: &'a Pack, loader: Loader, mc_version: &'a str) -> impl Iterator<Item = &'a crate::pack::PackMod> {
-    pack.mods_for(mc_version).filter(move |_| loader.is_fabric())
-}
-
-/// What was asked for in `mc_version`, as a list that changes whenever the
-/// answer could.
-pub(crate) fn inputs(pack: &Pack, extras: Extras, mc_version: &str) -> Vec<String> {
+/// What was asked for, as a list that changes whenever the answer could.
+pub(crate) fn inputs(extras: Extras) -> Vec<String> {
     let loader = (!extras.loader.is_fabric()).then(|| format!("loader:{}", extras.loader.slug()));
-    let pack_mods = pack_mods(pack, extras.loader, mc_version).map(|m| match &m.source {
-        PackModSource::Modrinth { modrinth, version: Some(version) } => format!("pack:{modrinth}@{version}"),
-        PackModSource::Modrinth { modrinth, version: None } => format!("pack:{modrinth}"),
-        PackModSource::Url { filename, sha1, .. } => format!("pack-url:{filename}@{sha1}"),
-    });
     let extra = |kind: Kind, label: &'static str| extras.of(kind).iter().map(move |extra| format!("{label}:{extra}"));
     loader
         .into_iter()
-        .chain(pack_mods)
         .chain(extra(Kind::Mod, "extra"))
         .chain(extra(Kind::Resourcepack, "resourcepack"))
         .chain(extra(Kind::Shader, "shader"))
-        .chain(extras.removed.iter().map(|removed| format!("removed:{removed}")))
         .collect()
+}
+
+/// What [`inputs`] had, up to 0.7, for what came from the launcher's own pack.
+const PACK_INPUTS: [&str; 3] = ["pack:", "pack-url:", "removed:"];
+
+/// Up to 0.7 the launcher came with a pack of mods for some instances. What
+/// it installed becomes the player's: the Modrinth projects go to their list,
+/// on the versions they have, and a file the pack hosted itself only leaves
+/// the lock, so it stays in `mods/` as one of the player's own. Returns
+/// whether there was anything of the pack. No file of the game is touched.
+pub(crate) fn keep_pack_mods(instance: &mut Instance, lock: &mut Lock) -> bool {
+    if !lock.entries.iter().chain(&lock.conflicts).any(|entry| entry.from_pack) {
+        return false;
+    }
+    // What the lock answers for, once the pack's mods are asked for by the player.
+    let mut answered: BTreeSet<String> =
+        lock.inputs.iter().filter(|input| !PACK_INPUTS.iter().any(|label| input.starts_with(label))).cloned().collect();
+
+    let hosted = |entry: &LockEntry| entry.project_id.starts_with("url:");
+    for entry in lock.entries.iter_mut().chain(&mut lock.conflicts).filter(|entry| entry.from_pack) {
+        entry.from_pack = false;
+        let slug = entry.slug.take();
+        if hosted(entry) {
+            let key = entry.key();
+            instance.disabled.retain(|name| *name != key);
+            continue;
+        }
+        let is_it = |name: &String| *name == entry.project_id || Some(name) == slug.as_ref();
+        for name in instance.disabled.iter_mut().filter(|name| is_it(name)) {
+            name.clone_from(&entry.project_id);
+        }
+        if entry.needed {
+            continue;
+        }
+        let known = instance.extra_mods.iter().find(|extra| is_it(extra)).cloned();
+        let extra = known.unwrap_or_else(|| {
+            instance.extra_mods.push(entry.project_id.clone());
+            entry.project_id.clone()
+        });
+        answered.insert(format!("extra:{extra}"));
+    }
+    lock.entries.retain(|entry| !hosted(entry));
+    lock.conflicts.retain(|entry| !hosted(entry));
+
+    // Only then does the next game open without asking Modrinth again.
+    // Otherwise the player had changed something the lock does not have yet.
+    let asked = inputs(instance.extras());
+    if asked.iter().cloned().collect::<BTreeSet<_>>() == answered {
+        lock.inputs = asked;
+    }
+    true
 }
 
 /// One project to look up.
 pub(crate) struct Request {
     pub project: String,
-    pub pin: Option<String>,
-    pub from_pack: bool,
     pub kind: Kind,
     pub needed: bool,
 }
 
-/// What to ask Modrinth for in `mc_version`: the pack's Modrinth mods that
-/// are for this version, then the player's extras. Shaders do nothing
-/// without Iris, so one shader in the list asks for Iris as well.
-pub(crate) fn requests(pack: &Pack, extras: Extras, mc_version: &str) -> Vec<Request> {
-    let pack_mods = pack_mods(pack, extras.loader, mc_version).filter(|m| !extras.removed.contains(&pack_key(m))).filter_map(|m| match &m.source {
-        PackModSource::Modrinth { modrinth, version } => {
-            Some(Request { project: modrinth.clone(), pin: version.clone(), from_pack: true, kind: Kind::Mod, needed: false })
-        },
-        PackModSource::Url { .. } => None,
-    });
+/// What to ask Modrinth for: the player's extras. Shaders do nothing without
+/// Iris, so one shader in the list asks for Iris as well.
+pub(crate) fn requests(extras: Extras) -> Vec<Request> {
     let usable = move |kind: &Kind| extras.loader.has_mods() || !kind.is_mod();
-    let extra = |kind: Kind| Some(kind).filter(usable).into_iter().flat_map(move |kind| extras.of(kind)).map(move |extra| Request { project: extra.clone(), pin: None, from_pack: false, kind, needed: false });
+    let extra = |kind: Kind| Some(kind).filter(usable).into_iter().flat_map(move |kind| extras.of(kind)).map(move |extra| Request { project: extra.clone(), kind, needed: false });
     let iris = (!extras.shaders.is_empty() && extras.loader.has_iris())
-        .then(|| Request { project: IRIS_PROJECT.to_string(), pin: None, from_pack: false, kind: Kind::Mod, needed: true });
-    pack_mods.chain(extra(Kind::Mod)).chain(iris).chain(extra(Kind::Resourcepack)).chain(extra(Kind::Shader)).collect()
-}
-
-/// The pack's mods that come from a fixed address, as lock entries. There is
-/// nothing to ask anyone: the pack already says which file and which hash.
-pub(crate) fn direct_entries(pack: &Pack, loader: Loader, mc_version: &str) -> Vec<LockEntry> {
-    let entry = |m: &crate::pack::PackMod| match &m.source {
-        PackModSource::Url { url, sha1, filename, name, version } => Some(LockEntry {
-            project_id: format!("url:{filename}"),
-            title: url_title(filename, name.as_deref()),
-            version_id: sha1.clone(),
-            version_number: version.clone().unwrap_or_default(),
-            filename: filename.clone(),
-            sha1: sha1.clone(),
-            url: url.clone(),
-            from_pack: true,
-            kind: Kind::Mod,
-            ..LockEntry::default()
-        }),
-        PackModSource::Modrinth { .. } => None,
-    };
-    pack_mods(pack, loader, mc_version).filter_map(entry).collect()
-}
-
-/// Adds the fixed-address mods to a lock. Two mods writing the same file in
-/// `mods/` is a mistake in the pack, not something to pick a winner for.
-pub(crate) fn merge_direct(lock: &mut Lock, direct: Vec<LockEntry>) -> Result<(), ModsError> {
-    for entry in direct {
-        if lock.entries.iter().any(|existing| existing.kind == entry.kind && existing.filename.eq_ignore_ascii_case(&entry.filename)) {
-            return Err(ModsError::DuplicateFile(entry.filename));
-        }
-        lock.entries.push(entry);
-    }
-    Ok(())
+        .then(|| Request { project: IRIS_PROJECT.to_string(), kind: Kind::Mod, needed: true });
+    extra(Kind::Mod).chain(iris).chain(extra(Kind::Resourcepack)).chain(extra(Kind::Shader)).collect()
 }
 
 async fn project_versions(
@@ -636,14 +602,13 @@ async fn modrinth_titles(client: &reqwest::Client, ids: &[String]) -> HashMap<St
     projects.iter().filter_map(|p| Some((p.id.to_string(), p.title.as_ref()?.to_string()))).collect()
 }
 
-/// Asks which files the pack and the extras need for `mc_version`,
+/// Asks which files the extras need for `mc_version`,
 /// following the required dependencies of mods.
 ///
 /// `keep` is the lock in effect: what is in it stays on the version it has,
 /// so changing the list of extras does not update everything else.
 pub async fn resolve(
     client: &reqwest::Client,
-    pack: &Pack,
     extras: Extras<'_>,
     mc_version: &str,
     keep: Option<&Lock>,
@@ -655,7 +620,7 @@ pub async fn resolve(
         .map(|entry| (entry.project_id.as_str(), entry.version_id.as_str()))
         .collect();
 
-    let mut queue: VecDeque<Request> = requests(pack, extras, mc_version).into();
+    let mut queue: VecDeque<Request> = requests(extras).into();
 
     let mut asked: HashSet<String> = HashSet::new();
     let mut resolved = Vec::new();
@@ -664,13 +629,8 @@ pub async fn resolve(
             continue;
         }
         let versions = project_versions(client, &request.project, mc_version, extras.loader, request.kind).await?;
-        // The player removed it by its id. Another mod may still need it.
-        let is_removed = |version: &ModrinthProjectVersion| extras.removed.iter().any(|removed| **removed == *version.project_id);
-        if request.from_pack && !request.needed && versions.first().is_some_and(is_removed) {
-            continue;
-        }
         let kept_version = versions.first().and_then(|version| kept.get(&*version.project_id).copied());
-        let version = pick_version_keeping(&versions, request.pin.as_deref(), kept_version).cloned();
+        let version = pick_version_keeping(&versions, kept_version).cloned();
         if let Some(version) = &version {
             asked.insert(version.project_id.to_string());
             // Only a mod's dependencies are mods to install with it.
@@ -679,19 +639,16 @@ pub async fn resolve(
                 if dependency.dependency_type == ModrinthDependencyType::Required
                     && let Some(project) = &dependency.project_id
                 {
-                    queue.push_back(Request { project: project.to_string(), pin: None, from_pack: request.from_pack, kind: Kind::Mod, needed: true });
+                    queue.push_back(Request { project: project.to_string(), kind: Kind::Mod, needed: true });
                 }
             }
         }
-        resolved.push(Resolved { request: request.project, from_pack: request.from_pack, kind: request.kind, needed: request.needed, version });
+        resolved.push(Resolved { request: request.project, kind: request.kind, needed: request.needed, version });
     }
 
     let ids: Vec<String> = resolved.iter().filter_map(|r| Some(r.version.as_ref()?.project_id.to_string())).collect();
     let titles = project_titles(client, &ids).await;
-    let mut lock = assemble_lock(mc_version, inputs(pack, extras, mc_version), resolved, &titles)?;
-    let direct = direct_entries(pack, extras.loader, mc_version).into_iter().filter(|entry| !entry.is_in(extras.removed)).collect();
-    merge_direct(&mut lock, direct)?;
-    Ok(lock)
+    assemble_lock(mc_version, inputs(extras), resolved, &titles)
 }
 
 /// Brings the game folder's mods, resource packs and shaders up to date and
@@ -700,21 +657,20 @@ pub async fn resolve(
 pub async fn sync(
     client: &reqwest::Client,
     instance: &Path,
-    pack: &Pack,
     extras: Extras<'_>,
     mc_version: &str,
     refresh: bool,
     progress: &Progress,
 ) -> Result<Lock, ModsError> {
     let old = Lock::load(instance);
-    let wanted = inputs(pack, extras, mc_version);
+    let wanted = inputs(extras);
     let reusable = old.as_ref().filter(|old| !refresh && old.mc_version == mc_version && old.inputs == wanted);
 
     let mut new = match reusable {
         Some(old) => old.clone(),
         None => {
             progress(ProgressUpdate { label: "Conferindo mods", done: 0, total: 0 });
-            resolve(client, pack, extras, mc_version, old.as_ref().filter(|_| !refresh)).await?
+            resolve(client, extras, mc_version, old.as_ref().filter(|_| !refresh)).await?
         },
     };
 
@@ -787,18 +743,7 @@ pub async fn search(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{http::sha1_bytes, install::no_progress};
-
-    #[test]
-    fn a_version_outside_the_pack_gets_only_what_the_player_added() {
-        let pack = Pack::embedded();
-        let (mods, shaders) = (vec!["sodium".to_string()], vec!["bsl".to_string()]);
-        let extras = Extras { mods: &mods, resourcepacks: &[], shaders: &shaders, ..Extras::default() };
-        let asked: Vec<(String, bool)> = requests(&pack, extras, "1.20.1").into_iter().map(|r| (r.project, r.from_pack)).collect();
-        assert_eq!(asked, [("sodium".to_string(), false), (IRIS_PROJECT.to_string(), false), ("bsl".to_string(), false)]);
-        assert!(direct_entries(&pack, Loader::Fabric, "1.20.1").is_empty());
-        assert_eq!(inputs(&pack, extras, "1.20.1"), ["extra:sodium", "shader:bsl"]);
-    }
+    use crate::{http::sha1_bytes, install::no_progress, instances::Instance};
 
     fn version(number: &str, kind: &str) -> ModrinthProjectVersion {
         serde_json::from_value(serde_json::json!({
@@ -824,54 +769,42 @@ mod tests {
     #[test]
     fn pick_version_prefers_newest_release() {
         let versions = [version("3", "beta"), version("2", "release"), version("1", "release")];
-        assert_eq!(pick_version(&versions, None).unwrap().version_number.as_deref(), Some("2"));
+        assert_eq!(pick_version(&versions).unwrap().version_number.as_deref(), Some("2"));
     }
 
     #[test]
     fn pick_version_takes_beta_when_there_is_no_release() {
         let versions = [version("3", "alpha"), version("2", "beta"), version("1", "beta")];
-        assert_eq!(pick_version(&versions, None).unwrap().version_number.as_deref(), Some("2"));
+        assert_eq!(pick_version(&versions).unwrap().version_number.as_deref(), Some("2"));
     }
 
     #[test]
     fn pick_version_never_takes_alpha_by_itself() {
-        assert!(pick_version(&[version("1", "alpha")], None).is_none());
-        assert!(pick_version(&[], None).is_none());
-    }
-
-    #[test]
-    fn pick_version_honours_pin() {
-        let versions = [version("3", "release"), version("2", "alpha"), version("1", "release")];
-        assert_eq!(pick_version(&versions, Some("2")).unwrap().version_number.as_deref(), Some("2"));
+        assert!(pick_version(&[version("1", "alpha")]).is_none());
+        assert!(pick_version(&[]).is_none());
     }
 
     #[test]
     fn keeping_stays_on_the_installed_version() {
         let versions = [version("3", "release"), version("2", "release"), version("1", "beta")];
-        let picked = |pin, kept| pick_version_keeping(&versions, pin, kept).and_then(|v| v.version_number.as_deref());
-        assert_eq!(picked(None, Some("id-2")), Some("2"));
-        assert_eq!(picked(None, Some("id-1")), Some("1"));
-        assert_eq!(picked(None, Some("id-gone")), Some("3"));
-        assert_eq!(picked(None, None), Some("3"));
-        assert_eq!(picked(Some("3"), Some("id-2")), Some("3"));
-    }
-
-    #[test]
-    fn pick_version_none_when_pin_missing() {
-        assert!(pick_version(&[version("3", "release")], Some("9")).is_none());
+        let picked = |kept| pick_version_keeping(&versions, kept).and_then(|v| v.version_number.as_deref());
+        assert_eq!(picked(Some("id-2")), Some("2"));
+        assert_eq!(picked(Some("id-1")), Some("1"));
+        assert_eq!(picked(Some("id-gone")), Some("3"));
+        assert_eq!(picked(None), Some("3"));
     }
 
     #[test]
     fn real_voicechat_answer_picks_a_release_jar() {
         let versions = voicechat_fixture();
-        let picked = pick_version(&versions, None).unwrap();
+        let picked = pick_version(&versions).unwrap();
         assert_eq!(picked.version_type, Some(ModrinthVersionType::Release));
         assert_eq!(picked.version_number.as_deref(), Some("fabric-1.21.11-2.6.22"));
         assert!(picked.files.iter().any(|f| f.primary && f.filename.ends_with(".jar")));
     }
 
-    fn resolved(request: &str, from_pack: bool, version: Option<ModrinthProjectVersion>) -> Resolved {
-        Resolved { request: request.into(), from_pack, kind: Kind::Mod, needed: false, version }
+    fn resolved(request: &str, version: Option<ModrinthProjectVersion>) -> Resolved {
+        Resolved { request: request.into(), kind: Kind::Mod, needed: false, version }
     }
 
     fn jar(filename: &str) -> Placed {
@@ -883,8 +816,8 @@ mod tests {
         let titles = HashMap::from([("proj".to_string(), "Simple Voice Chat".to_string())]);
         let lock = assemble_lock(
             "1.21.11",
-            vec!["pack:simple-voice-chat".into()],
-            vec![resolved("simple-voice-chat", true, Some(version("2", "release")))],
+            vec!["extra:simple-voice-chat".into()],
+            vec![resolved("simple-voice-chat", Some(version("2", "release")))],
             &titles,
         )
         .unwrap();
@@ -900,9 +833,6 @@ mod tests {
                 filename: "mod-2.jar".into(),
                 sha1: "sha-2".into(),
                 url: "https://cdn.example.invalid/2.jar".into(),
-                from_pack: true,
-                kind: Kind::Mod,
-                slug: Some("simple-voice-chat".into()),
                 ..LockEntry::default()
             }]
         );
@@ -910,35 +840,25 @@ mod tests {
     }
 
     #[test]
-    fn pack_mod_without_build_is_an_error() {
-        let result = assemble_lock("26.4.1", vec![], vec![resolved("simple-voice-chat", true, None)], &HashMap::new());
-        assert!(matches!(
-            result,
-            Err(ModsError::PackModUnavailable { project, mc_version }) if project == "simple-voice-chat" && mc_version == "26.4.1"
-        ));
-    }
-
-    #[test]
     fn extra_without_build_is_skipped() {
-        let lock = assemble_lock("26.4.1", vec![], vec![resolved("sodium", false, None)], &HashMap::new()).unwrap();
+        let lock = assemble_lock("26.4.1", vec![], vec![resolved("sodium", None)], &HashMap::new()).unwrap();
         assert!(lock.entries.is_empty());
         assert_eq!(lock.skipped, ["sodium"]);
     }
 
     #[test]
-    fn same_project_asked_twice_is_installed_once_and_stays_pack_owned() {
+    fn same_project_asked_twice_is_installed_once() {
         let lock = assemble_lock(
             "1.21.11",
             vec![],
             vec![
-                resolved("proj", false, Some(version("2", "release"))),
-                resolved("simple-voice-chat", true, Some(version("2", "release"))),
+                resolved("proj", Some(version("2", "release"))),
+                resolved("simple-voice-chat", Some(version("2", "release"))),
             ],
             &HashMap::new(),
         )
         .unwrap();
         assert_eq!(lock.entries.len(), 1);
-        assert!(lock.entries[0].from_pack);
         assert_eq!(lock.entries[0].title, "proj");
     }
 
@@ -950,7 +870,7 @@ mod tests {
             "filename": "../../startup/evil.jar", "primary": true, "size": 1
         }]))
         .unwrap();
-        let result = assemble_lock("1.21.11", vec![], vec![resolved("proj", false, Some(evil))], &HashMap::new());
+        let result = assemble_lock("1.21.11", vec![], vec![resolved("proj", Some(evil))], &HashMap::new());
         assert!(matches!(result, Err(ModsError::UnsafeFilename(_))));
     }
 
@@ -964,8 +884,6 @@ mod tests {
             sha1: sha1_bytes(content),
             // Nothing listens on port 9: a test that reaches the network fails.
             url: "http://127.0.0.1:9/never".into(),
-            from_pack: false,
-            kind: Kind::Mod,
             ..LockEntry::default()
         }
     }
@@ -1120,98 +1038,6 @@ mod tests {
         assert_eq!(Lock::load(temp.path()), Some(saved));
     }
 
-    fn pack_with(mods: serde_json::Value) -> Pack {
-        let mut value: serde_json::Value = serde_json::from_str(include_str!("../../../pack/screen.json")).unwrap();
-        value["mods"] = mods;
-        Pack::parse(&value.to_string()).unwrap()
-    }
-
-    fn screen_mod(sha1: &str) -> serde_json::Value {
-        serde_json::json!({ "url": "https://example.com/screen-0.1.0.jar", "sha1": sha1, "filename": "screen-0.1.0.jar",
-                            "name": "Screen", "version": "0.1.0", "minecraft": ["1.21.11"] })
-    }
-
-    const SHA_A: &str = "0123456789abcdef0123456789abcdef01234567";
-    const SHA_B: &str = "89abcdef0123456789abcdef0123456789abcdef";
-
-    #[test]
-    fn inputs_change_with_pin_and_extras() {
-        let pack = pack_with(serde_json::json!([{ "modrinth": "simple-voice-chat" }]));
-        let base = inputs(&pack, Extras::default(), "1.21.11");
-        assert_eq!(base, ["pack:simple-voice-chat"]);
-        assert_ne!(inputs(&pack, Extras::mods(&["sodium".into()]), "1.21.11"), base);
-        let pinned = pack_with(serde_json::json!([{ "modrinth": "simple-voice-chat", "version": "fabric-1.21.11-2.6.22" }]));
-        assert_eq!(inputs(&pinned, Extras::default(), "1.21.11"), ["pack:simple-voice-chat@fabric-1.21.11-2.6.22"]);
-    }
-
-    #[test]
-    fn inputs_leave_out_mods_of_other_versions() {
-        let pack = pack_with(serde_json::json!([
-            { "modrinth": "simple-voice-chat" },
-            { "modrinth": "fabric-api", "minecraft": ["1.21.11"] },
-            screen_mod(SHA_A)
-        ]));
-        assert_eq!(inputs(&pack, Extras::default(), "26.4"), ["pack:simple-voice-chat"]);
-        assert_eq!(
-            inputs(&pack, Extras::mods(&["sodium".into()]), "1.21.11"),
-            ["pack:simple-voice-chat", "pack:fabric-api", &format!("pack-url:screen-0.1.0.jar@{SHA_A}"), "extra:sodium"]
-        );
-    }
-
-    #[test]
-    fn inputs_change_when_a_url_mod_changes_its_sha1() {
-        let before = inputs(&pack_with(serde_json::json!([screen_mod(SHA_A)])), Extras::default(), "1.21.11");
-        let after = inputs(&pack_with(serde_json::json!([screen_mod(SHA_B)])), Extras::default(), "1.21.11");
-        assert_ne!(before, after);
-    }
-
-    #[test]
-    fn requests_skip_pack_mods_of_other_versions_and_url_mods() {
-        let pack = pack_with(serde_json::json!([
-            { "modrinth": "simple-voice-chat", "version": "fabric-1.21.11-2.6.22" },
-            { "modrinth": "fabric-api", "minecraft": ["1.21.11"] },
-            screen_mod(SHA_A)
-        ]));
-        let old: Vec<_> = requests(&pack, Extras::mods(&["sodium".into()]), "26.4").into_iter().map(|r| (r.project, r.pin, r.from_pack)).collect();
-        assert_eq!(old, [
-            ("simple-voice-chat".to_string(), Some("fabric-1.21.11-2.6.22".to_string()), true),
-            ("sodium".to_string(), None, false)
-        ]);
-        assert_eq!(requests(&pack, Extras::default(), "1.21.11").len(), 2);
-    }
-
-    #[test]
-    fn direct_entries_are_pack_mods_keyed_by_filename() {
-        let pack = pack_with(serde_json::json!([screen_mod(SHA_A)]));
-        let entries = direct_entries(&pack, Loader::Fabric, "1.21.11");
-        assert_eq!(entries.len(), 1);
-        let entry = &entries[0];
-        assert_eq!((entry.project_id.as_str(), entry.title.as_str(), entry.version_number.as_str()), ("url:screen-0.1.0.jar", "Screen", "0.1.0"));
-        assert_eq!(
-            (entry.filename.as_str(), entry.sha1.as_str(), entry.url.as_str()),
-            ("screen-0.1.0.jar", SHA_A, "https://example.com/screen-0.1.0.jar")
-        );
-        assert!(entry.from_pack);
-        assert!(direct_entries(&pack, Loader::Fabric, "26.4").is_empty());
-    }
-
-    #[test]
-    fn a_url_mod_without_a_name_is_called_by_its_file() {
-        let mut nameless = screen_mod(SHA_A);
-        nameless.as_object_mut().unwrap().remove("name");
-        nameless.as_object_mut().unwrap().remove("version");
-        let entry = direct_entries(&pack_with(serde_json::json!([nameless])), Loader::Fabric, "1.21.11").remove(0);
-        assert_eq!((entry.title.as_str(), entry.version_number.as_str()), ("screen-0.1.0", ""));
-    }
-
-    #[test]
-    fn two_pack_mods_with_the_same_file_are_an_error() {
-        let pack = pack_with(serde_json::json!([screen_mod(SHA_A)]));
-        let mut lock = Lock { mc_version: "1.21.11".into(), entries: direct_entries(&pack, Loader::Fabric, "1.21.11"), ..Lock::default() };
-        let again = direct_entries(&pack, Loader::Fabric, "1.21.11");
-        assert!(matches!(merge_direct(&mut lock, again), Err(ModsError::DuplicateFile(name)) if name == "screen-0.1.0.jar"));
-    }
-
     fn zip(kind: Kind, filename: &str, content: &[u8]) -> LockEntry {
         LockEntry { kind, ..entry(filename, content) }
     }
@@ -1238,31 +1064,29 @@ mod tests {
 
     #[test]
     fn inputs_name_resource_packs_and_shaders() {
-        let pack = pack_with(serde_json::json!([{ "modrinth": "simple-voice-chat" }]));
         let (packs, shaders) = (["faithful".to_string()], ["bsl".to_string()]);
         let extras = Extras { mods: &[], resourcepacks: &packs, shaders: &shaders, ..Extras::default() };
-        assert_eq!(inputs(&pack, extras, "1.21.11"), ["pack:simple-voice-chat", "resourcepack:faithful", "shader:bsl"]);
-        assert_ne!(inputs(&pack, Extras { shaders: &[], ..extras }, "1.21.11"), inputs(&pack, extras, "1.21.11"));
+        assert_eq!(inputs(extras), ["resourcepack:faithful", "shader:bsl"]);
+        assert_ne!(inputs(Extras { shaders: &[], ..extras }), inputs(extras));
     }
 
-    fn asked(pack: &Pack, extras: Extras) -> Vec<(String, Kind, bool)> {
-        requests(pack, extras, "1.21.11").into_iter().map(|r| (r.project, r.kind, r.from_pack)).collect()
+    fn asked(extras: Extras) -> Vec<(String, Kind)> {
+        requests(extras).into_iter().map(|r| (r.project, r.kind)).collect()
     }
 
     #[test]
     fn one_shader_asks_for_iris_too() {
-        let pack = pack_with(serde_json::json!([]));
         let (mods, packs, shaders) = (["sodium".to_string()], ["faithful".to_string()], ["bsl".to_string()]);
 
         let without = Extras { mods: &mods, resourcepacks: &packs, shaders: &[], ..Extras::default() };
-        assert_eq!(asked(&pack, without), [("sodium".to_string(), Kind::Mod, false), ("faithful".to_string(), Kind::Resourcepack, false)]);
+        assert_eq!(asked(without), [("sodium".to_string(), Kind::Mod), ("faithful".to_string(), Kind::Resourcepack)]);
 
         let with = Extras { shaders: &shaders, ..without };
-        assert_eq!(asked(&pack, with), [
-            ("sodium".to_string(), Kind::Mod, false),
-            (IRIS_PROJECT.to_string(), Kind::Mod, false),
-            ("faithful".to_string(), Kind::Resourcepack, false),
-            ("bsl".to_string(), Kind::Shader, false),
+        assert_eq!(asked(with), [
+            ("sodium".to_string(), Kind::Mod),
+            (IRIS_PROJECT.to_string(), Kind::Mod),
+            ("faithful".to_string(), Kind::Resourcepack),
+            ("bsl".to_string(), Kind::Shader),
         ]);
     }
 
@@ -1277,14 +1101,14 @@ mod tests {
 
     #[test]
     fn a_resource_pack_is_locked_as_a_zip_of_its_kind() {
-        let wanted = Resolved { request: "faithful".into(), from_pack: false, kind: Kind::Resourcepack, needed: false, version: Some(zip_version("Faithful 32x.zip")) };
+        let wanted = Resolved { request: "faithful".into(), kind: Kind::Resourcepack, needed: false, version: Some(zip_version("Faithful 32x.zip")) };
         let lock = assemble_lock("1.21.11", vec![], vec![wanted], &HashMap::new()).unwrap();
         assert_eq!((lock.entries[0].kind, lock.entries[0].filename.as_str()), (Kind::Resourcepack, "Faithful 32x.zip"));
     }
 
     #[test]
     fn a_shader_whose_file_is_not_a_plain_zip_is_left_out() {
-        let shader = |filename| Resolved { request: "bsl".into(), from_pack: false, kind: Kind::Shader, needed: false, version: Some(zip_version(filename)) };
+        let shader = |filename| Resolved { request: "bsl".into(), kind: Kind::Shader, needed: false, version: Some(zip_version(filename)) };
         for filename in ["../../startup/evil.zip", "bsl.jar", ".zip"] {
             let lock = assemble_lock("1.21.11", vec![], vec![shader(filename)], &HashMap::new()).unwrap();
             assert!(lock.entries.is_empty(), "{filename}");
@@ -1349,20 +1173,17 @@ mod tests {
     }
 
     #[test]
-    fn another_loader_gets_no_pack_and_vanilla_no_mods() {
-        let pack = pack_with(serde_json::json!([{ "modrinth": "simple-voice-chat" }, screen_mod(SHA_A)]));
+    fn each_loader_gets_what_it_can_use_and_vanilla_no_mods() {
         let (mods, shaders) = (vec!["sodium".to_string()], vec!["bsl".to_string()]);
         let asked = |loader| {
             let extras = Extras { loader, mods: &mods, shaders: &shaders, ..Extras::default() };
-            let direct = direct_entries(&pack, loader, "1.21.11").len();
-            (requests(&pack, extras, "1.21.11").into_iter().map(|request| request.project).collect::<Vec<_>>(), direct, inputs(&pack, extras, "1.21.11"))
+            (requests(extras).into_iter().map(|request| request.project).collect::<Vec<_>>(), inputs(extras))
         };
-        assert_eq!(asked(Loader::Fabric).0, ["simple-voice-chat", "sodium", IRIS_PROJECT, "bsl"]);
+        assert_eq!(asked(Loader::Fabric).0, ["sodium", IRIS_PROJECT, "bsl"]);
         assert_eq!(asked(Loader::NeoForge).0, ["sodium", IRIS_PROJECT, "bsl"]);
         assert_eq!(asked(Loader::Forge).0, ["sodium", "bsl"]);
         assert_eq!(asked(Loader::Vanilla).0, ["bsl"]);
-        assert_eq!(Loader::ALL.map(|loader| asked(loader).1), [1, 0, 0, 0]);
-        assert_ne!(asked(Loader::Forge).2, asked(Loader::NeoForge).2, "the lock of one does not serve the other");
+        assert_ne!(asked(Loader::Forge).1, asked(Loader::NeoForge).1, "the lock of one does not serve the other");
     }
 
     #[test]
@@ -1407,39 +1228,89 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_mod_the_player_removed_is_not_asked_for() {
-        let pack = pack_with(serde_json::json!([{ "modrinth": "simple-voice-chat" }, screen_mod(SHA_A)]));
-        let removed = ["simple-voice-chat".to_string(), "url:Screen".to_string()];
-        let extras = Extras { removed: &removed, ..Extras::default() };
-        assert!(requests(&pack, extras, "1.21.11").is_empty());
-        assert!(direct_entries(&pack, Loader::Fabric, "1.21.11")[0].is_in(&removed), "whatever the version in its file name");
-        assert_ne!(inputs(&pack, extras, "1.21.11"), inputs(&pack, Extras::default(), "1.21.11"));
-    }
-
-    /// Every released launcher keeps the player's choice about the Screen mod
-    /// under this name: another one in the pack would install it again.
-    #[test]
-    fn the_real_pack_keeps_the_name_that_choices_were_saved_under() {
-        let extras = Extras { removed: &["url:Screen".to_string()], ..Extras::default() };
-        let pack = Pack::embedded();
-        assert!(direct_entries(&pack, Loader::Fabric, "1.21.11").iter().any(|entry| entry.is_in(extras.removed)));
-        assert!(pack.mods_for("1.21.11").any(|wanted| pack_key(wanted) == "url:Screen"));
-    }
-
-    #[test]
     fn the_same_mod_from_the_two_sites_goes_in_once() {
         let mut theirs = version("9", "release");
         theirs.project_id = "curseforge:7".into();
         let titles = HashMap::from([("proj".to_string(), "Fabric API".to_string()), ("curseforge:7".to_string(), "fabric-api (Fabric)".to_string())]);
-        let lock = assemble_lock("26.4", vec![], vec![resolved("proj", false, Some(version("2", "release"))), resolved("curseforge:7", false, Some(theirs))], &titles).unwrap();
+        let lock = assemble_lock("26.4", vec![], vec![resolved("proj", Some(version("2", "release"))), resolved("curseforge:7", Some(theirs))], &titles).unwrap();
         assert_eq!(names(&lock.entries), ["mod-2.jar"]);
         assert!(!same_title("Sodium", "Sodium Extra") && !same_title("(a)", "(b)"));
     }
 
+
+    /// An instance from when the launcher had a pack, and the lock it left:
+    /// two of the pack's Modrinth mods, the file it hosted, one of the player's.
+    fn from_the_pack() -> (Instance, Lock) {
+        let of_pack = |project: &str, slug: Option<&str>, filename: &str| LockEntry {
+            project_id: project.into(),
+            from_pack: true,
+            slug: slug.map(str::to_string),
+            ..entry(filename, filename.as_bytes())
+        };
+        let hosted = LockEntry { title: "Screen".into(), ..of_pack("url:screen-0.5.0.jar", None, "screen-0.5.0.jar") };
+        let mut old = lock(vec![
+            of_pack("9eGKb6K1", Some("simple-voice-chat"), "voicechat.jar"),
+            of_pack("P7dR8mSH", Some("fabric-api"), "fabric-api.jar"),
+            hosted,
+            LockEntry { project_id: "AANobbMI".into(), ..entry("sodium.jar", b"sodium.jar") },
+        ]);
+        old.inputs = ["pack:simple-voice-chat", "pack:fabric-api", "pack-url:screen-0.5.0.jar@0123", "extra:AANobbMI"].map(String::from).to_vec();
+        let mut instance = Instance::new("a".into(), "A".into(), "1.21.11".into());
+        instance.extra_mods = vec!["AANobbMI".into()];
+        (instance, old)
+    }
+
+    #[test]
+    fn what_the_pack_installed_becomes_the_players() {
+        let (mut instance, mut lock) = from_the_pack();
+        assert!(keep_pack_mods(&mut instance, &mut lock));
+        assert_eq!(instance.extra_mods, ["AANobbMI", "9eGKb6K1", "P7dR8mSH"]);
+        assert_eq!(names(&lock.entries), ["voicechat.jar", "fabric-api.jar", "sodium.jar"], "the hosted file is the player's now");
+        assert!(lock.entries.iter().all(|entry| !entry.from_pack && entry.slug.is_none()));
+        assert_eq!(lock.inputs, ["extra:AANobbMI", "extra:9eGKb6K1", "extra:P7dR8mSH"], "nothing to ask Modrinth again");
+        assert!(!keep_pack_mods(&mut instance, &mut lock), "done once");
+    }
+
+    #[test]
+    fn a_dependency_of_the_pack_does_not_become_an_extra() {
+        let (mut instance, mut lock) = from_the_pack();
+        lock.entries[1].needed = true;
+        lock.entries[1].slug = None;
+        assert!(keep_pack_mods(&mut instance, &mut lock));
+        assert_eq!(instance.extra_mods, ["AANobbMI", "9eGKb6K1"]);
+        assert!(lock.entries[1].needed && !lock.entries[1].from_pack);
+    }
+
+    #[test]
+    fn a_pack_mod_turned_off_stays_off() {
+        let (mut instance, mut lock) = from_the_pack();
+        instance.disabled = vec!["simple-voice-chat".into(), "url:Screen".into()];
+        keep_pack_mods(&mut instance, &mut lock);
+        assert_eq!(instance.disabled, ["9eGKb6K1"]);
+    }
+
+    #[test]
+    fn a_pending_change_is_still_asked_for() {
+        let (mut instance, mut lock) = from_the_pack();
+        instance.extra_mods.push("novo".into());
+        assert!(keep_pack_mods(&mut instance, &mut lock));
+        assert!(!lock.inputs.contains(&"extra:novo".to_string()), "the next sync has to look for it: {:?}", lock.inputs);
+    }
+
+    #[test]
+    fn a_migration_cut_short_finishes() {
+        let (mut instance, mut lock) = from_the_pack();
+        let before = lock.clone();
+        keep_pack_mods(&mut instance, &mut lock);
+        // `instance.json` was written, the lock was not.
+        let mut again = before;
+        assert!(keep_pack_mods(&mut instance, &mut again));
+        assert_eq!(instance.extra_mods, ["AANobbMI", "9eGKb6K1", "P7dR8mSH"]);
+        assert_eq!(again.inputs, lock.inputs, "and still asks nobody");
+    }
     #[tokio::test]
     #[ignore = "talks to Modrinth"]
     async fn live_modrinth_resolves_a_resource_pack_and_a_shader() {
-        let pack = pack_with(serde_json::json!([]));
         let client = http::client();
         for (kind, query) in [(Kind::Resourcepack, "faithful"), (Kind::Shader, "complementary")] {
             let found = search(&client, Source::Modrinth, kind, query, "1.21.11", Loader::Fabric, 0).await.unwrap();
@@ -1450,7 +1321,7 @@ mod tests {
                 Kind::Resourcepack => Extras { resourcepacks: &projects, ..Extras::default() },
                 _ => Extras { shaders: &projects, ..Extras::default() },
             };
-            let lock = resolve(&client, &pack, extras, "1.21.11", None).await.unwrap();
+            let lock = resolve(&client, extras, "1.21.11", None).await.unwrap();
             for entry in &lock.entries {
                 println!("  {:?} {} -> {}/{}", entry.kind, entry.title, entry.kind.folder(), entry.filename);
             }

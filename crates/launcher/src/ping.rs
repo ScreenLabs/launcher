@@ -242,14 +242,14 @@ mod tests {
 
     #[test]
     fn split_host_port_cases() {
-        assert_eq!(split_host_port("redescreen.com"), ("redescreen.com".to_string(), None));
-        assert_eq!(split_host_port(" redescreen.com:25570 "), ("redescreen.com".to_string(), Some(25570)));
+        assert_eq!(split_host_port("exemplo.com"), ("exemplo.com".to_string(), None));
+        assert_eq!(split_host_port(" exemplo.com:25570 "), ("exemplo.com".to_string(), Some(25570)));
         assert_eq!(split_host_port("[::1]:25565"), ("::1".to_string(), Some(25565)));
         assert_eq!(split_host_port("[::1]"), ("::1".to_string(), None));
         assert_eq!(split_host_port("host:notaport"), ("host:notaport".to_string(), None));
     }
 
-    const STATUS: &str = r#"{"version":{"name":"Paper 1.21.11","protocol":774},"players":{"max":500,"online":83,"sample":[]},"description":{"text":"","extra":[{"text":"Rede ","color":"gold"},{"text":"Screen","bold":true}]},"favicon":"data:image/png;base64,AAAA"}"#;
+    const STATUS: &str = r#"{"version":{"name":"Paper 1.21.11","protocol":774},"players":{"max":500,"online":83,"sample":[]},"description":{"text":"","extra":[{"text":"Um ","color":"gold"},{"text":"servidor","bold":true}]},"favicon":"data:image/png;base64,AAAA"}"#;
 
     #[test]
     fn parses_status_json() {
@@ -257,7 +257,7 @@ mod tests {
         assert_eq!(status.online, 83);
         assert_eq!(status.max, 500);
         assert_eq!(status.version, "Paper 1.21.11");
-        assert_eq!(status.motd, "Rede Screen");
+        assert_eq!(status.motd, "Um servidor");
         assert_eq!(status.description.runs[0].style.colour, Some(0xffaa00));
         assert_eq!(status.description.runs[1].style.bold, Some(true));
         assert!(status.icon.is_none());
@@ -265,8 +265,8 @@ mod tests {
 
     #[test]
     fn status_with_legacy_text_and_missing_parts() {
-        let status = parse_status(r#"{"description":"§6Rede §lScreen\n  §7segunda linha  "}"#).unwrap();
-        assert_eq!(status.motd, "Rede Screen\nsegunda linha");
+        let status = parse_status(r#"{"description":"§6Um §lservidor\n  §7segunda linha  "}"#).unwrap();
+        assert_eq!(status.motd, "Um servidor\nsegunda linha");
         assert_eq!((status.online, status.max), (0, 0));
         assert_eq!(status.version, "");
         assert!(parse_status("not json").is_err());
@@ -299,13 +299,5 @@ mod tests {
         let address = listener.local_addr().unwrap().to_string();
         drop(listener);
         assert!(ping(&address).await.is_err());
-    }
-
-    #[tokio::test]
-    #[ignore = "talks to the real server"]
-    async fn live_redescreen_ping() {
-        let result = ping("redescreen.com").await.unwrap();
-        println!("{result:?}");
-        assert!(result.max > 0);
     }
 }

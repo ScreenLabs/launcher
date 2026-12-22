@@ -8,15 +8,12 @@ use std::{collections::BTreeMap, path::Path, process::ExitCode};
 
 use manifest::{
     hash,
-    pack::{Pack, PackMod, PackModSource, SCREEN_MOD_NAME},
     update::{self, Asset, Manifest},
 };
 
 const HELP: &str = "\
 Uso: cargo run -p xtask -- <comando>
 
-  pack --base <pack.json> --jar <arquivo> --mod-version <v> --minecraft <versão> [--modern-dir <pasta>]
-      imprime o pack com a entrada do mod Screen apontando para esse jar
   manifest --version <v> --dir <pasta>
       grava <pasta>/latest.json com os executáveis do launcher que estão nela
   icon --out <ico> --png <png>
@@ -53,7 +50,6 @@ fn run(arguments: &[String]) -> Result<String, String> {
     let option = |name: &str| options.get(name).map(String::as_str).ok_or_else(|| format!("falta --{name}\n\n{HELP}"));
 
     match command.as_str() {
-        "pack" => pack(Path::new(option("base")?), Path::new(option("jar")?), option("mod-version")?, option("minecraft")?, options.get("modern-dir").map(Path::new)),
         "manifest" => manifest(option("version")?, Path::new(option("dir")?)).map(|()| String::new()),
         #[cfg(feature = "icon")]
         "icon" => icon(Path::new(option("out")?), Path::new(option("png")?)).map(|()| String::new()),
@@ -75,38 +71,6 @@ fn options(arguments: &[String]) -> Result<BTreeMap<String, String>, String> {
         };
     }
     Ok(options)
-}
-
-fn pack(base: &Path, jar: &Path, mod_version: &str, minecraft: &str, modern: Option<&Path>) -> Result<String, String> {
-    let base_text = std::fs::read_to_string(base).map_err(|error| format!("{}: {error}", base.display()))?;
-    let base_pack = Pack::parse(&base_text).map_err(|error| format!("{}: {error}", base.display()))?;
-    let sha1 = hash::sha1_file(jar).map_err(|error| format!("{}: {error}", jar.display()))?;
-    let mut pack = base_pack.with_screen_mod(mod_version, &sha1, minecraft).map_err(|error| error.to_string())?;
-    if let Some(dir) = modern {
-        for mc in ["26.4", "26.4.1"] {
-            let filename = format!("screen-mc{mc}-{mod_version}.jar");
-            let path = dir.join(&filename);
-            let sha1 = hash::sha1_file(&path).map_err(|error| format!("{}: {error}", path.display()))?;
-            let api = pack.mods.iter_mut().find(|entry| matches!(
-                &entry.source, PackModSource::Modrinth { modrinth, .. } if modrinth == "fabric-api"
-            )).ok_or("o pack precisa de fabric-api")?;
-            if !api.applies_to(mc) {
-                api.minecraft.push(mc.into());
-            }
-            pack.mods.push(PackMod {
-                minecraft: vec![mc.into()],
-                source: PackModSource::Url {
-                    url: format!("https://github.com/ScreenLabs/launcher/releases/download/mod-{mod_version}/{filename}"),
-                    filename,
-                    sha1,
-                    name: Some(SCREEN_MOD_NAME.into()),
-                    version: Some(mod_version.into()),
-                },
-            });
-        }
-        Pack::parse(&pack.to_json()).map_err(|error| error.to_string())?;
-    }
-    Ok(pack.to_json())
 }
 
 fn manifest(version: &str, dir: &Path) -> Result<(), String> {
@@ -170,8 +134,6 @@ fn mod_art(dir: &Path) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use manifest::pack::Pack;
-
     use super::*;
 
     fn arguments(words: &[&str]) -> Vec<String> {
@@ -180,78 +142,6 @@ mod tests {
 
     fn text(path: &std::path::Path) -> &str {
         path.to_str().unwrap()
-    }
-
-    /// A folder with a copy of the repository's pack and a jar that says "hello".
-    fn pack_inputs() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
-        let base = temp.path().join("screen.json");
-        let jar = temp.path().join("screen-0.2.0.jar");
-        std::fs::write(&base, include_str!("../../../pack/screen.json")).unwrap();
-        std::fs::write(&jar, b"hello").unwrap();
-        (temp, base, jar)
-    }
-
-    #[test]
-    fn pack_prints_the_pack_with_the_jar_that_was_built() {
-        let (_temp, base, jar) = pack_inputs();
-
-        let printed = run(&arguments(&[
-            "pack", "--base", text(&base), "--jar", text(&jar), "--mod-version", "0.2.0", "--minecraft", "1.21.11",
-        ]))
-        .unwrap();
-
-        let expected = Pack::embedded()
-            .with_screen_mod("0.2.0", "aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d", "1.21.11")
-            .unwrap();
-        assert_eq!(Pack::parse(&printed).unwrap(), expected);
-        assert_eq!(printed, expected.to_json());
-    }
-
-    #[test]
-    fn pack_selects_one_screen_jar_and_fabric_api_per_version() {
-        let (temp, base, jar) = pack_inputs();
-        let build = || pack(&base, &jar, "0.3.0", "1.21.11", Some(temp.path()));
-        assert!(build().is_err());
-        for mc in ["26.4", "26.4.1"] {
-            std::fs::write(temp.path().join(format!("screen-mc{mc}-0.3.0.jar")), mc).unwrap();
-        }
-        let published = Pack::parse(&build().unwrap()).unwrap();
-        for mc in ["1.21.11", "26.4", "26.4.1"] {
-            let active = || published.mods.iter().filter(|entry| entry.applies_to(mc));
-            assert_eq!(active().filter(|entry| entry.label() == "fabric-api").count(), 1);
-            let screen: Vec<_> = active().filter(|entry| entry.label() == "Screen").collect();
-            assert_eq!(screen.len(), 1);
-            let PackModSource::Url { filename, url, .. } = &screen[0].source else { panic!() };
-            assert!(url.ends_with(filename));
-            if mc != "1.21.11" {
-                assert_eq!(filename, &format!("screen-mc{mc}-0.3.0.jar"));
-            }
-        }
-    }
-
-    #[test]
-    fn pack_refuses_a_base_that_is_not_a_pack() {
-        let (_temp, base, jar) = pack_inputs();
-        std::fs::write(&base, "{}").unwrap();
-
-        let result = run(&arguments(&[
-            "pack", "--base", text(&base), "--jar", text(&jar), "--mod-version", "0.2.0", "--minecraft", "1.21.11",
-        ]));
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn pack_refuses_a_jar_that_is_not_there() {
-        let (temp, base, _jar) = pack_inputs();
-        let missing = temp.path().join("nope.jar");
-
-        let result = run(&arguments(&[
-            "pack", "--base", text(&base), "--jar", text(&missing), "--mod-version", "0.2.0", "--minecraft", "1.21.11",
-        ]));
-
-        assert!(result.unwrap_err().contains("nope.jar"));
     }
 
     #[test]
@@ -325,7 +215,7 @@ mod tests {
 
     #[test]
     fn a_missing_option_or_an_unknown_command_is_an_error() {
-        assert!(run(&arguments(&["pack", "--base", "x"])).unwrap_err().contains("--jar"));
+        assert!(run(&arguments(&["manifest", "--version", "0.8.0"])).unwrap_err().contains("--dir"));
         assert!(run(&arguments(&["publish"])).is_err());
         assert!(run(&arguments(&[])).is_err());
     }

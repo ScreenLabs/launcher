@@ -22,7 +22,6 @@ use crate::{
     install::{Progress, ProgressUpdate, safe_join},
     instances::{self, Instance, NAME_MAX},
     mods::{self, DISABLED, Kind, LOCK_FILE, Lock},
-    pack::Pack,
 };
 
 pub const EXTENSION: &str = "zip";
@@ -99,12 +98,6 @@ fn trimmed(instance: &Instance, parts: &[Part]) -> Instance {
         *sent.extras_mut(kind) = instance.extras().of(kind).to_vec();
     }
     sent.disabled.clone_from(&instance.disabled);
-    if parts.contains(&Part::Mods) {
-        sent.removed_mods.clone_from(&instance.removed_mods);
-    }
-    if parts.contains(&Part::Servers) {
-        sent.removed_server.clone_from(&instance.removed_server);
-    }
     sent
 }
 
@@ -132,7 +125,7 @@ fn collect(path: &Path, name: &str, found: &mut Vec<(PathBuf, String)>) -> Resul
 }
 
 /// Writes `instance` to the file `to`, with only the `parts` chosen.
-pub fn export(dirs: &Dirs, pack: &Pack, instance: &Instance, parts: &[Part], to: &Path, progress: &Progress) -> Result<(), ShareError> {
+pub fn export(dirs: &Dirs, instance: &Instance, parts: &[Part], to: &Path, progress: &Progress) -> Result<(), ShareError> {
     let folder = dirs.instance(&instance.id);
     let sent = trimmed(instance, parts);
     let lock = Lock::load(&folder);
@@ -149,7 +142,7 @@ pub fn export(dirs: &Dirs, pack: &Pack, instance: &Instance, parts: &[Part], to:
     collect(&folder.join(ICON_FILE), ICON_FILE, &mut files)?;
 
     let part = part_path(to);
-    let written = write(&part, &sent, lock.filter(|lock| lock.inputs == mods::inputs(pack, sent.extras(), &sent.minecraft)), &files, progress);
+    let written = write(&part, &sent, lock.filter(|lock| lock.inputs == mods::inputs(sent.extras())), &files, progress);
     written.and_then(|()| std::fs::rename(&part, to).map_err(io_error(to))).inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })
@@ -217,11 +210,15 @@ pub fn import(dirs: &Dirs, from: &Path, known: impl Fn(&str) -> bool, changes: &
         return Err(ShareError::UnknownVersion(told.minecraft));
     }
     let lock: Option<Lock> = read_inside(&mut archive, LOCK_FILE);
-    let lock = lock.filter(|lock| lock.entries.iter().chain(&lock.conflicts).all(|entry| entry.kind.owns_name(&entry.filename) && entry.url.starts_with("https://")));
+    let mut lock = lock.filter(|lock| lock.entries.iter().chain(&lock.conflicts).all(|entry| entry.kind.owns_name(&entry.filename) && entry.url.starts_with("https://")));
 
     let mut instance = trimmed(&told, &Part::ALL);
     for kind in Kind::ALL {
         instance.extras_mut(kind).retain(|project| is_project(project));
+    }
+    // Exported by a launcher that still had a pack.
+    if let Some(lock) = &mut lock {
+        mods::keep_pack_mods(&mut instance, lock);
     }
     let name = clean_name(&told.name, &told.minecraft);
     let folder = {
@@ -301,7 +298,7 @@ mod tests {
             put(&folder, name, name);
         }
         let entry = LockEntry { filename: "sodium.jar".into(), url: "https://cdn.modrinth.com/sodium.jar".into(), ..LockEntry::default() };
-        let inputs = mods::inputs(&Pack::embedded(), instance.extras(), "26.4");
+        let inputs = mods::inputs(instance.extras());
         Lock { mc_version: "26.4".into(), inputs, entries: vec![entry], ..Lock::default() }.save(&folder).unwrap();
         instance
     }
@@ -324,7 +321,7 @@ mod tests {
     fn everything_chosen_arrives_and_what_is_the_players_stays() {
         let (_temp, dirs, file) = setup();
         let sent = full(&dirs);
-        export(&dirs, &Pack::embedded(), &sent, &Part::ALL, &file, &no_progress()).unwrap();
+        export(&dirs, &sent, &Part::ALL, &file, &no_progress()).unwrap();
         let got = bring(&dirs, &file).unwrap();
 
         assert_eq!((got.name.as_str(), got.id.as_str()), ("Com amigos 2", "com-amigos-2"));
@@ -343,7 +340,7 @@ mod tests {
     fn what_was_not_chosen_does_not_go() {
         let (_temp, dirs, file) = setup();
         let sent = full(&dirs);
-        export(&dirs, &Pack::embedded(), &sent, &[Part::Mods], &file, &no_progress()).unwrap();
+        export(&dirs, &sent, &[Part::Mods], &file, &no_progress()).unwrap();
         let got = bring(&dirs, &file).unwrap();
         assert_eq!((got.extra_mods.len(), got.extra_shaders.len()), (1, 0));
         assert_eq!(there(&dirs, &got.id, &["mods/meu.jar", ICON_FILE]), [true; 2]);
@@ -371,6 +368,22 @@ mod tests {
         assert_eq!(there(&dirs, &got.id, &["mods/bom.jar", "natives", LOCK_FILE]), [true, false, false]);
         assert_eq!(std::fs::read_dir(dirs.instance(&got.id).join("mods")).unwrap().count(), 1);
         assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 2, "the launcher's folder and the zip");
+    }
+
+    #[test]
+    fn a_file_exported_with_the_pack_arrives_without_it() {
+        let (_temp, dirs, file) = setup();
+        let json = r#"{"format":1,"name":"Velha","minecraft":"26.4","removed_mods":["x"],"removed_server":"exemplo.com"}"#;
+        let entry = |project: &str, filename: &str| {
+            format!(r#"{{"project_id":"{project}","title":"Screen","version_id":"","version_number":"","filename":"{filename}","sha1":"","url":"https://x","from_pack":true}}"#)
+        };
+        let entries = [entry("9eGKb6K1", "voz.jar"), entry("url:screen-0.5.0.jar", "screen-0.5.0.jar")].join(",");
+        let lock = format!(r#"{{"mc_version":"26.4","inputs":["pack:simple-voice-chat"],"entries":[{entries}]}}"#);
+        zip(&file, &[("instance.json", json), (LOCK_FILE, &lock)]);
+        let got = bring(&dirs, &file).unwrap();
+        assert_eq!(got.extra_mods, ["9eGKb6K1"]);
+        let lock = Lock::load(&dirs.instance(&got.id)).unwrap();
+        assert_eq!((lock.entries.len(), lock.entries[0].from_pack), (1, false));
     }
 
     #[test]

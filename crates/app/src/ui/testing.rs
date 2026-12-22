@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::*;
 
 /// An `App` on a fresh data folder, with the real backend. Nothing that
-/// leaves the machine is asked for (no published pack, no update
+/// leaves the machine is asked for (no list of versions, no update
 /// check), and no account is ever logged in, removed or played with, so the
 /// credential store is never touched.
 pub struct TestApp {
@@ -39,11 +39,11 @@ impl TestApp {
         if let Some(first) = accounts.first() {
             Accounts { selected: Some(first.uuid), accounts: accounts.to_vec() }.save(&dirs).unwrap();
         }
-        let pack = Pack::embedded();
         // Most screens are about an instance: this one is there from the start.
-        instance("rede-screen", "Rede Screen", &pack.default_version).save(&dirs).unwrap();
-        let backend = Backend::start(dirs.clone(), pack.clone(), None, || {});
-        let mut app = App::with_backend(ctx, backend, dirs, pack, None);
+        instance("sobrevivencia", "Sobrevivência", "1.21.11").save(&dirs).unwrap();
+        keep_versions(&dirs, &["26.4.1", "26.4", "1.21.11"]);
+        let backend = Backend::start(dirs.clone(), || {});
+        let mut app = App::with_backend(ctx, backend, dirs, None);
         // `SCREEN_LAUNCHER_TAB` must not decide where a test starts.
         app.tab = Tab::Play;
         // Test builds have no application id; the screens are those of a build that has.
@@ -56,6 +56,24 @@ impl TestApp {
         app.wait_for(|event| matches!(event, Event::Mods(_)));
         TestApp { app, _folder: folder }
     }
+}
+
+/// Leaves in `dirs` what a launcher that already asked for the versions has:
+/// these releases, newest first.
+fn keep_versions(dirs: &Dirs, releases: &[&str]) {
+    let listed = releases.iter().copied().chain([launcher::versions::FLOOR]).enumerate();
+    let (manifest, fabric): (Vec<String>, Vec<String>) = listed
+        .map(|(index, id)| {
+            let day = format!("2026-06-{:02}T12:00:00+00:00", 28 - index);
+            let sha1 = "0".repeat(40);
+            let version = format!(r#"{{"id":"{id}","type":"release","url":"http://127.0.0.1:9/{id}.json","time":"{day}","releaseTime":"{day}","sha1":"{sha1}","complianceLevel":1}}"#);
+            (version, format!(r#"{{"version":"{id}","stable":true}}"#))
+        })
+        .unzip();
+    std::fs::create_dir_all(dirs.meta()).unwrap();
+    let manifest = format!(r#"{{"latest":{{"release":"{0}","snapshot":"{0}"}},"versions":[{1}]}}"#, releases[0], manifest.join(","));
+    std::fs::write(dirs.meta().join("version_manifest_v2.json"), manifest).unwrap();
+    std::fs::write(dirs.meta().join("fabric-game.json"), format!("[{}]", fabric.join(","))).unwrap();
 }
 
 impl App {

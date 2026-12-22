@@ -1,4 +1,4 @@
-//! File and byte digests used for pack entries and launcher releases.
+//! File and byte digests used for launcher releases.
 
 use std::{io, path::Path};
 

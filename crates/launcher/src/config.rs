@@ -116,7 +116,7 @@ mod tests {
         let config = Config {
             memory_mb: 6144,
             java_path: Some("C:/java/bin/javaw.exe".into()),
-            selected_instance: Some("rede-screen".into()),
+            selected_instance: Some("sobrevivencia".into()),
             ..Config::default()
         };
         config.save(&dirs).unwrap();

@@ -85,10 +85,10 @@ impl NewInstance {
     }
 }
 
-/// The newest release an instance can be made for.
+/// The newest release an instance can be made for; nothing while the list of versions is not known.
 fn newest(app: &App) -> String {
     let release = app.model.versions.iter().find(|offered| !offered.snapshot);
-    release.map_or_else(|| app.pack.default_version.clone(), |offered| offered.minecraft.clone())
+    release.map(|offered| offered.minecraft.clone()).unwrap_or_default()
 }
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
@@ -221,13 +221,9 @@ pub(super) fn open(app: &mut App, id: String) -> Option<Command> {
 /// and a line of detail; "Abrir" at the far end. True when that was clicked.
 fn row(app: &App, ui: &mut egui::Ui, listed: &Listed, now: DateTime<Utc>) -> bool {
     let instance = &listed.instance;
-    let covered = instance.gets_pack(&app.pack);
     let mut tags = Vec::new();
     if app.model.selected.as_deref() == Some(instance.id.as_str()) {
         tags.push(("selecionada", theme::PRIMARY));
-    }
-    if covered {
-        tags.push((instances::NETWORK_NAME, theme::MUTED));
     }
     if app.model.games.iter().any(|game| game.instance == instance.id) {
         tags.push(("aberta", theme::GOOD));
@@ -971,8 +967,9 @@ fn what_is_lost(worlds: usize) -> String {
 pub(super) const NO_WORLDS: &str = "Nenhum mundo ainda. Os mundos que você criar no jogo aparecem aqui.";
 
 /// Draws the window that makes an instance, when it is open: a name, which
-/// is the Minecraft version when nothing is typed, and that version. Enter counts as "Criar", which comes back as the
-/// command to send. "Importar" goes for a file someone exported instead.
+/// is the Minecraft version when nothing is typed, and that version. Enter
+/// counts as "Criar", which comes back as the command to send. While no
+/// version is known there is nothing to create, only a way to ask again. "Importar" goes for a file someone exported instead.
 /// "Cancelar", Esc or a click outside close it with nothing done.
 fn new_window(app: &mut App, ui: &egui::Ui) -> Option<Command> {
     let mut form = app.new_instance.take()?;
@@ -983,7 +980,7 @@ fn new_window(app: &mut App, ui: &egui::Ui) -> Option<Command> {
     let others: Vec<Instance> = app.model.instances.iter().map(|listed| listed.instance.clone()).collect();
     let frame = egui::Frame::popup(ui.style()).inner_margin(Margin::same(22)).corner_radius(18);
     let mut create = None;
-    let (mut close, mut import) = (false, false);
+    let (mut close, mut import, mut retry) = (false, false, false);
 
     let modal = egui::Modal::new(egui::Id::unique("new-instance")).frame(frame).show(ui.ctx(), |ui| {
         ui.set_width(MODAL_WIDTH);
@@ -999,7 +996,10 @@ fn new_window(app: &mut App, ui: &egui::Ui) -> Option<Command> {
         let entered = field.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
         let unnamed = form.name.trim().is_empty();
         let name = instances::check_name(if unnamed { &form.minecraft } else { &form.name }, &others, None);
-        if let Err(reason) = &name {
+        let unknown = form.minecraft.is_empty();
+        if let Err(reason) = &name
+            && !(unnamed && unknown)
+        {
             let reason = match reason {
                 NameError::Taken if unnamed => format!("Já existe uma instância chamada {}. Escolha outro nome.", form.minecraft),
                 reason => reason.to_string(),
@@ -1009,40 +1009,40 @@ fn new_window(app: &mut App, ui: &egui::Ui) -> Option<Command> {
         ui.add_space(10.0);
 
         ui.label(theme::bold("Versão do Minecraft", 13.5));
-        egui::ComboBox::from_id_salt("nova-versao").width(ui.available_width()).selected_text(form.minecraft.clone()).show_ui(ui, |ui| {
-            for offered in app.model.versions.iter().filter(|offered| form.snapshots || !offered.snapshot) {
-                form.picked |= ui.selectable_value(&mut form.minecraft, offered.minecraft.clone(), offered.minecraft.as_str()).clicked();
+        if app.model.versions.is_empty() {
+            ui.add(egui::Label::new(theme::muted("Buscando as versões do Minecraft. Se demorar, confira a internet.", 13.0)).wrap());
+            retry = ui.button("Tentar de novo").clicked();
+        } else {
+            egui::ComboBox::from_id_salt("nova-versao").width(ui.available_width()).selected_text(form.minecraft.clone()).show_ui(ui, |ui| {
+                for offered in app.model.versions.iter().filter(|offered| form.snapshots || !offered.snapshot) {
+                    form.picked |= ui.selectable_value(&mut form.minecraft, offered.minecraft.clone(), offered.minecraft.as_str()).clicked();
+                }
+            });
+            let before = form.snapshots;
+            ui.horizontal(|ui| {
+                play::toggle(ui, &mut form.snapshots, SNAPSHOTS);
+                ui.label(theme::text(SNAPSHOTS, 13.5));
+            });
+            // Hidden again, a snapshot can't stay as the version chosen.
+            let chosen_is_hidden = || app.model.versions.iter().any(|offered| offered.snapshot && offered.minecraft == form.minecraft);
+            if before && !form.snapshots && chosen_is_hidden() {
+                form.minecraft = newest(app);
+                form.picked = false;
             }
-        });
-        let before = form.snapshots;
-        ui.horizontal(|ui| {
-            play::toggle(ui, &mut form.snapshots, SNAPSHOTS);
-            ui.label(theme::text(SNAPSHOTS, 13.5));
-        });
-        // Hidden again, a snapshot can't stay as the version chosen.
-        let chosen_is_hidden = || app.model.versions.iter().any(|offered| offered.snapshot && offered.minecraft == form.minecraft);
-        if before && !form.snapshots && chosen_is_hidden() {
-            form.minecraft = newest(app);
-            form.picked = false;
         }
         ui.add_space(6.0);
         loader_choice(ui, "novo-modloader", ui.available_width(), &mut form.loader);
-        let pack = match form.loader {
-            Loader::Vanilla => "O jogo puro, sem mods.",
-            Loader::Fabric if app.pack.covers(&form.minecraft) => "Já vem com os mods do pack.",
-            Loader::Fabric => "Vem só com o que você adicionar: o pack não tem esta versão.",
-            Loader::Forge | Loader::NeoForge => "Vem só com o que você adicionar: o pack é de Fabric.",
-        };
-        ui.add(egui::Label::new(theme::muted(pack, 13.0)).wrap());
+        let comes_with = if form.loader.has_mods() { "Vem só com o que você adicionar." } else { "O jogo puro, sem mods." };
+        ui.add(egui::Label::new(theme::muted(comes_with, 13.0)).wrap());
         ui.add_space(14.0);
 
         ui.horizontal(|ui| {
-            let clicked = ui.add_enabled(name.is_ok(), theme::primary_button("Criar")).clicked();
+            let clicked = ui.add_enabled(name.is_ok() && !unknown, theme::primary_button("Criar")).clicked();
             close = ui.add(egui::Button::new(theme::muted("Cancelar", 14.0)).frame(false)).clicked();
             match name {
-                Ok(name) if clicked || entered => create = Some(name),
-                // Enter on a name that can't be used: keep typing.
-                Err(_) if entered => field.request_focus(),
+                Ok(name) if !unknown && (clicked || entered) => create = Some(name),
+                // Enter with something still missing: keep typing.
+                _ if entered => field.request_focus(),
                 _ => {},
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1066,7 +1066,7 @@ fn new_window(app: &mut App, ui: &egui::Ui) -> Option<Command> {
     if !close && !modal.should_close() {
         app.new_instance = Some(form);
     }
-    None
+    retry.then_some(Command::LoadVersions)
 }
 
 #[cfg(test)]
@@ -1136,7 +1136,7 @@ mod tests {
         step_until(&mut harness, |app| !app.model.instances.is_empty());
         harness.run_steps(2);
         text(&harness, "Cada uma com a própria versão, mods, mundos e opções.");
-        assert_eq!(count(&harness, "Rede Screen"), 3, "the sidebar, the name and the network tag");
+        assert_eq!(count(&harness, "Sobrevivência"), 2, "the sidebar and the name");
         text(&harness, "selecionada");
         text(&harness, "Fabric 1.21.11 · nunca jogada");
     }
@@ -1148,7 +1148,7 @@ mod tests {
             let app = app(&mut harness);
             (app.tab, app.instances_view) = (tab, view);
             harness.run_steps(2);
-            let rows = harness.query_all_by_role_and_label(Role::Button, "Rede Screen");
+            let rows = harness.query_all_by_role_and_label(Role::Button, "Sobrevivência");
             rows.filter(|node| node.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)).count()
         };
         assert_eq!(lit(Tab::Instances, View::Inside(Part::Settings)), 1);
@@ -1182,12 +1182,12 @@ mod tests {
         });
         harness.set_size(egui::vec2(900.0, 600.0));
         harness.run_steps(3);
-        let network = button(&harness, "Rede Screen");
+        let network = button(&harness, "Sobrevivência");
         let (notice, home) = (button(&harness, "Atualizar para v1.0.0").rect(), button(&harness, "Início").rect());
         assert!(notice.bottom() <= home.top() && notice.left() > home.left() && notice.right() <= home.right(), "{notice:?} {home:?}");
         network.click();
         harness.run_steps(2);
-        assert_eq!(app(&mut harness).model.current().unwrap().name, "Rede Screen");
+        assert_eq!(app(&mut harness).model.current().unwrap().name, "Sobrevivência");
         assert_eq!(app(&mut harness).instances_view, View::Inside(Part::Quickplay));
         assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Jogar").count(), 1);
     }
@@ -1394,7 +1394,7 @@ mod tests {
     #[test]
     fn each_instance_is_a_row_with_its_version_and_state() {
         let (harness, sent) = recording(|app| {
-            let mut played = instance("rede-screen", "Rede Screen", "1.21.11");
+            let mut played = instance("sobrevivencia", "Sobrevivência", "1.21.11");
             played.last_played = Some(Utc::now() - chrono::Duration::minutes(185));
             with_instances(app, &[played, instance("criativo", "Criativo", "26.4"), instance("antiga", "Antiga", "1.20.1")]);
             app.model.instances[0].mods = Some(12);
@@ -1406,19 +1406,18 @@ mod tests {
         text(&harness, "Fabric 1.21.11 · 12 mods · jogada há 3 h");
         text(&harness, "Fabric 26.4 · 1 mod · nunca jogada");
         text(&harness, "Fabric 1.20.1 · nunca jogada");
-        for name in ["Criativo", "Antiga"] {
+        for name in ["Sobrevivência", "Criativo", "Antiga"] {
             text(&harness, name);
         }
         assert_eq!(count(&harness, "selecionada"), 1);
         assert_eq!(count(&harness, "aberta"), 1);
-        assert_eq!(count(&harness, "Rede Screen"), 3, "a name, and the tag on the two the pack covers");
         assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Abrir").count(), 3);
         assert!(sent.borrow().is_empty(), "the list asks for nothing by itself");
     }
 
     #[test]
     fn opening_selects_the_instance_and_goes_inside() {
-        let two = [instance("rede-screen", "Rede Screen", "1.21.11"), instance("criativo", "Criativo", "26.4")];
+        let two = [instance("sobrevivencia", "Sobrevivência", "1.21.11"), instance("criativo", "Criativo", "26.4")];
         let (mut harness, sent) = recording(|app| with_instances(app, &two));
         harness.query_all_by_role_and_label(Role::Button, "Abrir").nth(1).expect("a second row").click();
         harness.run_steps(2);
@@ -1450,9 +1449,9 @@ mod tests {
         let imports: Vec<_> = harness.query_all_by_role_and_label(Role::Button, "Importar").map(|node| node.rect()).collect();
         let cancel = button(&harness, "Cancelar").rect();
         assert!(imports.iter().any(|rect| rect.left() > cancel.right() && (rect.center().y - cancel.center().y).abs() < 1.0), "{imports:?} {cancel:?}");
-        text(&harness, "Já vem com os mods do pack.");
+        text(&harness, "Vem só com o que você adicionar.");
 
-        name_field(&harness).type_text("rede screen");
+        name_field(&harness).type_text("sobrevivência");
         harness.run_steps(2);
         text(&harness, "Já existe uma instância com esse nome.");
         assert!(!is_enabled(&button(&harness, "Criar")));
@@ -1461,7 +1460,7 @@ mod tests {
         assert!(sent.borrow().is_empty(), "Enter on a name that does not serve creates nothing");
         assert!(app(&mut harness).new_instance.is_some());
 
-        app(&mut harness).new_instance.as_mut().unwrap().name = "  Sobrevivência ".into();
+        app(&mut harness).new_instance.as_mut().unwrap().name = "  Com amigos ".into();
         // The complaint leaves and what is under it moves up: clicks aim at what the last frame drew.
         harness.run_steps(2);
         version_choice(&harness).click();
@@ -1472,7 +1471,7 @@ mod tests {
         button(&harness, "Criar").click();
         harness.run_steps(2);
         assert!(
-            matches!(sent.borrow().as_slice(), [Command::CreateInstance { name, minecraft, loader: Loader::Fabric }] if name == "Sobrevivência" && minecraft == "26.4"),
+            matches!(sent.borrow().as_slice(), [Command::CreateInstance { name, minecraft, loader: Loader::Fabric }] if name == "Com amigos" && minecraft == "26.4"),
             "{:?}",
             sent.borrow()
         );
@@ -1537,7 +1536,7 @@ mod tests {
 
     #[test]
     fn snapshots_are_listed_only_when_asked_for() {
-        let snapshot = Offered { minecraft: "26.5-snapshot-1".into(), in_pack: false, snapshot: true };
+        let snapshot = Offered { minecraft: "26.5-snapshot-1".into(), snapshot: true };
         let (mut harness, sent) = recording(|app| app.model.versions.push(snapshot));
         button(&harness, "Nova instância").click();
         harness.run_steps(3);
@@ -1565,7 +1564,7 @@ mod tests {
 
     #[test]
     fn the_newest_release_is_chosen_until_the_player_picks_another() {
-        let offer = |minecraft: &str, snapshot| Offered { minecraft: minecraft.into(), in_pack: false, snapshot };
+        let offer = |minecraft: &str, snapshot| Offered { minecraft: minecraft.into(), snapshot };
         let (mut harness, _) = recording(|_| {});
         button(&harness, "Nova instância").click();
         harness.run_steps(3);
@@ -1586,16 +1585,52 @@ mod tests {
     }
 
     #[test]
-    fn a_version_outside_the_pack_says_the_pack_stays_out() {
-        let (mut harness, _) = recording(|app| app.model.versions.push(Offered { minecraft: "1.20.1".into(), in_pack: false, snapshot: false }));
+    fn the_window_says_what_an_instance_of_each_loader_comes_with() {
+        let (mut harness, _) = recording(|_| {});
+        button(&harness, "Nova instância").click();
+        for (loader, comes_with) in [
+            (Loader::Vanilla, "O jogo puro, sem mods."),
+            (Loader::Fabric, "Vem só com o que você adicionar."),
+            (Loader::Forge, "Vem só com o que você adicionar."),
+            (Loader::NeoForge, "Vem só com o que você adicionar."),
+        ] {
+            harness.run_steps(3);
+            app(&mut harness).new_instance.as_mut().unwrap().loader = loader;
+            harness.run_steps(2);
+            text(&harness, comes_with);
+        }
+    }
+
+    #[test]
+    fn without_versions_nothing_can_be_created() {
+        let (mut harness, sent) = recording(|app| app.model.versions.clear());
         button(&harness, "Nova instância").click();
         harness.run_steps(3);
-        version_choice(&harness).click();
+        text(&harness, "Buscando as versões do Minecraft. Se demorar, confira a internet.");
+        assert!(!is_enabled(&button(&harness, "Criar")));
+
+        name_field(&harness).type_text("Criativo");
+        harness.run_steps(2);
+        assert!(!is_enabled(&button(&harness, "Criar")), "a name alone is not enough");
+        harness.key_press(egui::Key::Enter);
+        harness.run_steps(2);
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+
+        button(&harness, "Tentar de novo").click();
+        harness.run_steps(2);
+        assert!(matches!(sent.borrow().as_slice(), [Command::LoadVersions]), "{:?}", sent.borrow());
+
+        // The window is still there, with what was typed, when the list arrives.
+        app(&mut harness).model.versions = vec![Offered { minecraft: "26.4".into(), snapshot: false }];
         harness.run_steps(3);
-        harness.get_by_label("1.20.1").click();
-        harness.run_steps(3);
-        text(&harness, "Vem só com o que você adicionar: o pack não tem esta versão.");
-        assert_eq!(count(&harness, "Já vem com os mods do pack."), 0);
+        assert_eq!(count(&harness, "Tentar de novo"), 0);
+        button(&harness, "Criar").click();
+        harness.run_steps(2);
+        assert!(
+            matches!(sent.borrow().as_slice(), [_, Command::CreateInstance { name, minecraft, .. }] if name == "Criativo" && minecraft == "26.4"),
+            "{:?}",
+            sent.borrow()
+        );
     }
 
     #[test]
@@ -1604,8 +1639,6 @@ mod tests {
         button(&harness, "Nova instância").click();
         harness.run_steps(3);
         assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
-        let offered: Vec<(&str, bool)> = app(&mut harness).model.versions.iter().map(|offered| (offered.minecraft.as_str(), offered.in_pack)).collect();
-        assert_eq!(offered, [("26.4.1", true), ("26.4", true), ("1.21.11", true)], "the pack's versions, known without asking");
 
         // A real window asks, each time the window is opened.
         let (mut harness, sent) = recording(|app| app.network = true);
@@ -1629,7 +1662,7 @@ mod tests {
         let open = button(&harness, "Abrir").rect();
         assert!(open.right() <= 840.0, "the button ends at {}", open.right());
         let name = harness.query_all_by_label_contains("WWWW").find(|node| node.rect().left() > 214.0).expect("the long name").rect();
-        for label in ["selecionada", "Rede Screen", "aberta"] {
+        for label in ["selecionada", "aberta"] {
             let tag = text(&harness, label).rect();
             assert!(tag.left() >= name.right(), "{label} starts at {}, the name ends at {}", tag.left(), name.right());
             assert!(tag.right() <= open.left(), "{label} ends at {}, the button starts at {}", tag.right(), open.left());
@@ -1652,14 +1685,13 @@ mod tests {
             filename: format!("{project}.jar"),
             sha1: "0".repeat(40),
             url: "http://127.0.0.1:9/never".into(),
-            from_pack: false,
             kind,
             ..LockEntry::default()
         }
     }
 
     fn two_of_the_network() -> [Instance; 2] {
-        [instance("rede-screen", "Rede Screen", "1.21.11"), instance("criativo", "Criativo", "26.4")]
+        [instance("sobrevivencia", "Sobrevivência", "1.21.11"), instance("criativo", "Criativo", "26.4")]
     }
 
     #[test]
@@ -1670,7 +1702,7 @@ mod tests {
             let entries = vec![entry(Kind::Mod, "m1", "Minimapa"), entry(Kind::Resourcepack, "r1", "Faithful 64x")];
             app.model.lock = Some(Lock { mc_version: "1.21.11".into(), entries, ..Lock::default() });
         });
-        text(&harness, "Rede Screen");
+        text(&harness, "Sobrevivência");
         text(&harness, "Fabric 1.21.11");
         text(&harness, "Minimapa");
         button(&harness, "Excluir Minimapa");
@@ -1727,21 +1759,21 @@ mod tests {
         let (mut harness, sent) = inside(Part::Content(Kind::Mod), |_| {});
         button(&harness, "Mundos").click();
         harness.run_steps(2);
-        assert!(matches!(sent.borrow().as_slice(), [Command::LoadWorlds(id)] if id == "rede-screen"), "{:?}", sent.borrow());
+        assert!(matches!(sent.borrow().as_slice(), [Command::LoadWorlds(id)] if id == "sobrevivencia"), "{:?}", sent.borrow());
         assert_eq!(app(&mut harness).instances_view, View::Inside(Part::Worlds));
         assert_eq!(count(&harness, NO_WORLDS), 0, "nothing is said before the answer");
 
-        let answer = |worlds: Vec<World>, screenshots| Event::Worlds { instance: "rede-screen".into(), worlds, screenshots };
+        let answer = |worlds: Vec<World>, screenshots| Event::Worlds { instance: "sobrevivencia".into(), worlds, screenshots };
         app(&mut harness).model.apply(answer(Vec::new(), 0));
         harness.run_steps(2);
         text(&harness, NO_WORLDS);
         text(&harness, "Nenhuma captura de tela");
 
         let touched = std::time::SystemTime::now() - std::time::Duration::from_secs(185 * 60);
-        let worlds = vec![World { name: "Sobrevivência".into(), modified: Some(touched), ..Default::default() }, World { name: "Criativo".into(), ..Default::default() }];
+        let worlds = vec![World { name: "Ilha".into(), modified: Some(touched), ..Default::default() }, World { name: "Criativo".into(), ..Default::default() }];
         app(&mut harness).model.apply(answer(worlds, 2));
         harness.run_steps(2);
-        text(&harness, "Sobrevivência");
+        text(&harness, "Ilha");
         text(&harness, "mexido há 3 h");
         text(&harness, "Criativo");
         text(&harness, "2 capturas de tela");
@@ -1806,7 +1838,7 @@ mod tests {
         harness.get_by_role(Role::Switch).click();
         harness.run_steps(2);
         assert!(
-            matches!(sent.borrow().as_slice(), [Command::SetInstanceMemory { id, memory_mb: Some(6144) }] if id == "rede-screen"),
+            matches!(sent.borrow().as_slice(), [Command::SetInstanceMemory { id, memory_mb: Some(6144) }] if id == "sobrevivencia"),
             "{:?}",
             sent.borrow()
         );
@@ -1815,7 +1847,7 @@ mod tests {
         sent.borrow_mut().clear();
         harness.get_by_role(Role::Switch).click();
         harness.run_steps(2);
-        assert!(matches!(sent.borrow().as_slice(), [Command::SetInstanceMemory { id, memory_mb: None }] if id == "rede-screen"), "{:?}", sent.borrow());
+        assert!(matches!(sent.borrow().as_slice(), [Command::SetInstanceMemory { id, memory_mb: None }] if id == "sobrevivencia"), "{:?}", sent.borrow());
         assert_eq!(harness.query_all_by_role(Role::Slider).count(), 0);
     }
 
@@ -1868,12 +1900,12 @@ mod tests {
 
     #[test]
     fn the_only_instance_can_be_deleted_and_one_in_use_cannot() {
-        let (harness, _) = inside(Part::Settings, |app| with_instances(app, &[instance("rede-screen", "Rede Screen", "1.21.11")]));
+        let (harness, _) = inside(Part::Settings, |app| with_instances(app, &[instance("sobrevivencia", "Sobrevivência", "1.21.11")]));
         assert!(is_enabled(&button(&harness, "Apagar…")));
 
         let (harness, _) = inside(Part::Settings, |app| {
             with_instances(app, &two_of_the_network());
-            let open = GameInfo { instance: "rede-screen".into(), ..game(1, &player("Alt_01")) };
+            let open = GameInfo { instance: "sobrevivencia".into(), ..game(1, &player("Alt_01")) };
             app.model.apply(Event::Games(vec![open]));
         });
         assert!(!is_enabled(&button(&harness, "Apagar…")));
@@ -1926,7 +1958,7 @@ mod tests {
             sent.borrow_mut().clear();
             let world = |folder: &str, name: &str, playable| World { folder: folder.into(), name: name.into(), playable, ..Default::default() };
             let worlds = vec![world("New World", "Vila", true), world("Outro", "Ilha", true), world("lixo", "lixo", false)];
-            app(&mut harness).on_event(Event::Worlds { instance: "rede-screen".into(), worlds, screenshots: 0 });
+            app(&mut harness).on_event(Event::Worlds { instance: "sobrevivencia".into(), worlds, screenshots: 0 });
             let entries = Some(vec![("Survival".into(), "localhost:25599".into()), ("Lobby".into(), "exemplo.com".into())]);
             app(&mut harness).on_event(Event::Servers { request, entries });
             // The answer to an older question changes nothing.
@@ -1969,7 +2001,7 @@ mod tests {
         button(&harness, "Jogar em Vila").click();
         harness.run_steps(2);
         assert!(matches!(sent.borrow().as_slice(), [Command::PlayWorld { instance, folder, .. }]
-            if instance == "rede-screen" && folder == "New World"), "{:?}", sent.borrow());
+            if instance == "sobrevivencia" && folder == "New World"), "{:?}", sent.borrow());
         assert_eq!(app(&mut harness).instances_view, View::Inside(Part::Log));
 
         let (mut harness, sent) = open();
@@ -2074,7 +2106,7 @@ mod tests {
         harness.drop_at(at);
         harness.run_steps(3);
         app(&mut harness).servers.query.clear();
-        app(&mut harness).on_event(Event::Games(vec![GameInfo { instance: "rede-screen".into(), ..game(1, &player("Alt_02")) }]));
+        app(&mut harness).on_event(Event::Games(vec![GameInfo { instance: "sobrevivencia".into(), ..game(1, &player("Alt_02")) }]));
         harness.run_steps(2);
         let at = hold(&mut harness, "Um", "Tres");
         harness.drop_at(at);
@@ -2086,7 +2118,7 @@ mod tests {
     #[test]
     fn the_live_log_is_of_the_games_of_this_instance() {
         let accounts = [player("Alt_01"), player("Alt_02")];
-        let own = |id, account| GameInfo { instance: "rede-screen".into(), ..game(id, account) };
+        let own = |id, account| GameInfo { instance: "sobrevivencia".into(), ..game(id, account) };
         let (one, two) = (own(1, &accounts[0]), own(2, &accounts[1]));
         let other = GameInfo { instance: "outra".into(), ..game(3, &player("Alt_03")) };
         let line = |id, line: &str| Event::Log { game: Some(id), line: line.into() };
@@ -2135,7 +2167,7 @@ mod tests {
     fn quickplay_asks_for_an_account_first() {
         let (mut harness, _) = inside(Part::Quickplay, |_| {});
         let worlds = vec![World { folder: "a".into(), name: "Vila".into(), playable: true, ..Default::default() }];
-        app(&mut harness).on_event(Event::Worlds { instance: "rede-screen".into(), worlds, screenshots: 0 });
+        app(&mut harness).on_event(Event::Worlds { instance: "sobrevivencia".into(), worlds, screenshots: 0 });
         harness.run_steps(2);
         assert!(!is_enabled(&button(&harness, "Jogar em Vila")));
     }
@@ -2189,11 +2221,11 @@ mod tests {
             list: two_of_the_network().into_iter().map(|instance| Listed { instance, mods: None, worlds: 0 }).collect(),
             selected: Some(selected.into()),
         };
-        app.on_event(list("rede-screen"));
+        app.on_event(list("sobrevivencia"));
         app.instances_view = View::Inside(Part::Worlds);
 
         // The same one again (a rename, a mod added): the player stays where they are.
-        app.on_event(list("rede-screen"));
+        app.on_event(list("sobrevivencia"));
         assert_eq!(app.instances_view, View::Inside(Part::Worlds));
 
         // The launcher moved to another one: its worlds were never asked for.
@@ -2201,7 +2233,7 @@ mod tests {
         assert_eq!(app.instances_view, View::Inside(Part::Quickplay));
 
         app.instances_view = View::List;
-        app.on_event(list("rede-screen"));
+        app.on_event(list("sobrevivencia"));
         assert_eq!(app.instances_view, View::List, "the list stays the list");
     }
 }

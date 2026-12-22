@@ -29,7 +29,6 @@ use launcher::{
     games::GameId,
     icons::{IconRequest, SIDE as ICON_SIDE},
     mods::{Kind, Source},
-    pack::{Pack, PackModSource, Published},
     skins::SIDE as HEAD_SIDE,
     update::Outcome,
     versions,
@@ -61,7 +60,7 @@ impl Tab {
     }
 }
 
-pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
+pub fn run(dirs: Dirs, exe: Option<PathBuf>) -> Result<(), String> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
         .with_app_id("com.redescreen.launcher")
@@ -76,7 +75,7 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
         options,
         Box::new(move |creation| {
             theme::apply(&creation.egui_ctx);
-            Ok(Box::new(App::new(&creation.egui_ctx, dirs, pack, exe)))
+            Ok(Box::new(App::new(&creation.egui_ctx, dirs, exe)))
         }),
     )
     .map_err(|error| format!("não consegui abrir a janela: {error}"))
@@ -104,7 +103,6 @@ fn first_screen() -> (Tab, mods::View, instances::View) {
 struct App {
     backend: Backend,
     dirs: Dirs,
-    pack: Pack,
     /// The file this program was started from, to update and to start again.
     exe: Option<PathBuf>,
     art: Art,
@@ -161,29 +159,25 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
-        let published = Published::configured(&dirs);
-        let backend = Backend::start(dirs.clone(), pack.clone(), published, waker(ctx));
+    fn new(ctx: &egui::Context, dirs: Dirs, exe: Option<PathBuf>) -> App {
+        let backend = Backend::start(dirs.clone(), waker(ctx));
         backend.send(Command::LoadMods);
-        backend.send(Command::RefreshPack);
         if let Some(exe) = &exe {
             backend.send(Command::CheckUpdate { exe: exe.clone() });
         }
-        let mut app = App::with_backend(ctx, backend, dirs, pack, exe);
+        let mut app = App::with_backend(ctx, backend, dirs, exe);
         app.network = true;
         app
     }
 
     /// The window's state around a backend that is already running. Sends nothing.
-    fn with_backend(ctx: &egui::Context, backend: Backend, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
-        // What an instance can be made for, as far as this machine knows
-        // without asking: the pack's versions, and the list kept from the last time.
-        let model = Model { versions: versions::kept(&dirs, &pack), ..Model::default() };
+    fn with_backend(ctx: &egui::Context, backend: Backend, dirs: Dirs, exe: Option<PathBuf>) -> App {
+        // What an instance can be made for, from the list kept the last time.
+        let model = Model { versions: versions::kept(&dirs), ..Model::default() };
         let (tab, mods_view, _) = first_screen();
         App {
             backend,
             dirs,
-            pack,
             exe,
             art: Art::load(ctx),
             model,
@@ -218,19 +212,9 @@ impl App {
         }
     }
 
-    /// The Minecraft version the play button would open right now: the
-    /// selected instance's. Before there is one, the pack's own.
-    fn mc_version(&self) -> String {
-        self.model.current().map_or_else(|| self.pack.default_version.clone(), |instance| instance.minecraft.clone())
-    }
-
-    /// The pack applies to the selected instance: its mods go in, and its
-    /// server is there to be joined.
-    fn covered(&self) -> bool {
-        match self.model.current() {
-            Some(instance) => instance.gets_pack(&self.pack),
-            None => self.pack.covers(&self.mc_version()),
-        }
+    /// The Minecraft version of the selected instance, when there is one.
+    fn mc_version(&self) -> Option<String> {
+        self.model.current().map(|instance| instance.minecraft.clone())
     }
 
     fn take_events(&mut self) {
@@ -241,7 +225,7 @@ impl App {
 
     fn on_event(&mut self, event: Event) {
         // Each of these can put a project on screen that was not there before.
-        let lists_changed = matches!(event, Event::Mods(_) | Event::Pack(_) | Event::Instances { .. } | Event::SearchResults { .. });
+        let lists_changed = matches!(event, Event::Mods(_) | Event::Instances { .. } | Event::SearchResults { .. });
         match &event {
             Event::LoginUrl(Some(url)) => {
                 if let Err(error) = open::that(url) {
@@ -333,10 +317,6 @@ impl App {
                 self.tab = Tab::Instances;
                 self.instances_view = instances::View::Inside(instances::Part::Quickplay);
                 self.quickplay = Default::default();
-            },
-            Event::Pack(pack) => {
-                self.pack = pack.clone();
-                self.backend.send(Command::LoadMods);
             },
             _ => {},
         }
@@ -436,25 +416,16 @@ impl App {
     }
 
     /// Every icon the content screen has a use for right now: what is
-    /// installed (before the first play, what the pack will install), what the
-    /// player added, and the search hits on screen. A hit comes with the
-    /// address of its icon; a hit without one has no icon to ask for.
+    /// installed, what the player added, and the search hits on screen. A hit
+    /// comes with the address of its icon; a hit without one has no icon to
+    /// ask for.
     fn icons_wanted(&self) -> Vec<IconRequest> {
-        let version = self.mc_version();
-        let mut projects: Vec<&str> = match &self.model.lock {
-            Some(lock) => lock.entries.iter().chain(&lock.conflicts).map(|entry| entry.project_id.as_str()).collect(),
-            None => {
-                let slugs = self.pack.mods_for(&version).filter_map(|wanted| match &wanted.source {
-                    PackModSource::Modrinth { modrinth, .. } => Some(modrinth.as_str()),
-                    PackModSource::Url { .. } => None,
-                });
-                slugs.collect()
-            },
-        };
+        let lock = self.model.lock.iter();
+        let mut projects: Vec<&str> = lock.flat_map(|lock| lock.entries.iter().chain(&lock.conflicts)).map(|entry| entry.project_id.as_str()).collect();
         let extras = self.model.extras();
         projects.extend(Kind::ALL.iter().flat_map(|kind| extras.of(*kind)).map(String::as_str));
 
-        let installed = projects.into_iter().filter(|project| !hosted_by_the_pack(project)).map(|project| (project, None));
+        let installed = projects.into_iter().map(|project| (project, None));
         let hits = self.model.search.hits.iter().filter_map(|hit| {
             let url = hit.icon_url.as_deref().filter(|url| !url.is_empty())?;
             Some((&*hit.project_id, Some(url)))
@@ -475,12 +446,8 @@ impl App {
         wanted.into_iter().filter(|request| self.icons_asked.insert(request.project.clone())).collect()
     }
 
-    /// The picture of a project on the content screen: its Modrinth icon once
-    /// it arrived, and the Screen mark for what the pack hosts itself.
+    /// The picture of a project on the content screen, once it arrived.
     fn icon_of(&self, project: &str) -> Option<&egui::TextureHandle> {
-        if hosted_by_the_pack(project) {
-            return Some(&self.art.mark);
-        }
         self.icons.get(project)
     }
 
@@ -739,12 +706,6 @@ enum Picked {
     LogSaved { game: GameId, to: PathBuf },
     /// What went wrong, for the player to read.
     Failed(String),
-}
-
-/// A mod the pack downloads from an address of its own is not a Modrinth
-/// project: the lock names it `url:<file>`.
-fn hosted_by_the_pack(project: &str) -> bool {
-    project.starts_with("url:")
 }
 
 /// Asks for a new frame; the backend calls it after every event.

@@ -5,10 +5,12 @@ import com.redescreen.mod.menu.Textures;
 import com.redescreen.mod.net.HelloPayload;
 import com.redescreen.mod.net.UiPayload;
 import java.util.function.Consumer;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.C2SPlayChannelEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.Font;
@@ -46,6 +48,10 @@ public final class ClientApi {
 
     public static KeyEvent escape() {
         return new KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE, 0, 0);
+    }
+
+    public static void registerKey(KeyMapping key) {
+        KeyBindingHelper.registerKeyBinding(key);
     }
 
     /** Pinta sobre o jogo, embaixo do chat, a cada quadro. */

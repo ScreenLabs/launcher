@@ -11,6 +11,7 @@ import com.redescreen.mod.dev.DevOptions;
 import com.redescreen.mod.hud.Hud;
 import com.redescreen.mod.menu.ScreenMenu;
 import com.redescreen.mod.net.ScreenNet;
+import com.redescreen.mod.zoom.ZoomControl;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -102,7 +103,9 @@ public final class ScreenMod implements ClientModInitializer {
         SETTINGS.load();
         DevCapture.install(DEV);
         installNet();
+        guarded(Feature.PANEL, "registrar as teclas", Keys::install);
         guarded(Feature.HUD, "registrar", Hud::install);
+        guarded(Feature.ZOOM, "registrar", ZoomControl::install);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
             ServerData server = client.getCurrentServer();
 

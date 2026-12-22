@@ -28,15 +28,12 @@ pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualizaçã
 
 ### Menu dentro do Minecraft
 
-Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
-[26.4.1](docs/capturas/menu-26.4.1.png).
-
-![Menu da Rede Screen com skin e contagem de jogadores](docs/capturas/mod-menu-640.png)
+![O menu da Rede Screen com o portal, a skin e o Péricles](docs/capturas/pericles-menu.png)
 
 <details>
 <summary>Ver o menu compacto</summary>
 
-![Menu compacto com os controles em duas linhas](docs/capturas/mod-menu-320.png)
+![O mesmo menu na menor janela](docs/capturas/pericles-menu-320.png)
 
 </details>
 
@@ -301,9 +298,9 @@ Péricles. Ele troca o menu principal por uma vista do portal da Rede Screen em
 tela cheia e traz recursos para usar durante o jogo. Por dentro o id continua
 `screen`, e os jars, `screen-<versão>.jar`.
 
-- **Jogar no Screen** conecta direto no servidor, com o pack de texturas do
+- **Jogar na Screen** conecta direto no servidor, com o pack de texturas do
   servidor já aceito.
-- A contagem de jogadores acima do botão de jogar é atualizada a cada 30 s.
+- A contagem de jogadores dentro do botão de jogar é atualizada a cada 30 s.
 - Um jogador, Multijogador, Opções e Sair abrem as telas normais do jogo. O
   aviso de copyright da Mojang continua no rodapé e abre os créditos.
 - Ao sair do servidor do Screen, o jogo volta para este menu, e não para a
@@ -319,39 +316,50 @@ dentro do jar. O mod inclui as fontes, o logo e a imagem do portal.
 
 ### Recursos do Péricles
 
-O slime mora no menu, ao lado da skin: pisca, pula no clique e fala. O botão
-**Péricles** (ou Shift direito, durante o jogo) abre o painel que liga, desliga
+O slime mora no menu, ao lado da skin: pisca, pula no clique e fala. A linha
+**Péricles, o mod** (ou Shift direito, durante o jogo) abre o painel que liga, desliga
 e ajusta o resto, em qualquer mundo ou servidor:
 
 | Recurso | Como usar | Começa |
 |---|---|---|
-| HUD | FPS, ping, coordenadas, armadura, efeitos e teclas; **Arrumar o HUD** abre um editor para arrastar cada peça | desligado |
-| Zoom | segure C; a roda do mouse vai de 2x a 10x e o mouse fica mais lento junto | ligado, 4x |
+| HUD | FPS, ping, coordenadas, armadura (com a durabilidade da ferramenta na mão), efeitos e teclas; **Arrumar** abre um editor para arrastar cada peça | desligado |
+| Zoom | segure C; a roda do mouse vai de 2x a 10x, a força aparece embaixo da mira e o mouse fica mais lento junto | ligado, 4x |
 | Aviso de chat | destaca o seu nick e toca um som quando alguém cita você; a sua própria mensagem e os avisos do jogo não contam | ligado |
-| Atalhos da Screen | segure Z na Rede Screen, aponte e solte; soltar no meio ou Esc não manda nada | ligado |
+| Atalhos da Screen | segure o botão do meio do mouse na Rede Screen, aponte e solte; soltar no meio ou Esc não manda nada. Um toque rápido continua escolhendo o bloco. **Editar** monta a roda | ligado |
 
 ![O painel do Péricles aberto dentro do jogo](docs/capturas/pericles-painel.png)
 
-![O HUD na tela e o nick destacado no chat](docs/capturas/pericles-hud.png)
+![O HUD na tela](docs/capturas/pericles-hud.png)
 
 ![A roda de atalhos da Rede Screen](docs/capturas/pericles-roda.png)
 
-- As teclas são trocadas em Opções, Controles, na categoria **Péricles**.
+![A tela que monta a roda de atalhos](docs/capturas/pericles-atalhos.png)
+
+- A tecla do zoom e a dos atalhos são trocadas com um clique nelas, no painel,
+  e aceitam botões do mouse. Também estão em Opções, Controles, na categoria
+  **Péricles**.
 - O HUD some com F1, com o F3 aberto e fora de um mundo. As coordenadas também
   somem quando o servidor pede para escondê-las do F3.
 - As escolhas ficam em `config/pericles.json`, na pasta da instância. Campo
-  errado ou número fora da faixa vale o padrão.
+  errado ou número fora da faixa vale o padrão. Um arquivo quebrado vai para
+  `pericles.json.bad` antes de ser trocado por um novo.
 - Se um recurso der erro, só ele é desligado até reiniciar. O painel mostra
   "Falhou; volta ao reiniciar o jogo" e o log diz "O recurso … do Péricles
   falhou".
 
-Os atalhos ficam no `screen.json`, no máximo oito, com o nome (até 16 letras) e
-o comando. A roda só mostra os comandos que o servidor atual oferece ao jogador:
+Em **Editar**, o jogador escolhe quantos atalhos tem (de um a oito), a ordem, e
+o nome (até 16 letras), o comando e o ícone de cada um; qualquer item do jogo
+serve de ícone. Vale na hora e fica em `config/pericles.json`. Um atalho sem
+comando não é guardado, e a tela avisa antes de fechar.
+
+Quem não mexe usa os do `screen.json`, que vêm no jar. Desses, os que o servidor
+atual não oferece ao jogador ficam apagados; os que o jogador escreveu valem
+sempre:
 
 ```json
 "shortcuts": [
-  { "label": "Spawn", "command": "spawn" },
-  { "label": "Loja", "command": "loja" }
+  { "label": "Spawn", "command": "spawn", "icon": "compass" },
+  { "label": "Loja", "command": "loja", "icon": "emerald" }
 ]
 ```
 
@@ -485,13 +493,15 @@ de fechar o painel; o HUD, que some com F1 e F3 e continua com um item do F3
 destaque e o som quando outro cita o nick, e nada disso nas próprias mensagens,
 em `/me`, `/say`, conquistas e respostas de comando; e a roda de atalhos, que
 não abre fora da Rede Screen, manda o comando ao soltar e nada no meio ou com
-Esc. A Rede Screen e os quatro comandos foram fingidos no mundo local. O jar
+Esc. No editor de atalhos: adicionar, tirar, trocar de lugar arrastando e com
+Shift e as setas, procurar um ícone, voltar ao padrão, trocar a tecla e o aviso
+de atalho sem comando. A Rede Screen e os quatro comandos foram fingidos no mundo local. O jar
 da 1.21.11 também abriu pelo launcher, com o pack e o Simple Voice Chat, até o
-painel.
+painel, antes do visual novo.
 
 Não provado na 0.4.0: a Rede Screen de verdade (o formato do chat dela, os
-nomes dos comandos e o ping do HUD), arrastar as peças do HUD com o mouse e
-usar o mod com mods que não são do pack.
+nomes dos comandos e o ping do HUD), mouse e teclado de uma pessoa, e usar o
+mod com mods que não são do pack.
 
 Na versão 0.3.0, o menu abriu no Windows com `runClient` nas três versões do
 Minecraft. As capturas mostram o número de jogadores, a skin e os controles. O teste
@@ -778,4 +788,4 @@ foi escrito para este projeto.
 
 O launcher usa Plus Jakarta Sans, JetBrains Mono e Jersey 10 (licença OFL em
 `crates/app/assets/fonts`). O mod e o launcher compartilham a Plus Jakarta Sans,
-o logo e a [imagem do portal](https://i.imgur.com/a2RdC5g.jpeg) da loja da Rede Screen.
+a Jersey 10, o logo e a [imagem do portal](https://i.imgur.com/a2RdC5g.jpeg) da loja da Rede Screen.

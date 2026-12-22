@@ -52,10 +52,24 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   lateral, use o **+** ao lado de **Instâncias** para criar uma ou clique no
   título para ver a lista completa. Clique no nome de uma instância para
   acessar o botão **Jogar** e gerenciar os
-  mods, as texturas, os shaders, os mundos e os ajustes dela (renomear, memória
-  própria, abrir a pasta, apagar). O ícone padrão é um bloco cinza. Para trocá-lo,
-  arraste uma imagem para a tela **Ajustes** da instância. Clique em **Usar padrão**
-  para restaurar o original.
+  mods, as texturas, os shaders, os mundos e os ajustes dela.
+- Na aba **Ajustes** de cada instância dá para trocar o nome, a memória e o
+  ícone (cinco prontos, ou uma imagem sua por **Escolher imagem…** ou arrastando
+  o arquivo), escolher o modloader, pôr flags da JVM, exportar, abrir a pasta e apagar.
+- O modloader pode ser **Fabric**, **Forge**, **NeoForge** ou **Vanilla** (sem
+  mods), na criação ou depois. Ao trocar, cada mod do Modrinth ou CurseForge vai
+  para a versão feita para o novo; o que não tiver fica de fora e volta se você
+  trocar de novo. Um `.jar` seu que não serve é desligado, não apagado. Os mods
+  do pack são só de Fabric. O Forge e o NeoForge usam o instalador oficial, uma
+  vez por versão, e a instância fica na versão deles com que abriu até você
+  clicar em **Buscar atualizações**.
+- As **flags da JVM** entram depois da memória, então um `-Xmx` seu vale mais. O
+  que impediria o jogo de abrir (`-jar`, `-cp`…) é recusado.
+- **Exportar…** gera um `.zip` (`pericles-o-launcher-<nome>.zip`) com o que você escolher: mods, texturas,
+  shaders, mundos, servidores e opções. Outra pessoa usa **Importar**, na janela
+  de nova instância (o **+** do menu) ou na lista de instâncias. Mods, texturas e shaders dos sites vão como lista e são
+  baixados do outro lado; só os seus arquivos vão dentro do `.zip`. Memória, flags e tempo de jogo não
+  vão. Importe só de quem você confia: mods são programas.
 - A aba **Jogo rápido** é a primeira de cada instância: mundos de um lado,
   servidores do outro, cada um com busca e um botão que abre o jogo direto
   nele (a partir do Minecraft 1.20; antes disso o jogo abre no menu). Cada
@@ -71,8 +85,8 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   Fabric, a Rede Screen não é posta na lista de servidores e o jogo abre no
   menu.
 - O launcher começa sem nenhuma instância e não cria nenhuma sozinho: o
-  Início pede para criar a primeira. A janela já vem com a versão padrão do pack
-  escolhida; o nome é opcional e, sem ele, a instância fica com o nome da
+  Início pede para criar a primeira. A janela já vem com a versão mais recente do
+  Minecraft escolhida (sem contar snapshots); o nome é opcional e, sem ele, a instância fica com o nome da
   versão. Dois nomes iguais não são aceitos. Se o pack mudar de versão, as suas instâncias ficam como estão;
   para jogar na versão nova, crie outra. Todas podem ser apagadas.
 - Apagar uma instância apaga a pasta dela inteira, depois de uma confirmação
@@ -104,19 +118,19 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   (o oficial, Pandora, Prism, Modrinth ou CurseForge) é copiado em vez de
   baixado; as pastas deles só são lidas.
 - Instala os mods do pack e os que você escolher na busca do Modrinth ou do
-  CurseForge. Só aparecem mods de Fabric com versão para o Minecraft da
+  CurseForge. Só aparecem mods do modloader e da versão do Minecraft da
   instância. A busca do CurseForge precisa de uma chave (veja
   [A chave do CurseForge](#a-chave-do-curseforge)).
 - Qualquer mod, textura ou shader pode ser desligado sem apagar (o arquivo ganha
   `.disabled` no nome) ou excluído, os do pack também; **Trazer de volta** repõe
   os do pack. O que outro mod usa só pode ser desligado.
 - **Importar**, ao lado de Modrinth e CurseForge, ou arrastar o arquivo para a tela, copia um `.jar` ou
-  `.zip` seu para a instância. Mod que não é de Fabric ou que já está lá é recusado.
+  `.zip` seu para a instância. Mod que não é do modloader da instância ou que já está lá é recusado.
 - Dentro de cada instância, as abas Mods, Texturas e Shaders têm listas de instalados e buscas
   separadas. Texturas vão para `resourcepacks/` e shaders para
   `shaderpacks/` da pasta da instância. Com um shader na lista, o
   Iris (o mod que desenha shaders) e o que ele precisa entram sozinhos nos
-  mods. O launcher só baixa: ligar a textura ou o shader é dentro do jogo, em
+  mods, no Fabric e no NeoForge. O launcher só baixa: ligar a textura ou o shader é dentro do jogo, em
   Opções.
 - Mostra o ícone de cada mod, textura e shader na busca e
   nos instalados. Os ícones vêm do servidor de imagens do Modrinth
@@ -128,6 +142,8 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   você clica nele no Início ou no Jogo rápido.
 - Ao clicar em Jogar, abre a aba **Log ao vivo** da instância: mostra o preparo e
   depois o que o jogo escreve na hora. O log fica lá depois que o jogo fecha.
+  Dá para procurar (Ctrl+F), ver só os avisos ou só os erros, copiar e
+  **Baixar** o log inteiro (até as últimas 20 mil linhas) num `.txt`.
 - **Skins**, no menu, mostra a skin e as capas da conta Microsoft selecionada num
   boneco que gira. Escolha outra skin (as usadas e as adicionadas ficam em
   `skins/` na pasta de dados), o tipo de braço ou a capa e clique em **Usar**: só
@@ -137,7 +153,7 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   os padrões edita `memory_mb` e `java_path` no `config.json`, na pasta de dados.
 
 Cada instância é uma pasta em `instances/`, na pasta de dados, com um
-`instance.json` dentro (o nome, a versão do Minecraft, a memória própria e o
+`instance.json` dentro (o nome, a versão do Minecraft, o modloader, a memória própria, as flags e o
 que você adicionou do Modrinth). O nome da pasta nasce do nome da instância e
 não muda mais: renomear troca só o nome que aparece. Uma pasta copiada à mão,
 com o `instance.json` junto, aparece como mais uma instância; uma com o arquivo
@@ -223,7 +239,7 @@ continuar recebendo atualização. Os dados ficam em `%APPDATA%\RedeScreen\Scree
 `~/.local/share/screenlauncher` no Linux. A variável `SCREEN_LAUNCHER_HOME`
 troca essa pasta, o que serve para testar sem tocar na instalação de verdade.
 
-Em build de desenvolvimento, `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|quickplay|log|skins`
+Em build de desenvolvimento, `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|quickplay|log|ajustes|skins`
 abre a janela direto em outra tela (útil para tirar capturas).
 
 ## O pack
@@ -483,9 +499,10 @@ mod e o pack não dependem disso.
   mais nova e o sha256 do executável de cada sistema. Se for mais nova que a
   dele, baixa o executável para o lado do atual, confere o sha256 e troca: o
   antigo vira `<nome>.old` (apagado na abertura seguinte) e o novo fica no
-  lugar. Aí aparece **Reiniciar para atualizar** no menu; quem ignorar já abre
+  lugar. Aí aparece **Atualizar para v…**, em verde, em cima de **Início**: o
+  clique reinicia o launcher (com os jogos fechados), e quem ignorar já abre
   na versão nova da próxima vez. Se a troca falhar no meio, o antigo volta para
-  o nome dele. Se não der para gravar na pasta, aparece **Baixar v…**, que abre
+  o nome dele. Se não der para gravar na pasta, o mesmo texto abre
   a página da release.
 
 Nenhuma dessas falhas impede de abrir ou de jogar: só aparecem no terminal, em build de desenvolvimento. Só as

@@ -26,6 +26,7 @@ import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
@@ -51,6 +52,13 @@ public final class ClientApi {
 
     public static KeyEvent escape() {
         return new KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE, 0, 0);
+    }
+
+    /** O servidor atual oferece este comando ao jogador. {@code name} é só a primeira palavra. */
+    public static boolean knowsCommand(Minecraft client, String name) {
+        ClientPacketListener connection = client.getConnection();
+
+        return connection != null && connection.getCommands().getRoot().getChild(name) != null;
     }
 
     /** Cada trecho do texto com o estilo que ele tem na tela. */

@@ -12,6 +12,7 @@ import com.redescreen.mod.dev.DevOptions;
 import com.redescreen.mod.hud.Hud;
 import com.redescreen.mod.menu.ScreenMenu;
 import com.redescreen.mod.net.ScreenNet;
+import com.redescreen.mod.shortcuts.ShortcutWheel;
 import com.redescreen.mod.zoom.ZoomControl;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -21,6 +22,7 @@ import java.util.function.UnaryOperator;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ServerData;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -54,6 +56,13 @@ public final class ScreenMod implements ClientModInitializer {
     /** O que veio no {@code screen.json} do jar; o que faltar ou vier errado fica no padrão. */
     public static ModConfig config() {
         return config;
+    }
+
+    /** O jogador está num mundo do servidor do {@code screen.json}. */
+    public static boolean onScreen(Minecraft client) {
+        ServerData server = client.getCurrentServer();
+
+        return client.level != null && server != null && config.isServer(server.ip);
     }
 
     public static DevOptions dev() {
@@ -108,6 +117,7 @@ public final class ScreenMod implements ClientModInitializer {
         guarded(Feature.HUD, "registrar", Hud::install);
         guarded(Feature.MENTION, "registrar", ChatMentions::install);
         guarded(Feature.ZOOM, "registrar", ZoomControl::install);
+        guarded(Feature.SHORTCUTS, "registrar", ShortcutWheel::install);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
             ServerData server = client.getCurrentServer();
 
@@ -137,7 +147,7 @@ public final class ScreenMod implements ClientModInitializer {
         try {
             ModConfig read = ModConfig.parse(Files.readString(file, StandardCharsets.UTF_8));
 
-            return DEV.server() == null ? read : new ModConfig(read.serverName(), DEV.server());
+            return DEV.server() == null ? read : read.withAddress(DEV.server());
         } catch (IOException | RuntimeException error) {
             LOGGER.warn("screen.json do mod não foi lido; usando o servidor padrão", error);
             return ModConfig.DEFAULT;

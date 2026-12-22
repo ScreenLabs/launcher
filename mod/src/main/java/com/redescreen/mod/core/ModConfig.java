@@ -1,15 +1,24 @@
 package com.redescreen.mod.core;
 
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * O que o mod lê do seu {@code screen.json}: para qual servidor o botão Jogar
- * leva. Um arquivo quebrado nunca derruba o menu: cada campo ruim vira o padrão.
+ * leva e os atalhos da roda. Um arquivo quebrado nunca derruba o menu: cada campo ruim vira o padrão.
  */
-public record ModConfig(String serverName, String serverAddress) {
+public record ModConfig(String serverName, String serverAddress, List<Shortcut> shortcuts) {
+
+    private static final List<Shortcut> DEFAULT_SHORTCUTS = List.of(
+            new Shortcut("Spawn", "spawn"),
+            new Shortcut("Home", "home"),
+            new Shortcut("Loja", "loja"),
+            new Shortcut("Kits", "kits"));
 
     public static final ModConfig DEFAULT = new ModConfig("Rede Screen", "redescreen.com");
 
@@ -18,6 +27,20 @@ public record ModConfig(String serverName, String serverAddress) {
     private static final int MAX_ADDRESS = 255;
 
     private static final String DEFAULT_PORT = ":25565";
+
+    private static final int MAX_SHORTCUTS = 8;
+
+    private static final int MAX_LABEL = 16;
+
+    private static final int MAX_COMMAND = 100;
+
+    public ModConfig(String serverName, String serverAddress) {
+        this(serverName, serverAddress, DEFAULT_SHORTCUTS);
+    }
+
+    public ModConfig withAddress(String address) {
+        return new ModConfig(serverName, address, shortcuts);
+    }
 
     /** {@code address} é este servidor, escrito com outra caixa, com a porta padrão ou com ponto no fim. */
     public boolean isServer(String address) {
@@ -33,28 +56,47 @@ public record ModConfig(String serverName, String serverAddress) {
     }
 
     public static ModConfig parse(String json) {
-        JsonObject server = server(json);
-        if (server == null) return DEFAULT;
-
+        JsonObject root = root(json);
+        JsonObject server = root.get("server") instanceof JsonObject object ? object : new JsonObject();
         String name = text(server.get("name"));
         String address = text(server.get("address"));
 
-        return new ModConfig(goodName(name) ? cut(name.strip()) : DEFAULT.serverName, goodAddress(address) ? address : DEFAULT.serverAddress);
+        return new ModConfig(
+                goodName(name) ? cut(name.strip(), MAX_NAME) : DEFAULT.serverName,
+                goodAddress(address) ? address : DEFAULT.serverAddress,
+                root.get("shortcuts") instanceof JsonArray list ? shortcuts(list) : DEFAULT_SHORTCUTS);
     }
 
-    private static JsonObject server(String json) {
-        if (json == null) return null;
+    /** Vazio no lugar do que não é um objeto. */
+    private static JsonObject root(String json) {
+        if (json == null) return new JsonObject();
 
         try {
-            JsonElement root = JsonParser.parseString(json);
-            if (!root.isJsonObject()) return null;
-
-            JsonElement server = root.getAsJsonObject().get("server");
-
-            return server != null && server.isJsonObject() ? server.getAsJsonObject() : null;
+            return JsonParser.parseString(json) instanceof JsonObject root ? root : new JsonObject();
         } catch (RuntimeException broken) {
-            return null;
+            return new JsonObject();
         }
+    }
+
+    /** Um atalho ruim fica de fora sem levar os outros. */
+    private static List<Shortcut> shortcuts(JsonArray list) {
+        List<Shortcut> shortcuts = new ArrayList<>();
+        for (JsonElement element : list) {
+            if (shortcuts.size() == MAX_SHORTCUTS) break;
+            if (!(element instanceof JsonObject json)) continue;
+
+            String label = text(json.get("label"));
+            String command = text(json.get("command"));
+            if (!goodName(label) || command == null) continue;
+
+            command = command.strip();
+            if (command.startsWith("/")) command = command.substring(1).strip();
+            if (command.isEmpty() || command.length() > MAX_COMMAND || command.chars().anyMatch(Character::isISOControl)) continue;
+
+            shortcuts.add(new Shortcut(cut(label.strip(), MAX_LABEL), command));
+        }
+
+        return List.copyOf(shortcuts);
     }
 
     private static String text(JsonElement element) {
@@ -74,9 +116,9 @@ public record ModConfig(String serverName, String serverAddress) {
                 && address.chars().noneMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c));
     }
 
-    private static String cut(String name) {
-        if (name.codePointCount(0, name.length()) <= MAX_NAME) return name;
+    private static String cut(String name, int max) {
+        if (name.codePointCount(0, name.length()) <= max) return name;
 
-        return name.substring(0, name.offsetByCodePoints(0, MAX_NAME));
+        return name.substring(0, name.offsetByCodePoints(0, max));
     }
 }

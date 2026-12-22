@@ -2,5 +2,11 @@
   "server": {
     "name": "Rede Screen",
     "address": "redescreen.com"
-  }
+  },
+  "shortcuts": [
+    { "label": "Spawn", "command": "spawn" },
+    { "label": "Home", "command": "home" },
+    { "label": "Loja", "command": "loja" },
+    { "label": "Kits", "command": "kits" }
+  ]
 }

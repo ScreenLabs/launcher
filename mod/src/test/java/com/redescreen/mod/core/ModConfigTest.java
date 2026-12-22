@@ -2,6 +2,7 @@ package com.redescreen.mod.core;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.util.Collections;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -50,5 +51,35 @@ class ModConfigTest {
             assertFalse(config.isServer(other), other);
         assertFalse(config.isServer(null));
         assertTrue(new ModConfig("Teste", "LocalHost:25565").isServer("localhost"));
+    }
+
+    @Test
+    void reads_shortcuts_and_drops_the_bad_ones() {
+        ModConfig config = ModConfig.parse("""
+                {"shortcuts":[{"label":"Spawn","command":"/spawn"},{"label":"","command":"x"},
+                {"label":"Ruim","command":"a\\nb"},{"label":"Nada","command":"/ "},{"label":"Longe demais para caber","command":"x"},7]}""");
+        assertEquals(List.of(new Shortcut("Spawn", "spawn"), new Shortcut("Longe demais par", "x")), config.shortcuts());
+        assertEquals("redescreen.com", config.serverAddress());
+    }
+
+    @Test
+    void without_a_list_the_default_shortcuts_are_used() {
+        for (String json : List.of("{}", "{\"shortcuts\":3}", "{"))
+            assertEquals(List.of("spawn", "home", "loja", "kits"), ModConfig.parse(json).shortcuts().stream().map(Shortcut::command).toList(), json);
+        assertEquals(List.of(), ModConfig.parse("{\"shortcuts\":[]}").shortcuts());
+    }
+
+    @Test
+    void there_are_at_most_eight_shortcuts() {
+        String one = "{\"label\":\"A\",\"command\":\"a\"}";
+        String json = "{\"shortcuts\":[" + String.join(",", Collections.nCopies(12, one)) + "]}";
+        assertEquals(8, ModConfig.parse(json).shortcuts().size());
+    }
+
+    @Test
+    void another_address_keeps_the_rest() {
+        ModConfig config = ModConfig.parse("{\"shortcuts\":[]}").withAddress("localhost");
+        assertEquals("localhost", config.serverAddress());
+        assertEquals(List.of(), config.shortcuts());
     }
 }

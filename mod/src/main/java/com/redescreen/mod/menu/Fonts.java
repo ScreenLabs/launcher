@@ -82,7 +82,7 @@ public final class Fonts {
         return font.width(text(face, scale, text));
     }
 
-    static void draw(Frame graphics, Textures textures, Font font, Face face, int scale, String label, int x, int y, int color) {
+    public static void draw(Frame graphics, Textures textures, Font font, Face face, int scale, String label, int x, int y, int color) {
         if (label.isEmpty()) return;
         if (!supported(face, label)) {
             graphics.drawString(font, text(face, scale, label), x, y, color, false);

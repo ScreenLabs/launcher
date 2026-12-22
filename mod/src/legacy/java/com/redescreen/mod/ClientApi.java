@@ -18,8 +18,11 @@ import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvent;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ResolvableProfile;
 
@@ -41,6 +44,11 @@ public final class ClientApi {
 
     public static KeyEvent escape() {
         return new KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE, 0, 0);
+    }
+
+    /** Um som da interface, sem posição no mundo. */
+    public static SoundInstance sound(SoundEvent sound, float pitch, float volume) {
+        return SimpleSoundInstance.forUI(sound, pitch, volume);
     }
 
     public static void capture(Minecraft client, Consumer<NativeImage> callback) {

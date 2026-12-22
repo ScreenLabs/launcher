@@ -42,6 +42,12 @@ class MenuLayoutTest {
             assertEquals(layout.play().x(), layout.stats().x(), at);
             assertEquals(layout.play().w(), layout.stats().w(), at);
             assertEquals(5, layout.play().y() - layout.stats().bottom(), at);
+
+            for (Rect extra : List.of(layout.panel(), layout.slime())) assertTrue(layout.hero().contains(extra), at + " " + extra);
+            assertFalse(layout.panel().intersects(layout.play()), at);
+            for (Rect other : List.of(layout.title(), layout.stats(), layout.play(), layout.panel()))
+                assertFalse(layout.slime().intersects(other), at + " " + layout.slime() + " x " + other);
+            assertTrue(layout.panel().w() >= 60, at);
         }
     }
 

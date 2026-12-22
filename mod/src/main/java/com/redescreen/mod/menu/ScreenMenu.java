@@ -5,6 +5,7 @@ import com.redescreen.mod.ClientApi.Frame;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.Chrome;
 import com.redescreen.mod.core.Ellipsis;
+import com.redescreen.mod.core.Feature;
 import com.redescreen.mod.core.MenuLayout;
 import com.redescreen.mod.core.ModConfig;
 import com.redescreen.mod.core.Paint;
@@ -38,7 +39,7 @@ import net.minecraft.util.Util;
  * {@code init}, {@code render} ou {@code tick} devolve o jogador ao menu do
  * jogo e o mod não tenta de novo até o jogo reiniciar.
  */
-public final class ScreenMenu extends ClientApi.GameScreen {
+public final class ScreenMenu extends ClientApi.GameScreen implements ButtonHost {
 
     private static final Identifier LOGO = Identifier.fromNamespaceAndPath(ScreenMod.ID, "textures/gui/logo.png");
 
@@ -82,15 +83,18 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         return !(probe.state() instanceof ServerState.Checking);
     }
 
-    Textures textures() {
+    @Override
+    public Textures textures() {
         return TEXTURES;
     }
 
-    int scale() {
+    @Override
+    public int scale() {
         return scale;
     }
 
-    Font font() {
+    @Override
+    public Font font() {
         return font;
     }
 
@@ -143,6 +147,9 @@ public final class ScreenMenu extends ClientApi.GameScreen {
             addRenderableWidget(model);
         }
 
+        Rect slime = layout.slime();
+        ScreenMod.guarded(Feature.SLIME, "montar", () -> addRenderableWidget(new SlimeWidget(this, slime, slime.right() - layout.hero().x())));
+
         // O aviso de copyright do jogo continua no menu, clicável como no original.
         Rect footer = layout.footer();
         Component copyright = copyright();
@@ -161,12 +168,8 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         if (play != null && play.active) setInitialFocus(play);
     }
 
-    /**
-     * Um botão acende com o mouse em cima, ou com o foco quando o jogador está
-     * no teclado. Jogar tem o foco desde o início, e sem essa regra ficaria
-     * aceso o tempo todo para quem usa o mouse.
-     */
-    boolean lit(AbstractWidget widget) {
+    @Override
+    public boolean lit(AbstractWidget widget) {
         return widget.isHovered() || widget.isFocused() && minecraft.getLastInputType().isKeyboard();
     }
 

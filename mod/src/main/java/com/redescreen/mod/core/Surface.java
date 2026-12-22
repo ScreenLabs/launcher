@@ -86,6 +86,16 @@ public final class Surface {
         return out;
     }
 
+    /** Um pedaço da imagem; o que cair fora dela é transparente. */
+    public Surface part(int x, int y, int w, int h) {
+        Surface out = new Surface(w, h);
+        for (int row = 0; row < out.height; row++) {
+            for (int column = 0; column < out.width; column++) out.argb[row * out.width + column] = get(x + column, y + row);
+        }
+
+        return out;
+    }
+
     /** Fora da imagem é transparente. */
     public int get(int x, int y) {
         if (x < 0 || y < 0 || x >= width || y >= height) return 0;

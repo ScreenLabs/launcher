@@ -1,5 +1,6 @@
 package com.redescreen.mod.core;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -91,5 +92,11 @@ class SurfaceTest {
     @Test
     void an_image_given_with_too_few_pixels_is_refused() {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> Surface.of(4, 4, new int[3]));
+    }
+
+    @Test
+    void a_part_is_a_cut_of_the_picture() {
+        Surface part = Surface.of(3, 1, new int[] { 1, 2, 3 }).part(1, 0, 3, 1);
+        assertArrayEquals(new int[] { 2, 3, 0 }, part.argb());
     }
 }

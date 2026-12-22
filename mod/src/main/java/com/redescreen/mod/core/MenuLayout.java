@@ -15,6 +15,8 @@ public record MenuLayout(
         Rect title,
         Rect stats,
         Rect play,
+        Rect panel,
+        Rect slime,
         Rect skin,
         List<Rect> buttons,
         Rect footer,
@@ -73,7 +75,14 @@ public record MenuLayout(
         Rect play = new Rect(singleplayer.x(), hero.bottom() - playHeight, singleplayer.w(), playHeight);
         Rect stats = new Rect(play.x(), play.y() - 16, play.w(), 11);
 
-        return new MenuLayout(screen, sheet, logo, hero, title, stats, play, skin, buttons, footer, compact);
+        // O painel fica ao lado de Jogar, na coluna do segundo botão; o slime, no canto do cartão, sobre o chão.
+        Rect second = buttons.get(1);
+        Rect panel = new Rect(second.x(), play.y(), second.w(), playHeight);
+        int side = !compact && w >= 640 ? 64 : 32;
+        int ground = compact ? play.y() - 6 : hero.bottom();
+        Rect slime = new Rect(hero.right() - side, ground - side, side, side);
+
+        return new MenuLayout(screen, sheet, logo, hero, title, stats, play, panel, slime, skin, buttons, footer, compact);
     }
 
     /** Quatro botões em {@code columns} colunas, a partir de {@code (x, y)}. */

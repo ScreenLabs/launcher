@@ -24,7 +24,7 @@ concurrency:
 jobs:
   # Decide which parts of the repo actually changed so launcher-only edits do
   # not rebuild Gradle (or churn its 630 MB cache) and mod-only edits do not
-  # compile Rust on three operating systems.
+  # compile Rust on every operating system.
   changes:
     name: changed paths
     runs-on: ubuntu-latest
@@ -88,9 +88,10 @@ jobs:
             os: ${{ needs.changes.outputs.runner || 'ubuntu-24.04' }}
             container: ${{ needs.changes.outputs.runner && 'ubuntu:24.04' || '' }}
             binary: screen-launcher
-          - name: macos-arm64
-            os: macos-latest
-            binary: screen-launcher
+          # Paused: GitHub has no Mac to run it on (see release.yml).
+          # - name: macos-arm64
+          #   os: macos-latest
+          #   binary: screen-launcher
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     container: ${{ matrix.container }}

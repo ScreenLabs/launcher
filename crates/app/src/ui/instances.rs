@@ -11,6 +11,7 @@ use launcher::{
     launch,
     loader::Loader,
     mods::Kind,
+    mrpack,
     share::{self, ICON_FILE},
 };
 
@@ -146,7 +147,7 @@ pub(super) fn file_name(name: &str) -> String {
 }
 
 fn pick_import(app: &mut App) {
-    app.pick("Importar instância", &[share::EXTENSION], |mut paths| Picked::Send(Command::ImportInstance(paths.remove(0))));
+    app.pick("Importar instância ou modpack", &[share::EXTENSION, mrpack::EXTENSION], |mut paths| Picked::Send(Command::ImportInstance(paths.remove(0))));
 }
 
 /// Draws the screen. What the player asked for comes back instead of being
@@ -753,7 +754,7 @@ fn flags(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked: &mut Vec<
 }
 
 const FLAGS_HINT: &str = "-XX:+UseZGC -Xms2G";
-const IMPORT_HINT: &str = "Traz uma instância que alguém exportou. Só importe de quem você confia: mods são programas.";
+const IMPORT_HINT: &str = "Um .zip exportado pelo Péricles ou um modpack .mrpack do Modrinth. Importe só de quem você confia: mods são programas.";
 
 /// The way to the window that exports the instance, and where the last one went.
 fn export(app: &mut App, ui: &mut egui::Ui, instance: &Instance) {

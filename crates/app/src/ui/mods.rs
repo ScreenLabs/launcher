@@ -203,9 +203,11 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
             () if entry.project_id == IRIS_PROJECT && !extras.shaders.is_empty() => Some("usado pelos shaders"),
             () => Some("usado por outro mod"),
         };
+        // A modpack does not say the version, and the file's name has it.
+        let version = if entry.version_number.is_empty() { &entry.filename } else { &entry.version_number };
         rows.push(Row {
             title: entry.title.clone(),
-            detail: joined(&entry.version_number, why),
+            detail: joined(version, why),
             on: !entry.disabled,
             item: item(entry, added),
         });
@@ -599,6 +601,17 @@ mod tests {
         let (harness, _) = content(|_| {});
         text(&harness, "Sobrevivência");
         text(&harness, "Fabric 1.21.11");
+    }
+
+    #[test]
+    fn a_mod_whose_version_nobody_said_shows_its_file() {
+        let (harness, _) = content(|app| {
+            let unsaid = LockEntry { version_number: String::new(), ..entry(Kind::Mod, "v1", "Simple Voice Chat", "voz-2.6.jar") };
+            app.model.lock = Some(lock(vec![unsaid]));
+            current(app).extra_mods = vec!["v1".into()];
+        });
+        text(&harness, "Simple Voice Chat");
+        text(&harness, "voz-2.6.jar");
     }
 
     #[test]

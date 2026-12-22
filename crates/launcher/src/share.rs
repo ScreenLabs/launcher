@@ -29,8 +29,8 @@ pub const EXTENSION: &str = "zip";
 pub const ICON_FILE: &str = ".screen-icon.png";
 
 /// More than any instance has, and what a file made to fill the disk goes over.
-const MAX_FILES: usize = 300_000;
-const MAX_BYTES: u64 = 64 << 30;
+pub(crate) const MAX_FILES: usize = 300_000;
+pub(crate) const MAX_BYTES: u64 = 64 << 30;
 /// The most read of a file that is kept in memory.
 const MAX_JSON: u64 = 8 << 20;
 
@@ -176,14 +176,14 @@ fn write(part: &Path, sent: &Instance, lock: Option<Lock>, files: &[(PathBuf, St
     zip.finish()?.into_inner().map_err(|error| io_error(part)(error.into_error()))?.sync_all().map_err(io_error(part))
 }
 
-fn read_inside<T: serde::de::DeserializeOwned>(archive: &mut ZipArchive<BufReader<File>>, name: &str) -> Option<T> {
+pub(crate) fn read_inside<T: serde::de::DeserializeOwned>(archive: &mut ZipArchive<BufReader<File>>, name: &str) -> Option<T> {
     let mut bytes = Vec::new();
     archive.by_name(name).ok()?.take(MAX_JSON).read_to_end(&mut bytes).ok()?;
     serde_json::from_slice(&bytes).ok()
 }
 
 /// A name of an instance made from one that came from outside.
-fn clean_name(name: &str, minecraft: &str) -> String {
+pub(crate) fn clean_name(name: &str, minecraft: &str) -> String {
     let name: String = name.chars().filter(|letter| !letter.is_control()).collect();
     // Room for the number of a second one with the same name.
     let name: String = name.trim().chars().take(NAME_MAX - 4).collect();

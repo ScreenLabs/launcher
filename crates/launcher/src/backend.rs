@@ -34,6 +34,7 @@ use crate::{
     loader::{self, Loader, LoaderError},
     local::{self, LocalFile},
     mods::{self, Kind, Lock, ModsError, Source},
+    mrpack,
     ping::{self, PingResult},
     recent::{self, Place, Recent},
     servers,
@@ -1133,12 +1134,21 @@ impl Shared {
         if !self.begin(Games::begin_apart) {
             return;
         }
+        // The list may never have been asked for in this launcher.
+        let mut known = versions::kept(&self.dirs);
+        if known.is_empty() {
+            known = versions::fetch(&self.client, &self.dirs, &Sources::official()).await;
+        }
         let shared = Arc::clone(&self);
         let progress = self.progress();
         let brought = tokio::task::spawn_blocking(move || {
-            let known = versions::kept(&shared.dirs);
             let known = |minecraft: &str| known.iter().any(|offered| offered.minecraft == minecraft);
-            share::import(&shared.dirs, &from, known, &shared.instance_changes, &progress)
+            let (dirs, changes) = (&shared.dirs, &shared.instance_changes);
+            if mrpack::is_mrpack(&from) {
+                let import = mrpack::import(&shared.client, dirs, &from, known, changes, &progress);
+                return tokio::runtime::Handle::current().block_on(import).map_err(|error| error.to_string());
+            }
+            share::import(dirs, &from, known, changes, &progress).map_err(|error| error.to_string())
         })
         .await;
         let mut arrived = None;
@@ -1822,6 +1832,30 @@ mod tests {
         backend.send(Command::CreateInstance { name: "AVENTURA".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         assert_eq!(error_in(next(&backend)).as_deref(), Some("Já existe uma instância com esse nome."));
         assert_eq!(instances::list(&dirs).len(), 2);
+    }
+
+    #[test]
+    fn a_modpack_is_told_by_what_is_in_it_and_becomes_the_selected_instance() {
+        let (temp, dirs) = dirs();
+        let (backend, next) = settled(dirs.clone());
+        let file = temp.path().join("pacote.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+        zip.start_file("modrinth.index.json", zip::write::SimpleFileOptions::default()).unwrap();
+        let index = r#"{"formatVersion":1,"game":"minecraft","versionId":"1","name":"Pacote","files":[],"dependencies":{"minecraft":"26.4"}}"#;
+        std::io::Write::write_all(&mut zip, index.as_bytes()).unwrap();
+        zip.finish().unwrap();
+
+        backend.send(Command::ImportInstance(file));
+
+        let imported = until(&backend, &next, |event| match event {
+            Event::Imported(id) => Some(id),
+            Event::Error(error) => panic!("{error}"),
+            _ => None,
+        });
+        assert_eq!(imported, "pacote");
+        let instance = instances::load(&dirs, "pacote").unwrap();
+        assert_eq!((instance.name.as_str(), instance.minecraft.as_str(), instance.loader), ("Pacote", "26.4", Loader::Vanilla));
+        assert_eq!(Config::load(&dirs).selected_instance.as_deref(), Some("pacote"));
     }
 
     #[test]

@@ -581,7 +581,7 @@ async fn project_versions(
     serde_json::from_str(&text).map_err(|source| DownloadError::Json { url, source })
 }
 
-async fn project_titles(client: &reqwest::Client, ids: &[String]) -> HashMap<String, String> {
+pub(crate) async fn project_titles(client: &reqwest::Client, ids: &[String]) -> HashMap<String, String> {
     let theirs: Vec<u64> = ids.iter().filter_map(|id| curseforge::id(id)).collect();
     let ids: Vec<String> = ids.iter().filter(|id| curseforge::id(id).is_none()).cloned().collect();
     let mut titles = modrinth_titles(client, &ids).await;
@@ -651,6 +651,31 @@ pub async fn resolve(
     assemble_lock(mc_version, inputs(extras), resolved, &titles)
 }
 
+/// Keeps what is installed and Modrinth does not list for this version and
+/// loader, as with much of what a modpack brings: that says nothing against
+/// the file that is already there. Only looking for updates (`refresh`)
+/// changes it for another one.
+fn keep_installed(old: &Lock, new: &mut Lock, refresh: bool) {
+    let loader = |lock: &Lock| lock.inputs.iter().find(|input| input.starts_with("loader:")).cloned();
+    if old.mc_version != new.mc_version || loader(old) != loader(new) {
+        return;
+    }
+    let Lock { entries, skipped, .. } = new;
+    for entry in entries.iter_mut().filter(|_| !refresh) {
+        if let Some(kept) = old.entries.iter().find(|kept| kept.project_id == entry.project_id) {
+            *entry = LockEntry { needed: entry.needed, ..kept.clone() };
+        }
+    }
+    skipped.retain(|project| {
+        let kept = old.entries.iter().find(|entry| entry.project_id == *project);
+        let Some(kept) = kept.filter(|kept| !entries.iter().any(|entry| Placed::of(entry).name() == Placed::of(kept).name())) else {
+            return true;
+        };
+        entries.push(kept.clone());
+        false
+    });
+}
+
 /// Brings the game folder's mods, resource packs and shaders up to date and
 /// returns the lock in effect. The existing lock is reused unless the request
 /// changed or `refresh` is set, so nothing updates behind the player's back.
@@ -670,7 +695,11 @@ pub async fn sync(
         Some(old) => old.clone(),
         None => {
             progress(ProgressUpdate { label: "Conferindo mods", done: 0, total: 0 });
-            resolve(client, extras, mc_version, old.as_ref().filter(|_| !refresh)).await?
+            let mut new = resolve(client, extras, mc_version, old.as_ref().filter(|_| !refresh)).await?;
+            if let Some(old) = &old {
+                keep_installed(old, &mut new, refresh);
+            }
+            new
         },
     };
 
@@ -844,6 +873,48 @@ mod tests {
         let lock = assemble_lock("26.4.1", vec![], vec![resolved("sodium", None)], &HashMap::new()).unwrap();
         assert!(lock.entries.is_empty());
         assert_eq!(lock.skipped, ["sodium"]);
+    }
+
+    #[test]
+    fn what_is_installed_stays_when_modrinth_lists_no_build_of_it() {
+        // A modpack may bring a mod that was not made for this exact version.
+        let mut old = lock(vec![entry("a.jar", b"a"), entry("b.jar", b"b")]);
+        old.inputs = vec!["extra:a.jar".into(), "extra:b.jar".into()];
+        let mut asked = lock(vec![]);
+        asked.inputs = vec!["extra:a.jar".into(), "extra:novo".into()];
+        asked.skipped = vec!["a.jar".into(), "novo".into()];
+
+        let mut new = asked.clone();
+        keep_installed(&old, &mut new, false);
+        assert_eq!((names(&new.entries), &new.skipped[..]), (vec!["a.jar"], &["novo".to_string()][..]), "what was taken out does not come back");
+
+        // Made for something else, it is of no use.
+        for (minecraft, loader) in [("26.4", None), ("1.21.11", Some("loader:forge"))] {
+            let mut new = Lock { mc_version: minecraft.into(), ..asked.clone() };
+            new.inputs.extend(loader.map(String::from));
+            keep_installed(&old, &mut new, false);
+            assert!(new.entries.is_empty(), "{minecraft} {loader:?}");
+            assert_eq!(new.skipped.len(), 2);
+        }
+
+        let mut new = Lock { entries: vec![LockEntry { filename: "a.jar".into(), ..entry("outro.jar", b"o") }], ..asked };
+        keep_installed(&old, &mut new, false);
+        assert_eq!(new.entries.len(), 1, "another one took its file");
+    }
+
+    #[test]
+    fn only_looking_for_updates_changes_the_version_installed() {
+        let old = lock(vec![entry("a.jar", b"a")]);
+        // The one installed is not listed for this Minecraft, and another is.
+        let newer = lock(vec![LockEntry { version_id: "v2".into(), needed: true, ..entry("a.jar", b"a2") }]);
+
+        let mut new = newer.clone();
+        keep_installed(&old, &mut new, false);
+        assert_eq!(new.entries, [LockEntry { needed: true, ..entry("a.jar", b"a") }]);
+
+        let mut new = newer.clone();
+        keep_installed(&old, &mut new, true);
+        assert_eq!(new, newer);
     }
 
     #[test]

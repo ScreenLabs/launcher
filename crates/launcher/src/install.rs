@@ -140,7 +140,7 @@ pub(crate) fn already_present(fetch: &Fetch) -> bool {
 /// The downloads of one preparation. Its groups of files (the game, the
 /// assets, Java) run at the same time, share the limit of connections and
 /// are counted together.
-struct Downloads<'a> {
+pub(crate) struct Downloads<'a> {
     client: &'a reqwest::Client,
     label: &'static str,
     progress: &'a Progress,
@@ -151,7 +151,7 @@ struct Downloads<'a> {
 }
 
 impl<'a> Downloads<'a> {
-    fn new(client: &'a reqwest::Client, label: &'static str, progress: &'a Progress) -> Self {
+    pub(crate) fn new(client: &'a reqwest::Client, label: &'static str, progress: &'a Progress) -> Self {
         Downloads { client, label, progress, connections: Arc::new(Semaphore::new(PARALLEL_DOWNLOADS)), counted: Mutex::default() }
     }
 
@@ -162,7 +162,7 @@ impl<'a> Downloads<'a> {
         (self.progress)(ProgressUpdate { label: self.label, done: counted.0, total: counted.1 });
     }
 
-    async fn run(&self, fetches: Vec<Fetch>) -> Result<(), InstallError> {
+    pub(crate) async fn run(&self, fetches: Vec<Fetch>) -> Result<(), InstallError> {
         let missing: Vec<Fetch> = fetches.into_iter().filter(|fetch| !already_present(fetch)).collect();
         if missing.is_empty() {
             return Ok(());

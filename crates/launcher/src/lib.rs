@@ -10,6 +10,7 @@ pub mod rules;
 pub mod install;
 pub mod reuse;
 pub mod mods;
+pub mod mrpack;
 pub mod local;
 pub mod curseforge;
 pub mod servers;

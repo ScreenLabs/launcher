@@ -33,7 +33,6 @@ pub enum Part {
     Quickplay,
     Content(Kind),
     Worlds,
-    Servers,
     /// What its game is writing.
     Log,
     Settings,
@@ -228,13 +227,12 @@ fn detail(listed: &Listed, now: DateTime<Utc>) -> String {
 }
 
 /// The parts of an opened instance, as its row of choices names them.
-const PARTS: [(Part, &str); 8] = [
+const PARTS: [(Part, &str); 7] = [
     (Part::Quickplay, "Jogo rápido"),
     (Part::Content(Kind::Mod), "Mods"),
     (Part::Content(Kind::Resourcepack), "Texturas"),
     (Part::Content(Kind::Shader), "Shaders"),
     (Part::Worlds, "Mundos"),
-    (Part::Servers, "Servidores"),
     (Part::Log, "Log ao vivo"),
     (Part::Settings, "Ajustes"),
 ];
@@ -327,10 +325,10 @@ fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>
     // for both, and on a line of its own when it does not.
     let switch = match part {
         Part::Content(kind) => Some(kind),
-        Part::Quickplay | Part::Worlds | Part::Servers | Part::Log | Part::Settings => None,
+        Part::Quickplay | Part::Worlds | Part::Log | Part::Settings => None,
     };
     let padding = ui.spacing().button_padding.x;
-    // Eight of them have to fit the smallest window.
+    // Seven of them have to fit the smallest window.
     ui.spacing_mut().button_padding.x = 8.0;
     let both = |app: &App, kind| segmented_width(ui, &PARTS) + ui.spacing().item_spacing.x + segmented_width(ui, &mods::views(app, kind));
     let one_line = switch.is_some_and(|kind| ui.available_width() >= both(app, kind));
@@ -353,9 +351,6 @@ fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>
             app.quickplay = Default::default();
         } else if chosen == Part::Worlds {
             asked.push(Command::LoadWorlds(instance.id.clone()));
-        } else if chosen == Part::Servers {
-            app.servers = Default::default();
-            asked.push(app.servers.load(&instance));
         }
     }
 
@@ -366,7 +361,6 @@ fn inside(app: &mut App, ui: &mut egui::Ui, part: Part, asked: &mut Vec<Command>
         },
         Part::Content(kind) => asked.extend(mods::content(app, ui, kind)),
         Part::Worlds => worlds(app, ui, &instance),
-        Part::Servers => super::servers::show(app, ui, &instance, asked),
         Part::Log => super::logs::live(app, ui, &instance, asked),
         Part::Settings => settings(app, ui, &instance, asked),
     }
@@ -1314,74 +1308,6 @@ mod tests {
     }
 
     #[test]
-    fn adding_a_server_validates_and_saves_the_open_instance() {
-        use launcher::servers::Edit;
-        let (mut harness, sent) = inside(Part::Servers, |_| {});
-        let refresh = button(&harness, "Atualizar").rect();
-        let add = button(&harness, "Adicionar").rect();
-        assert_eq!(refresh.size(), add.size());
-        assert_eq!(refresh.top(), add.top());
-        button(&harness, "Adicionar").click();
-        harness.run_steps(3);
-        assert!(!is_enabled(&button(&harness, "Salvar")));
-        for (index, value) in [(1, "Amigos"), (0, "localhost:25599")] {
-            harness.query_all_by_role(Role::TextInput).rev().nth(index).unwrap().click();
-            harness.run_steps(2);
-            harness.query_all_by_role(Role::TextInput).rev().nth(index).unwrap().type_text(value);
-            harness.run_steps(2);
-        }
-        assert!(is_enabled(&button(&harness, "Salvar")));
-        button(&harness, "Salvar").click();
-        harness.run_steps(2);
-        assert!(matches!(sent.borrow().as_slice(), [Command::EditServers {
-            instance, expected, edit: Edit::Save { index: None, name, address }, ..
-        }] if instance == "rede-screen" && expected.is_empty() && name == "Amigos" && address == "localhost:25599"), "{:?}", sent.borrow());
-    }
-
-    #[test]
-    fn servers_belong_to_the_open_instance() {
-        let (mut harness, sent) = inside(Part::Content(Kind::Mod), |app| {
-            with_accounts(app, &[offline("Alt_01")]);
-        });
-        button(&harness, "Servidores").click();
-        harness.run_steps(2);
-        let Some(Command::LoadServers { instance, request }) = sent.borrow_mut().pop() else { panic!("missing query") };
-        assert_eq!(instance, "rede-screen");
-        let entries = Some(vec![("Survival".into(), "localhost:25599".into())]);
-        app(&mut harness).on_event(Event::Servers { request, entries });
-        app(&mut harness).on_event(Event::Servers { request: uuid::Uuid::nil(), entries: None });
-        app(&mut harness).on_event(Event::ServerPing { request, index: 0, status: None });
-        harness.run_steps(2);
-        text(&harness, "Survival");
-        text(&harness, "Sem resposta");
-        let aligned = |harness: &Harness<'_, Option<TestApp>>| {
-            let name = harness.get_by_label("Survival").rect();
-            let address = harness.get_by_label("localhost:25599").rect();
-            assert_eq!(name.bottom(), address.bottom());
-            assert!(name.right() < address.left());
-        };
-        aligned(&harness);
-        let status = launcher::ping::PingResult {
-            online: 150,
-            max: 2026,
-            latency_ms: 31,
-            motd: "Bem-vindo!".into(),
-            description: schema::text_component::FlatTextComponent { content: "Bem-vindo!".into(), runs: vec![] },
-            icon: None,
-            version: "1.21.11".into(),
-        };
-        app(&mut harness).on_event(Event::ServerPing { request, index: 0, status: Some(status) });
-        harness.run_steps(2);
-        text(&harness, "Bem-vindo!");
-        text(&harness, "150/2026  ·  31 ms");
-        aligned(&harness);
-        button(&harness, "Entrar").click();
-        harness.run_steps(2);
-        assert!(matches!(sent.borrow().as_slice(), [Command::Join { instance, address, .. }]
-            if instance == "rede-screen" && address == "localhost:25599"));
-    }
-
-    #[test]
     fn worlds_are_asked_for_and_listed() {
         let (mut harness, sent) = inside(Part::Content(Kind::Mod), |_| {});
         button(&harness, "Mundos").click();
@@ -1569,7 +1495,7 @@ mod tests {
             assert!((rect.center().y - session.center().y).abs() <= 1.0, "{label}: {rect:?} {session:?}");
         }
         assert!(session.top() > button(&harness, "Jogo rápido").rect().bottom());
-        for part in [Part::Content(Kind::Mod), Part::Servers, Part::Worlds, Part::Settings] {
+        for part in [Part::Content(Kind::Mod), Part::Worlds, Part::Settings] {
             assert_eq!(count(&inside(part, |_| {}).0, "Sessão atual"), 0, "{part:?}");
         }
     }
@@ -1588,6 +1514,8 @@ mod tests {
             app(&mut harness).on_event(Event::Worlds { instance: "rede-screen".into(), worlds, screenshots: 0 });
             let entries = Some(vec![("Survival".into(), "localhost:25599".into()), ("Lobby".into(), "exemplo.com".into())]);
             app(&mut harness).on_event(Event::Servers { request, entries });
+            // The answer to an older question changes nothing.
+            app(&mut harness).on_event(Event::Servers { request: uuid::Uuid::nil(), entries: None });
             let status = launcher::ping::PingResult {
                 online: 150,
                 max: 2026,
@@ -1605,12 +1533,24 @@ mod tests {
         };
 
         let (mut harness, sent) = open();
-        for label in ["Vila", "New World", "Ilha", "Survival", "localhost:25599", "150/2026", "31 ms", "Bem-vindo!", "Segunda linha", "Offline"] {
+        for label in ["Vila", "New World", "Ilha", "Survival", "localhost:25599", "150/2026", "31 ms", "   Bem-vindo!\n  Segunda linha", "Offline"] {
             text(&harness, label);
         }
         assert_eq!(count(&harness, "lixo"), 0, "a folder the game can't open is no world to play");
         assert!(text(&harness, "Vila").rect().right() < text(&harness, "Survival").rect().left(), "worlds at the left");
         assert!(button(&harness, "Jogo rápido").rect().right() <= button(&harness, "Mods").rect().left());
+        assert!(harness.query_by_role_and_label(Role::Button, "Servidores").is_none(), "the servers are here, not in a part of their own");
+        // With room, the message goes beside the picture, right under the name.
+        harness.set_size(egui::vec2(1700.0, 700.0));
+        harness.run_steps(3);
+        text(&harness, "150/2026  ·  31 ms");
+        text(&harness, "Sem resposta");
+        let [name, address, message] =
+            ["Survival", "localhost:25599", "   Bem-vindo!\n  Segunda linha"].map(|label| text(&harness, label).rect());
+        assert_eq!(name.bottom(), address.bottom());
+        assert!(name.right() < address.left());
+        assert_eq!(message.left(), name.left());
+        assert!(message.top() >= name.bottom() - 4.0, "{name:?} {message:?}");
         button(&harness, "Jogar em Vila").click();
         harness.run_steps(2);
         assert!(matches!(sent.borrow().as_slice(), [Command::PlayWorld { instance, folder, .. }]
@@ -1633,6 +1573,99 @@ mod tests {
         app(&mut harness).servers.query = "lob".into();
         harness.run_steps(2);
         assert_eq!((count(&harness, "Survival"), count(&harness, "Lobby"), count(&harness, "Vila")), (0, 1, 1));
+    }
+
+    #[test]
+    fn a_server_is_dragged_to_another_place() {
+        use launcher::servers::Edit;
+        let names = ["Um", "Dois", "Tres"];
+        let entries = |names: &[&str]| Some(names.iter().map(|name| (name.to_string(), format!("{}.com", name.to_lowercase()))).collect::<Vec<_>>());
+        let open = || {
+            let (mut harness, sent) = inside(Part::Quickplay, |app| with_accounts(app, &[offline("Alt_01")]));
+            let Some(Command::LoadServers { request, .. }) = sent.borrow_mut().pop() else { panic!("missing query") };
+            sent.borrow_mut().clear();
+            app(&mut harness).on_event(Event::Servers { request, entries: entries(&names) });
+            app(&mut harness).on_event(Event::ServerPing { request, index: 0, status: None });
+            harness.set_size(egui::vec2(1700.0, 900.0));
+            harness.run_steps(3);
+            (harness, sent)
+        };
+        let order = |harness: &Harness<'_, Option<TestApp>>| {
+            let mut found = names.map(|name| (text(harness, name).rect().top() as i32, name));
+            found.sort();
+            found.map(|(_, name)| name)
+        };
+        // Takes a card by its name and leaves the pointer where the other one is.
+        let hold = |harness: &mut Harness<'_, Option<TestApp>>, from: &str, to: &str| {
+            let [from, to] = [from, to].map(|name| text(harness, name).rect().center());
+            harness.hover_at(from);
+            harness.run_steps(2);
+            harness.drag_at(from);
+            harness.run_steps(2);
+            for part in [0.3, 0.7, 1.0] {
+                harness.hover_at(from.lerp(to, part));
+                harness.run_steps(2);
+            }
+            harness.run_steps(20);
+            to
+        };
+
+        for (from, to, indices, expected) in
+            [("Um", "Tres", (0, 2), ["Dois", "Tres", "Um"]), ("Tres", "Um", (2, 0), ["Tres", "Um", "Dois"]), ("Um", "Dois", (0, 1), ["Dois", "Um", "Tres"])]
+        {
+            let (mut harness, sent) = open();
+            let at = hold(&mut harness, from, to);
+            assert_eq!(order(&harness), expected, "the others already made room");
+            assert!(sent.borrow().is_empty(), "nothing is saved while it is held");
+            harness.drop_at(at);
+            harness.run_steps(3);
+            let request = match sent.borrow().as_slice() {
+                [Command::EditServers { request, expected, edit: Edit::Move { from, to }, .. }] => {
+                    assert_eq!((*from, *to), indices);
+                    assert_eq!(Some(expected.clone()), entries(&names), "the list as it was before");
+                    *request
+                },
+                other => panic!("{other:?}"),
+            };
+            assert_eq!(order(&harness), expected, "it does not wait for the disk");
+            app(&mut harness).on_event(Event::Servers { request, entries: entries(&expected) });
+            harness.run_steps(2);
+            assert_eq!(order(&harness), expected);
+            text(&harness, "Sem resposta");
+
+            // One that could not be saved goes back.
+            app(&mut harness).on_event(Event::Servers { request, entries: entries(&names) });
+            harness.run_steps(2);
+            assert_eq!(order(&harness), names);
+        }
+
+        // Let go where it was, or given up with Esc: nothing changes.
+        let (mut harness, sent) = open();
+        let at = hold(&mut harness, "Um", "Um");
+        harness.drop_at(at);
+        harness.run_steps(3);
+        let at = hold(&mut harness, "Um", "Tres");
+        harness.key_press(egui::Key::Escape);
+        harness.run_steps(3);
+        assert_eq!(order(&harness), names);
+        harness.drop_at(at);
+        harness.run_steps(3);
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+
+        // Not with a search, nor with the game that writes the same list open.
+        app(&mut harness).servers.query = "s".into();
+        harness.run_steps(2);
+        let at = hold(&mut harness, "Dois", "Tres");
+        harness.drop_at(at);
+        harness.run_steps(3);
+        app(&mut harness).servers.query.clear();
+        app(&mut harness).on_event(Event::Games(vec![GameInfo { instance: "rede-screen".into(), ..game(1, &offline("Alt_02")) }]));
+        harness.run_steps(2);
+        let at = hold(&mut harness, "Um", "Tres");
+        harness.drop_at(at);
+        harness.run_steps(3);
+        assert!(sent.borrow().is_empty(), "{:?}", sent.borrow());
+        assert_eq!(order(&harness), names);
     }
 
     #[test]

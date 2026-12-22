@@ -6,42 +6,10 @@ use launcher::dirs::Dirs;
 use schema::text_component::{FlatTextComponent, TextComponentStyle};
 use zip::ZipArchive;
 
-/// The message in the launcher's own letters, with the server's colours:
-/// its first two lines, without the spaces that centre them in the game.
-pub(in crate::ui) fn lines(description: &FlatTextComponent, size: f32) -> Vec<egui::text::LayoutJob> {
-    let mut found = Vec::new();
-    let mut start = 0;
-    for line in description.content.split('\n').take(2) {
-        let text = line.trim();
-        let from = start + (line.len() - line.trim_start().len());
-        start += line.len() + 1;
-        if text.is_empty() {
-            continue;
-        }
-        let mut job = egui::text::LayoutJob::default();
-        for (offset, c) in text.char_indices().take(256) {
-            let style = description.runs.iter().find(|run| run.range.contains(&(from + offset))).map(|run| &run.style);
-            let color = style.and_then(|style| style.colour).map_or(crate::theme::MUTED, |colour| {
-                let [_, r, g, b] = colour.to_be_bytes();
-                Color32::from_rgb(r, g, b)
-            });
-            let format = egui::TextFormat { font_id: egui::FontId::proportional(size), color, ..Default::default() };
-            // Letters of the same colour are one piece.
-            match job.sections.last_mut().filter(|last| last.format == format) {
-                Some(last) => {
-                    job.text.push(c);
-                    last.byte_range.end = job.text.len().into();
-                },
-                None => job.append(c.encode_utf8(&mut [0; 4]), 0.0, format),
-            }
-        }
-        found.push(job);
-    }
-    found
-}
+const BIGGEST: f32 = 2.0;
 
 #[derive(Default)]
-pub(super) struct Font {
+pub(in crate::ui) struct Font {
     pages: Vec<egui::TextureHandle>,
     glyphs: HashMap<char, Glyph>,
 }
@@ -59,6 +27,16 @@ fn resource(jar: &mut ZipArchive<File>, name: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     file.take(1 << 20).read_to_end(&mut bytes).ok()?;
     Some(bytes)
+}
+
+/// How big a pixel of the font is drawn: twice its size, as in the game's own
+/// list, or less when the `widest` line does not fit in `width`. Below twice
+/// it stops at whole pixels of the screen, so the letters stay sharp.
+fn scale(widest: f32, width: f32, pixels_per_point: f32) -> f32 {
+    if widest * BIGGEST <= width {
+        return BIGGEST;
+    }
+    ((width / widest * pixels_per_point).floor() / pixels_per_point).clamp(1.0, BIGGEST)
 }
 
 impl Font {
@@ -124,37 +102,40 @@ impl Font {
     }
 
     pub fn show(&self, ui: &mut egui::Ui, description: &FlatTextComponent) {
-        let scale = 2.0;
+        let fallback = |scale: f32| egui::FontId::new(10.0 * scale, egui::FontFamily::Name("motd".into()));
+        let mut runs = description.runs.iter().peekable();
+        let plain = TextComponentStyle::default();
+        let mut letters = Vec::new();
+        for (index, c) in description.content.char_indices().take(1024).filter(|&(_, c)| c != '\r') {
+            while runs.peek().is_some_and(|run| run.range.end <= index) {
+                runs.next();
+            }
+            let style = runs.peek().filter(|run| run.range.contains(&index)).map_or(&plain, |run| &run.style);
+            let advance = match c {
+                ' ' => 4.0,
+                '\n' => 0.0,
+                _ => self.glyphs.get(&c).map_or_else(
+                    || ui.painter().layout_no_wrap(c.to_string(), fallback(BIGGEST), Color32::WHITE).size().x / BIGGEST,
+                    |g| g.advance,
+                ),
+            } + if style.bold == Some(true) { 1.0 } else { 0.0 };
+            letters.push((c, style, advance));
+        }
         let width = ui.available_width();
-        let (rect, response) = ui.allocate_exact_size(vec2(width, 40.0), egui::Sense::hover());
+        let long = |line: &[(char, _, f32)]| line.iter().map(|&(_, _, advance)| advance).sum::<f32>();
+        let widest = letters.split(|&(c, _, _)| c == '\n').take(2).map(long).fold(0.0, f32::max);
+        let scale = scale(widest, width, ui.ctx().pixels_per_point());
+
+        let (rect, response) = ui.allocate_exact_size(vec2(width, 20.0 * scale), egui::Sense::hover());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &description.content));
         if !ui.is_rect_visible(rect) {
             return;
         }
         let painter = ui.painter_at(rect.expand2(vec2(0.0, 4.0)));
-        let mut runs = description.runs.iter().peekable();
-        let plain = TextComponentStyle::default();
-        let fallback = egui::FontId::new(20.0, egui::FontFamily::Name("motd".into()));
         let mut lines = [Vec::new(), Vec::new()];
         let mut line = 0;
         let mut x = 0.0;
-        for (index, c) in description.content.char_indices().take(1024) {
-            if c == '\r' {
-                continue;
-            }
-            while runs.peek().is_some_and(|run| run.range.end <= index) {
-                runs.next();
-            }
-            let style = runs.peek().filter(|run| run.range.contains(&index)).map_or(&plain, |run| &run.style);
-            let glyph = self.glyphs.get(&c);
-            let advance = match c {
-                ' ' => 4.0,
-                '\n' => 0.0,
-                _ => glyph.map_or_else(
-                    || painter.layout_no_wrap(c.to_string(), fallback.clone(), Color32::WHITE).size().x / scale,
-                    |g| g.advance,
-                ),
-            } + if style.bold == Some(true) { 1.0 } else { 0.0 };
+        for (c, style, advance) in letters {
             if c == '\n' || (x + advance) * scale > width {
                 if line == 1 {
                     break;
@@ -195,7 +176,7 @@ impl Font {
                             }
                             painter.add(mesh);
                         } else if c != ' ' {
-                            painter.text(pos - vec2(0.0, 3.0), egui::Align2::LEFT_TOP, c, fallback.clone(), color);
+                            painter.text(pos - vec2(0.0, 1.5 * scale), egui::Align2::LEFT_TOP, c, fallback(scale), color);
                         }
                     }
                     for (enabled, y) in [(style.underlined, 8.0), (style.strikethrough, 4.0)] {
@@ -209,6 +190,23 @@ impl Font {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_narrow_place_gets_smaller_letters_and_not_a_cut_message() {
+        assert_eq!(scale(258.0, 700.0, 1.0), 2.0, "never bigger than in the game's list");
+        assert_eq!(scale(0.0, 300.0, 1.0), 2.0);
+        assert_eq!(scale(258.0, 400.0, 1.0), 1.0);
+        assert_eq!(scale(258.0, 400.0, 2.0), 1.5, "whole pixels of a screen with two per point");
+        assert_eq!(scale(258.0, 100.0, 1.0), 1.0, "past that it wraps");
+        for (width, pixels) in [(300.0, 1.0), (420.0, 1.25), (500.0, 1.5)] {
+            assert!(scale(258.0, width, pixels) * 258.0 <= width);
         }
     }
 }

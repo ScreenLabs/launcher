@@ -9,11 +9,18 @@ use launcher::{
     servers::Edit,
 };
 
-use super::{App, instances::{NO_WORLDS, show_log}, picture, play, servers::{self, Row}};
+use super::{App, instances::{NO_WORLDS, show_log}, picture, play as home, servers::{self, Row}};
 use crate::theme;
 
 const PLAY: f32 = 34.0;
 const PICTURE: f32 = 44.0;
+/// The picture and the height of a card with room for a message beside the picture.
+const LARGE: f32 = 64.0;
+const TALL: f32 = 72.0;
+const TITLE: f32 = 24.0;
+const CARD_GAP: f32 = 2.0;
+/// The least room a message is put in beside the picture.
+const MESSAGE: f32 = 400.0;
 const ARROW: egui::Vec2 = egui::vec2(24.0, 21.0);
 /// Room for the players and the ping of a server.
 pub(super) const STATS: f32 = 66.0;
@@ -34,7 +41,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked:
         asked.push(Command::LoadWorlds(instance.id.clone()));
         asked.push(app.servers.load(instance));
     }
-    let account = match play::play_command(app) {
+    let account = match home::play_command(app) {
         Some(Command::Play { account, .. }) => Some(account),
         _ => None,
     };
@@ -87,7 +94,9 @@ fn worlds(app: &mut App, ui: &mut egui::Ui, instance: &Instance, ready: bool) ->
             ui.push_id(&world.folder, |ui| {
                 card(ui, |ui| {
                     let icon = app.world_icons.get(&world.folder);
-                    if row(ui, ready, icon, &world.name, &detail(world), 0.0, |_| {}) {
+                    // As tall as the servers at its side.
+                    let (side, height) = if beside(ui) < MESSAGE { (PICTURE, PICTURE) } else { (LARGE, TALL) };
+                    if sized_row(ui, side, height, ready, icon, &world.name, &detail(world), 0.0, |_| {}) {
                         chosen = Some(world.folder.clone());
                     }
                 });
@@ -110,7 +119,8 @@ fn servers(app: &mut App, ui: &mut egui::Ui, instance: &Instance, ready: bool, a
     let writable = servers::writable(app, instance);
     let list = &mut app.servers;
     search(ui, "Servidores", "Buscar servidores", &mut list.query);
-    if list.loading {
+    // While a change is being saved, the list stays on screen as it will be.
+    if list.loading && list.rows.is_empty() {
         ui.spinner();
         return None;
     }
@@ -128,49 +138,221 @@ fn servers(app: &mut App, ui: &mut egui::Ui, instance: &Instance, ready: bool, a
         ui.label(theme::muted("Nenhum servidor encontrado.", 14.0));
         return None;
     }
+    // The order is of the whole list: with a search there is no telling where a card would go.
+    let movable = writable && query.is_empty() && list.rows.len() > 1;
+    let cancelled = !movable || ui.input(|input| input.key_pressed(egui::Key::Escape));
+    let mut held = list.held.take().filter(|_| !cancelled);
+    let mut heights = std::mem::take(&mut list.heights);
+    heights.resize(list.rows.len(), 0.0);
+    let font = list.font(ui.ctx(), &app.dirs, instance);
     let (mut chosen, mut change) = (None, None);
     egui::ScrollArea::vertical().id_salt("quickplay-servidores").auto_shrink(false).show(ui, |ui| {
-        for (index, server) in found {
-            ui.push_id(index, |ui| {
-                card(ui, |ui| {
-                    let right = STATS + ARROW.x + ui.spacing().item_spacing.x;
+        let handle = |index: usize| egui::Id::unique(("quickplay-server", index));
+        let slide = |index: usize| handle(index).with("slide");
+        let gap = 2.0 * ui.spacing().item_spacing.y + CARD_GAP;
+        // While one is held the others keep out of its way, each at its own place.
+        let places = held.as_mut().map(|held| {
+            let size = egui::vec2(ui.available_width(), heights.iter().map(|height| height + gap).sum());
+            let mut corner = ui.allocate_exact_size(size, egui::Sense::hover()).0.min;
+            let mut places = Vec::new();
+            for height in &heights {
+                places.push(egui::Rect::from_min_size(corner, egui::vec2(size.x, *height)));
+                corner.y += height + gap;
+            }
+            let offset = held.follow(&places, ui.input(|input| input.pointer.interact_pos()));
+            for (index, place) in places.iter_mut().enumerate() {
+                let offset = if index == held.from {
+                    offset
+                } else {
+                    ui.ctx().animate_value_with_time(slide(index), held.shift(index, heights[held.from] + gap), 0.12)
+                };
+                *place = place.translate(egui::vec2(0.0, offset));
+            }
+            ui.scroll_to_rect(places[held.from], None);
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            places
+        });
+        let from = held.as_ref().map(|held| held.from);
+        // The held one is drawn last, over the others.
+        let (above, below): (Vec<_>, Vec<_>) = found.into_iter().partition(|(index, _)| Some(*index) == from);
+        for (index, server) in below.into_iter().chain(above) {
+            let mut draw = |ui: &mut egui::Ui| {
+                let mut frame = card_frame();
+                if Some(index) == from {
+                    frame = frame.fill(theme::SURFACE_2).stroke(egui::Stroke::new(1.0, theme::PRIMARY));
+                }
+                if movable {
+                    ui.style_mut().interaction.selectable_labels = false;
+                    // The card is under its buttons, which are still clicked.
+                    let card = ui.response();
+                    if card.drag_stopped() {
+                        if let Some(Held { from, to, .. }) = held.take().filter(|held| held.to != held.from) {
+                            change = Some(Edit::Move { from, to });
+                        }
+                    } else if held.is_none() && card.dragged() {
+                        // A press alone may still be a click on a button.
+                        let pressed = ui.input(|input| input.pointer.press_origin().filter(|_| input.pointer.is_decidedly_dragging()));
+                        let top = card.rect.top();
+                        held = pressed.map(|at| Held { from: index, to: index, grip: at.y - top, top });
+                    } else if from.is_none() && card.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                }
+                let shown = frame.show(ui, |ui| {
+                    ui.set_width(ui.available_width());
                     let last = index + 1 == list.rows.len();
-                    let clicked = row(ui, ready, server.icon.as_ref(), &server.name, &server.address, right, |ui| {
-                        if let Some(to) = arrows(ui, index, last, writable && query.is_empty()) {
+                    let clicked = server_card(ui, ready, server, font, |ui| {
+                        if let Some(to) = arrows(ui, index, last, movable) {
                             change = Some(Edit::Move { from: index, to });
                         }
-                        stats(ui, server);
                     });
                     if clicked {
                         chosen = Some(server.address.clone());
                     }
-                    if let Some(status) = &server.status {
-                        ui.spacing_mut().item_spacing.y = 1.0;
-                        for line in servers::motd::lines(&status.description, 13.0) {
-                            ui.add(egui::Label::new(line).truncate());
-                        }
-                    }
                 });
-            });
+                heights[index] = shown.response.rect.height();
+            };
+            // The same id wherever the card is drawn.
+            let sense = if movable { egui::Sense::DRAG } else { egui::Sense::hover() };
+            let builder = egui::UiBuilder::new().scope_id(handle(index)).sense(sense);
+            match &places {
+                Some(places) => draw(&mut ui.new_child(builder.max_rect(places[index]))),
+                None => {
+                    // The next time one is held, the others start from their places.
+                    ui.ctx().animate_value_with_time(slide(index), 0.0, 0.0);
+                    ui.scope_builder(builder, draw);
+                    ui.add_space(gap - ui.spacing().item_spacing.y);
+                },
+            }
         }
     });
+    list.held = held;
+    list.heights = heights;
     if let Some(edit) = change {
         asked.push(list.edit(instance, edit));
     }
     chosen
 }
 
+/// A server being dragged to another place of the list.
+pub(super) struct Held {
+    from: usize,
+    /// Where it stays if it is let go now.
+    to: usize,
+    /// How far below the top of the card it was taken.
+    grip: f32,
+    /// The top of the card, as the pointer has it.
+    top: f32,
+}
+
+impl Held {
+    /// Goes with the pointer, without leaving the list. `places` is where
+    /// each card is when none is held; answers with how far from its own
+    /// this one is.
+    fn follow(&mut self, places: &[egui::Rect], pointer: Option<egui::Pos2>) -> f32 {
+        if let Some(pointer) = pointer {
+            self.top = pointer.y - self.grip;
+        }
+        let own = places[self.from];
+        let lowest = places[places.len() - 1].bottom() - own.height();
+        let top = self.top.clamp(places[0].top(), lowest.max(places[0].top()));
+        // It takes the place of a card once it is past its middle.
+        let passed_up = places[..self.from].iter().filter(|place| top < place.center().y).count();
+        let passed_down = places[self.from + 1..].iter().filter(|place| top + own.height() > place.center().y).count();
+        self.to = self.from - passed_up + passed_down;
+        top - own.top()
+    }
+
+    /// How far another card goes to leave `room` for this one.
+    fn shift(&self, index: usize, room: f32) -> f32 {
+        if (self.from + 1..=self.to).contains(&index) {
+            -room
+        } else if (self.to..self.from).contains(&index) {
+            room
+        } else {
+            0.0
+        }
+    }
+}
+
+fn card_frame() -> egui::Frame {
+    theme::card().inner_margin(Margin::same(10))
+}
+
 pub(super) fn card(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui)) {
-    theme::card().inner_margin(Margin::same(10)).show(ui, |ui| {
+    card_frame().show(ui, |ui| {
         ui.set_width(ui.available_width());
         contents(ui);
     });
-    ui.add_space(2.0);
+    ui.add_space(CARD_GAP);
 }
 
-/// The line every card has: play, picture, name over a detail, and what
-/// `right` draws, from the far end, in the `room` kept for it. True when
-/// play was clicked.
+/// The room beside the picture of a server's card, up to the arrows.
+fn beside(ui: &egui::Ui) -> f32 {
+    ui.available_width() - PLAY - LARGE - ARROW.x - 3.0 * ui.spacing().item_spacing.x
+}
+
+/// A server: play, picture, name and address over its message, and what
+/// `order` draws at the far end. True when play was clicked.
+fn server_card(ui: &mut egui::Ui, ready: bool, server: &Row, font: &servers::Font, order: impl FnOnce(&mut egui::Ui)) -> bool {
+    let gap = ui.spacing().item_spacing.x;
+    let width = beside(ui);
+    if width < MESSAGE {
+        // No room beside the picture: the message gets the whole card.
+        let clicked = row(ui, ready, server.icon.as_ref(), &server.name, &server.address, STATS + ARROW.x + gap, |ui| {
+            order(ui);
+            stats(ui, server);
+        });
+        if let Some(status) = &server.status {
+            font.show(ui, &status.description);
+        }
+        return clicked;
+    }
+    let mut clicked = false;
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), TALL), Layout::left_to_right(Align::Center), |ui| {
+        clicked = play(ui, ready, &server.name);
+        picture(ui, LARGE, server.icon.as_ref(), &server.name);
+        ui.allocate_ui_with_layout(egui::vec2(width, TALL), Layout::top_down(Align::Min), |ui| {
+            ui.set_width(width);
+            if server.status.is_none() {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(14.0);
+            }
+            title(ui, server);
+            if let Some(status) = &server.status {
+                font.show(ui, &status.description);
+            } else if server.checking {
+                ui.label(theme::muted("Consultando…", 13.0));
+            } else {
+                ui.label(theme::text("Sem resposta", 13.0).color(theme::BAD));
+            }
+        });
+        order(ui);
+    });
+    clicked
+}
+
+/// The name and the address on one line, with the players and the ping at its end.
+fn title(ui: &mut egui::Ui, server: &Row) {
+    let line = egui::vec2(ui.available_width(), TITLE);
+    ui.allocate_ui_with_layout(line, Layout::right_to_left(Align::Center), |ui| {
+        if let Some(status) = &server.status {
+            let said = format!("{}/{}  ·  {} ms", status.online, status.max, status.latency_ms);
+            ui.label(theme::text(said, 13.0).color(servers::ping_color(status.latency_ms))).on_hover_text(&status.version);
+        }
+        ui.allocate_ui_with_layout(ui.available_size(), Layout::left_to_right(Align::Center), |ui| {
+            let name = ui.painter().layout_no_wrap(server.name.clone(), theme::bold_font(15.0), theme::INK).size().x;
+            let room = egui::vec2(name.min(ui.available_width() * 0.56), line.y);
+            ui.allocate_ui_with_layout(room, Layout::left_to_right(Align::Center), |ui| {
+                ui.add(egui::Label::new(theme::bold(&server.name, 15.0)).truncate());
+            });
+            ui.add(egui::Label::new(theme::muted(&server.address, 15.0)).truncate());
+        });
+    });
+}
+
+/// Play, picture, name over a detail, and what `right` draws, from the far
+/// end, in the `room` kept for it. True when play was clicked.
 pub(super) fn row(
     ui: &mut egui::Ui,
     ready: bool,
@@ -180,19 +362,32 @@ pub(super) fn row(
     room: f32,
     right: impl FnOnce(&mut egui::Ui),
 ) -> bool {
+    sized_row(ui, PICTURE, PICTURE, ready, icon, name, detail, room, right)
+}
+
+/// [`row`] with a picture of `side` on a line of that `height`.
+#[allow(clippy::too_many_arguments)]
+fn sized_row(
+    ui: &mut egui::Ui,
+    side: f32,
+    height: f32,
+    ready: bool,
+    icon: Option<&egui::TextureHandle>,
+    name: &str,
+    detail: &str,
+    room: f32,
+    right: impl FnOnce(&mut egui::Ui),
+) -> bool {
     let mut clicked = false;
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), PICTURE), Layout::left_to_right(Align::Center), |ui| {
-        clicked = ui
-            .add_enabled(ready, |ui: &mut egui::Ui| play_button(ui, name))
-            .on_disabled_hover_text("Confira a conta e os jogos abertos no Início.")
-            .clicked();
-        picture(ui, PICTURE, icon, name);
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), height), Layout::left_to_right(Align::Center), |ui| {
+        clicked = play(ui, ready, name);
+        picture(ui, side, icon, name);
         let gap = if room > 0.0 { ui.spacing().item_spacing.x } else { 0.0 };
         let width = (ui.available_width() - room - gap).max(0.0);
-        ui.allocate_ui_with_layout(egui::vec2(width, PICTURE), Layout::top_down(Align::Min), |ui| {
+        ui.allocate_ui_with_layout(egui::vec2(width, height), Layout::top_down(Align::Min), |ui| {
             ui.set_width(width);
             ui.spacing_mut().item_spacing.y = 1.0;
-            ui.add_space(3.0);
+            ui.add_space((height - 38.0) / 2.0);
             ui.add(egui::Label::new(theme::bold(name, 15.0)).truncate());
             ui.add(egui::Label::new(theme::muted(detail, 13.0)).truncate());
         });
@@ -201,6 +396,12 @@ pub(super) fn row(
         }
     });
     clicked
+}
+
+fn play(ui: &mut egui::Ui, ready: bool, name: &str) -> bool {
+    ui.add_enabled(ready, |ui: &mut egui::Ui| play_button(ui, name))
+        .on_disabled_hover_text("Confira a conta e os jogos abertos no Início.")
+        .clicked()
 }
 
 /// The green round button with the triangle.

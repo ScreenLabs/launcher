@@ -1,8 +1,11 @@
 package com.redescreen.mod;
 
+import com.redescreen.mod.core.Feature;
+import com.redescreen.mod.core.Guards;
 import com.redescreen.mod.core.LastSession;
 import com.redescreen.mod.core.MenuGuard;
 import com.redescreen.mod.core.ModConfig;
+import com.redescreen.mod.core.Settings;
 import com.redescreen.mod.dev.DevCapture;
 import com.redescreen.mod.dev.DevOptions;
 import com.redescreen.mod.menu.ScreenMenu;
@@ -11,6 +14,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.function.UnaryOperator;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.loader.api.FabricLoader;
@@ -28,7 +32,12 @@ public final class ScreenMod implements ClientModInitializer {
 
     public static final LastSession LAST_SESSION = new LastSession();
 
+    /** Uma falha num recurso do Péricles desliga só ele. O menu tem a sua própria guarda, {@link #GUARD}. */
+    public static final Guards GUARDS = new Guards();
+
     private static final DevOptions DEV = DevOptions.from(System.getenv());
+
+    private static final SettingsStore SETTINGS = new SettingsStore();
 
     private static ModConfig config = ModConfig.DEFAULT;
 
@@ -48,6 +57,36 @@ public final class ScreenMod implements ClientModInitializer {
         return DEV;
     }
 
+    /** O que o jogador escolheu. Só a thread do jogo lê e muda. */
+    public static Settings settings() {
+        return SETTINGS.get();
+    }
+
+    /** Vale na hora; vai para o disco em {@link #saveSettings}. */
+    public static void change(UnaryOperator<Settings> change) {
+        SETTINGS.change(change);
+    }
+
+    public static void saveSettings() {
+        SETTINGS.flush();
+    }
+
+    /** Roda um pedaço de um recurso do Péricles; um erro nele desliga o recurso e o jogo segue. */
+    public static void guarded(Feature feature, String where, Runnable action) {
+        if (!GUARDS.active(feature)) return;
+
+        try {
+            action.run();
+        } catch (Exception | LinkageError error) {
+            failed(feature, where, error);
+        }
+    }
+
+    public static void failed(Feature feature, String where, Throwable cause) {
+        if (GUARDS.fail(feature, where, cause))
+            LOGGER.error("O recurso {} do Péricles falhou em {} e foi desligado até reiniciar", feature, where, cause);
+    }
+
     /** Desliga o menu do Screen até o jogo reiniciar. Só a primeira falha é registrada. */
     public static void menuFailed(String where, Throwable cause) {
         if (!GUARD.active()) return;
@@ -59,6 +98,7 @@ public final class ScreenMod implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         config = readConfig();
+        SETTINGS.load();
         DevCapture.install(DEV);
         installNet();
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {

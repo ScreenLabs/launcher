@@ -363,6 +363,17 @@ sempre:
 ]
 ```
 
+### Entrar no servidor
+
+- **Jogar no Screen** entra com o Screen da lista de servidores do jogador, se ele
+  estiver lá, e manda ao servidor o mesmo que a lista manda.
+- Um keep-alive que chega ao entrar ou mudar de servidor, no instante em que o jogo troca de
+  protocolo, derrubava a conexão com "Pipeline has no outbound protocol
+  configured". Desde a 0.4.1 a resposta espera a troca acabar. Vale para qualquer
+  servidor e qualquer jeito de entrar.
+- Quando o servidor recusa a entrada, o motivo vai para o log: "Entrada no
+  servidor recusada: …".
+
 ### Telas do servidor
 
 Desde a 0.2.0 o mod também desenha as telas que o servidor abre (loja, kits,
@@ -407,9 +418,9 @@ Use o **JDK 25** para rodar o Gradle. Cada comando compila e testa uma versão.
 
 | Minecraft | Java do jogo | Comando dentro de `mod/` | Saída |
 |---|---|---|---|
-| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.4.0.jar` |
-| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.4.0.jar` |
-| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.4.0.jar` |
+| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.4.1.jar` |
+| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.4.1.jar` |
+| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.4.1.jar` |
 
 No PowerShell, use `.\gradlew.bat` e mantenha as aspas em volta de `-Pmodern=...`.
 Troque `build` por `runClient` para abrir um cliente de desenvolvimento com o mod
@@ -483,6 +494,12 @@ a versão não sai: a release daquela versão já existe.
 O download é feito sem login, e o repositório é público.
 
 ### O que foi e o que não foi provado
+
+Na 0.4.1, a queda no fim da entrada foi provocada de propósito num mundo local
+da 1.21.11 e da 26.4.1, e a conexão caiu; com a correção, a entrada terminou nas
+três versões. A volta para a configuração, como numa troca de servidor, também caiu e
+deixou de cair. Contra um servidor falso local, o botão e a lista mandaram os mesmos
+bytes, e o motivo da recusa saiu no log.
 
 Na versão 0.4.0, um roteiro automático passou pelos recursos do Péricles no
 Windows, com `runClient`, num mundo local de cada uma das três versões. As

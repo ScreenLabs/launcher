@@ -4,6 +4,7 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.menu.Textures;
 import com.redescreen.mod.net.HelloPayload;
 import com.redescreen.mod.net.UiPayload;
+import java.util.List;
 import java.util.Optional;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -12,6 +13,7 @@ import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.C2SPlayChannelEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
+import net.fabricmc.fabric.api.client.screen.v1.Screens;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
@@ -98,6 +100,11 @@ public final class ClientApi {
     /** Um item só para desenhar. */
     public static ItemStack icon(Item item) {
         return new ItemStack(item);
+    }
+
+    /** Os botões e textos de uma tela do jogo; o que entra nesta lista aparece nela. */
+    public static List<AbstractWidget> widgets(Screen screen) {
+        return Screens.getButtons(screen);
     }
 
     public static void show(AbstractWidget widget, boolean visible) {

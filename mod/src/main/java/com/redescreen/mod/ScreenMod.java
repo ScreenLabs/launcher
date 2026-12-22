@@ -13,6 +13,7 @@ import com.redescreen.mod.dev.DevOptions;
 import com.redescreen.mod.hud.Hud;
 import com.redescreen.mod.menu.ScreenMenu;
 import com.redescreen.mod.net.ScreenNet;
+import com.redescreen.mod.panel.PauseButton;
 import com.redescreen.mod.panel.PericlesPanel;
 import com.redescreen.mod.shortcuts.ShortcutWheel;
 import com.redescreen.mod.shortcuts.WheelTip;
@@ -127,6 +128,7 @@ public final class ScreenMod implements ClientModInitializer {
         guarded(Feature.MENTION, "registrar", ChatMentions::install);
         guarded(Feature.ZOOM, "registrar", ZoomControl::install);
         guarded(Feature.PANEL, "registrar", PericlesPanel::install);
+        guarded(Feature.PANEL, "registrar no menu do Esc", PauseButton::install);
         guarded(Feature.SHORTCUTS, "registrar", ShortcutWheel::install);
         guarded(Feature.SHORTCUTS, "registrar a dica", WheelTip::install);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {

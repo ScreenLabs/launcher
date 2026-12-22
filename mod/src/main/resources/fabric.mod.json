@@ -2,8 +2,8 @@
   "schemaVersion": 1,
   "id": "screen",
   "version": "${version}",
-  "name": "Screen",
-  "description": "O menu e as telas da Rede Screen dentro do jogo.",
+  "name": "Péricles",
+  "description": "O slime da Rede Screen: menu, HUD, zoom, aviso de chat e atalhos.",
   "authors": [
     "Rede Screen"
   ],

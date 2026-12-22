@@ -2,7 +2,6 @@ package com.redescreen.mod.menu;
 
 import com.redescreen.mod.ClientApi;
 import com.redescreen.mod.ClientApi.Frame;
-import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.Chrome;
 import com.redescreen.mod.core.Ellipsis;
@@ -13,8 +12,6 @@ import com.redescreen.mod.core.Rect;
 import com.redescreen.mod.core.ServerState;
 import com.redescreen.mod.core.StatusText;
 import com.redescreen.mod.core.Surface;
-import java.io.IOException;
-import java.io.InputStream;
 import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.Font;
@@ -276,7 +273,7 @@ public final class ScreenMenu extends ClientApi.GameScreen {
 
         if (current != null && (current.key().equals(key) || Util.getMillis() < repaintAt)) return current;
 
-        if (portalSource == null) portalSource = readImage(PORTAL);
+        if (portalSource == null) portalSource = Textures.read(PORTAL);
         return TEXTURES.put("background", key, Chrome.background(layout, scale, portalSource));
     }
 
@@ -289,17 +286,8 @@ public final class ScreenMenu extends ClientApi.GameScreen {
     }
 
     private Surface logoSource() {
-        if (logoSource == null) logoSource = readImage(LOGO);
+        if (logoSource == null) logoSource = Textures.read(LOGO);
         return logoSource;
-    }
-
-    private Surface readImage(Identifier id) {
-
-        try (InputStream in = minecraft.getResourceManager().open(id); NativeImage image = NativeImage.read(in)) {
-            return Surface.of(image.getWidth(), image.getHeight(), image.getPixels());
-        } catch (IOException error) {
-            throw new IllegalStateException("Falha ao carregar " + id, error);
-        }
     }
 
     private void paintHero(Frame graphics, ServerState state) {
@@ -323,7 +311,7 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         Rect footer = layout.footer();
         int room = footer.w() - width(Fonts.Face.SMALL, copyright().getString()) - 8;
 
-        String versions = fit(Fonts.Face.SMALL, "Minecraft " + SharedConstants.getCurrentVersion().name() + " · Screen " + ScreenMod.version(), room);
+        String versions = fit(Fonts.Face.SMALL, "Minecraft " + SharedConstants.getCurrentVersion().name() + " · Péricles " + ScreenMod.version(), room);
         text(graphics, Fonts.Face.SMALL, versions, footer.x(), footer.y(), SOFT_WHITE);
     }
 

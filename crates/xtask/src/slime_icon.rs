@@ -147,10 +147,35 @@ fn ink(letter: u8) -> [u8; 3] {
 /// divides it. `None` when no base does.
 pub fn draw(size: u32) -> Option<RgbaImage> {
     let base = BASES.iter().rev().find(|base| size >= base.canvas && size.is_multiple_of(base.canvas))?;
-    Some(imageops::resize(&slime(base), size, size, imageops::FilterType::Nearest))
+    Some(imageops::resize(&slime(base, base.face), size, size, imageops::FilterType::Nearest))
 }
 
-fn slime(base: &Base) -> RgbaImage {
+/// The rows of the largest face with the eyes, closed: the lids are two smiles.
+const CLOSED_EYES: std::ops::Range<usize> = 3..10;
+const CLOSED: [&str; 7] = [
+    "HHHHHHHHHHHHHHHHHSS",
+    "HHHHHHHHHHHHHHHHHSS",
+    "HHHHHHHHHHHHHHHHHSS",
+    "HLHHHHHLHLHHHHHLHSS",
+    "HHLLLLLHHHLLLLLHHSS",
+    "HHHHHHHHHHHHHHHHHSS",
+    "HHHHHHHHHHHHHHHHHSS",
+];
+
+/// What the mod draws in the game's menu: the slime of 32 pixels with its eyes
+/// open and, to the right, closed.
+pub fn sheet() -> RgbaImage {
+    let base = &BASES[2];
+    let mut closed = base.face.to_vec();
+    closed[CLOSED_EYES].copy_from_slice(&CLOSED);
+
+    let mut sheet = RgbaImage::new(base.canvas * 2, base.canvas);
+    imageops::replace(&mut sheet, &slime(base, base.face), 0, 0);
+    imageops::replace(&mut sheet, &slime(base, &closed), i64::from(base.canvas), 0);
+    sheet
+}
+
+fn slime(base: &Base, face: &[&str]) -> RgbaImage {
     let mut picture = RgbaImage::new(base.canvas, base.canvas);
     let mut put = |x: u32, y: u32, [r, g, b]: [u8; 3]| picture.put_pixel(x, y, Rgba([r, g, b, 255]));
 
@@ -171,13 +196,13 @@ fn slime(base: &Base) -> RgbaImage {
         }
     }
 
-    let width = base.face[0].len() as u32;
+    let width = face[0].len() as u32;
     for column in 0..width {
         let top = base.top + base.steps.iter().filter(|step| column >= **step).count() as u32;
         let bottom = base.bottom - u32::from(column > width / 2);
         for y in top..=bottom {
-            let row = ((y - top) as usize).min(base.face.len() - 1);
-            let color = if y + base.skin > bottom { SHELL } else { ink(base.face[row].as_bytes()[column as usize]) };
+            let row = ((y - top) as usize).min(face.len() - 1);
+            let color = if y + base.skin > bottom { SHELL } else { ink(face[row].as_bytes()[column as usize]) };
             put(base.left + base.side + column, y, color);
         }
     }
@@ -211,7 +236,7 @@ mod tests {
     #[test]
     fn the_slime_and_its_outline_fit_every_base() {
         for base in &BASES {
-            let picture = slime(base);
+            let picture = slime(base, base.face);
             let edge = base.canvas - 1;
             let filled = picture.pixels().filter(|pixel| pixel[3] > 0).count() as u32;
             assert!(filled > base.canvas * base.canvas / 2, "{}", base.canvas);
@@ -234,5 +259,28 @@ mod tests {
     fn the_picture_in_the_launcher_is_the_one_drawn_here() {
         let shipped = image::load_from_memory(include_bytes!("../../app/assets/launcher-icon.png")).unwrap().into_rgba8();
         assert!(shipped == draw(256).unwrap(), "rode `cargo run -p xtask -- icon` de novo");
+    }
+
+    #[test]
+    fn the_sheet_has_the_same_slime_with_open_and_closed_eyes() {
+        let sheet = sheet();
+        assert_eq!(sheet.dimensions(), (64, 32));
+        let half = |x| imageops::crop_imm(&sheet, x, 0, 32, 32).to_image();
+        let (open, closed) = (half(0), half(32));
+        assert!(open == draw(32).unwrap());
+        let changed: Vec<u32> = open.enumerate_pixels().filter(|(x, y, pixel)| closed.get_pixel(*x, *y) != *pixel).map(|(_, y, _)| y).collect();
+        assert!(!changed.is_empty());
+        // The eyes are rows 3 to 9 of the face, which starts at 3 and steps down twice.
+        assert!(changed.iter().all(|y| (6..=14).contains(y)));
+    }
+
+    #[test]
+    fn the_art_in_the_mod_is_the_one_drawn_here() {
+        let shipped = |name: &str| {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mod/src/main/resources/assets/screen").join(name);
+            image::open(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())).into_rgba8()
+        };
+        assert!(shipped("icon.png") == draw(128).unwrap(), "rode `cargo run -p xtask -- mod-art` de novo");
+        assert!(shipped("textures/gui/pericles.png") == sheet(), "rode `cargo run -p xtask -- mod-art` de novo");
     }
 }

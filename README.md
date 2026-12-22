@@ -58,14 +58,12 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   para restaurar o original.
 - A aba **Jogo rápido** é a primeira de cada instância: mundos de um lado,
   servidores do outro, cada um com busca e um botão que abre o jogo direto
-  nele (a partir do Minecraft 1.20; antes disso o jogo abre no menu). Em cima
-  ficam o tempo da sessão atual e o total jogado.
+  nele (a partir do Minecraft 1.20; antes disso o jogo abre no menu). Cada
+  servidor mostra a mensagem dele com a fonte do jogo, os jogadores e o ping.
+  Com o jogo fechado, arraste um servidor ou use as setas para mudar a ordem.
+  A lista é a mesma do menu Multijogador do Minecraft, que é onde se adiciona,
+  edita ou remove um servidor. Em cima ficam o tempo da sessão atual e o total jogado.
   A contagem começa na versão 0.5.4 e o total é salvo quando o jogo fecha.
-- Em **Servidores**, busque pelo nome ou endereço, consulte a mensagem do
-  servidor, a quantidade de jogadores e o ping. Use **Entrar** para abrir o
-  jogo com conexão direta nas versões com Quick Play. Com o jogo fechado,
-  use **Adicionar**, o menu **Opções** para editar ou remover e as setas para
-  mudar a ordem. A lista é a mesma do menu Multijogador do Minecraft.
 - Uma instância pode ser de qualquer release do Minecraft a partir da 1.19 que
   o Fabric marca como estável. Ligue **Mostrar snapshots** na janela de criar
   para ver também snapshots, pre-releases e release candidates com Fabric. O pack da rede só entra nas versões que ele
@@ -127,7 +125,7 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   não baixou, aparece com a inicial do nome.
 - Nas instâncias da rede, coloca a Rede Screen na lista de servidores sem mexer
   nos outros. O jogo abre no menu: só entra direto num servidor ou mundo quando
-  você clica nele no Jogo rápido ou em Servidores.
+  você clica nele no Início ou no Jogo rápido.
 - Ao clicar em Jogar, abre a aba **Log ao vivo** da instância: mostra o preparo e
   depois o que o jogo escreve na hora. O log fica lá depois que o jogo fecha.
 - **Skins**, no menu, mostra a skin e as capas da conta Microsoft selecionada num

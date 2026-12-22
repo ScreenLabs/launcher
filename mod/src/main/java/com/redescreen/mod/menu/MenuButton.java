@@ -13,8 +13,6 @@ import net.minecraft.network.chat.Component;
 /** Um botão do jogo (foco, teclado, narração, som) com o desenho do painel. */
 public final class MenuButton extends com.redescreen.mod.ClientApi.GameButton {
 
-    private static final int SIDE_PADDING = 6;
-
     private final ButtonHost host;
 
     private final Chrome.Look look;
@@ -54,7 +52,7 @@ public final class MenuButton extends com.redescreen.mod.ClientApi.GameButton {
         Font font = host.font();
         Fonts.Face face = look == Chrome.Look.PLAY ? Fonts.Face.BOLD : Fonts.Face.BODY;
         int ink = look == Chrome.Look.PLAY ? Paint.ON_INK : Paint.INK;
-        String label = Ellipsis.fit(getMessage().getString(), text -> Fonts.width(font, face, scale, text), width - SIDE_PADDING * 2);
+        String label = Ellipsis.fit(getMessage().getString(), text -> Fonts.width(font, face, scale, text), Chrome.labelRoom(width));
         int labelWidth = Fonts.width(font, face, scale, label);
 
         Fonts.draw(graphics, host.textures(), font, face, scale, label, getX() + (width - labelWidth) / 2,

@@ -74,4 +74,11 @@ class ChromeTest {
         assertEquals(Paint.PRIMARY, Chrome.chip(60, 15, 2, true, false).get(60, 15));
         assertNotEquals(Paint.PRIMARY, Chrome.chip(60, 15, 2, false, false).get(60, 15));
     }
+
+    /** O − e o + do zoom moram em botões de 16: a margem de um botão comum apagaria a letra. */
+    @Test
+    void a_small_button_still_has_room_for_one_letter() {
+        assertTrue(Chrome.labelRoom(16) >= 10, "16 -> " + Chrome.labelRoom(16));
+        assertEquals(88, Chrome.labelRoom(100));
+    }
 }

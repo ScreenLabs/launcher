@@ -12,6 +12,8 @@ public final class Chrome {
 
     static final int BUTTON_RADIUS = 5;
 
+    private static final int LABEL_PADDING = 6;
+
     private static final int PLAY_HOVER = 0xFFFFC661;
 
     private static final int QUIET_HOVER = 0xEA393A43;
@@ -21,6 +23,11 @@ public final class Chrome {
     private static final int CARD_RADIUS = 10;
 
     private Chrome() {
+    }
+
+    /** Quanto da largura de um botão o texto pode ocupar. A margem encolhe nos botões de uma letra só. */
+    public static int labelRoom(int width) {
+        return width - 2 * Math.min(LABEL_PADDING, width / 8);
     }
 
     /** A maior escala, até a pedida, em que a imagem ainda cabe em {@link Surface#MAX_SIDE}. */

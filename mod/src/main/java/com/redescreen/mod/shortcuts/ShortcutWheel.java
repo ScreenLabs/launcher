@@ -82,7 +82,8 @@ public final class ShortcutWheel extends StyledScreen {
         }
 
         String middle = shortcuts.isEmpty() ? NOTHING : picked < 0 ? "Atalhos" : "/" + shortcuts.get(picked).command();
-        centred(graphics, Fonts.Face.SMALL, middle, new Rect(width / 2 - 80, height / 2 - 8, 160, 16), Paint.INK);
+        // Embaixo da mira do jogo, que continua aparecendo atrás da roda.
+        centred(graphics, Fonts.Face.SMALL, middle, new Rect(width / 2 - 80, height / 2 + 8, 160, 16), Paint.INK);
     }
 
     private Rect slot(int index) {

@@ -32,7 +32,8 @@ public final class Textures {
 
     private final Map<String, Entry> slots = new HashMap<>();
 
-    private int serial;
+    /** De todas as telas juntas: com o mesmo nome, fechar uma soltaria a imagem da outra. */
+    private static int serial;
 
     /** A imagem desta chave, pintada só na primeira vez. */
     public Entry get(String key, Supplier<Surface> painter) {

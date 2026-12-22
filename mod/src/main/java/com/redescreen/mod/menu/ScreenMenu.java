@@ -151,7 +151,7 @@ public final class ScreenMenu extends ClientApi.GameScreen implements ButtonHost
         Component blocked = multiplayerDisabledReason();
         Tooltip blockedTip = blocked == null ? null : Tooltip.create(blocked);
 
-        play = MenuButton.big(this, layout.play(), Component.literal("Jogar na Screen"), Icon.SWORD, this::invitation, this::play);
+        play = MenuButton.big(this, layout.play(), Component.literal("Jogar no Screen"), Icon.SWORD, this::invitation, this::play);
         play.active = blocked == null;
         play.setTooltip(blockedTip);
         addRenderableWidget(play);
@@ -331,7 +331,7 @@ public final class ScreenMenu extends ClientApi.GameScreen implements ButtonHost
         return true;
     }
 
-    /** O portal da Screen, para pintar com ele. */
+    /** O portal do Screen, para pintar com ele. */
     public static Surface portal() {
         if (portalSource == null) portalSource = Textures.read(PORTAL);
 

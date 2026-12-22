@@ -1,4 +1,4 @@
-//! Launcher da Rede Screen.
+//! Launcher do Screen.
 //!
 //! Sem argumentos abre a janela. Com um comando (`ping`, `mods`, `prepare`,
 //! `launch`) faz o mesmo trabalho pelo terminal, o que serve para testar o

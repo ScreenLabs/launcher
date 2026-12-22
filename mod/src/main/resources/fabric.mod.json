@@ -3,7 +3,7 @@
   "id": "screen",
   "version": "${version}",
   "name": "Péricles",
-  "description": "O slime da Rede Screen: menu, HUD, zoom, aviso de chat e atalhos.",
+  "description": "O slime do Screen: menu, HUD, zoom, aviso de chat e atalhos.",
   "authors": [
     "Rede Screen"
   ],

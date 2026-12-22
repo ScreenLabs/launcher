@@ -28,7 +28,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
 
 /**
- * A roda de comandos da Rede Screen. Fica aberta enquanto a tecla está
+ * A roda de comandos do Screen. Fica aberta enquanto a tecla está
  * pressionada; soltar sobre uma opção manda o comando dela, e soltar no meio ou
  * apertar Esc não manda nada.
  */
@@ -53,7 +53,7 @@ public final class ShortcutWheel extends StyledScreen {
     private int lit = -1;
 
     private ShortcutWheel(List<Shortcut> shortcuts, List<Boolean> available) {
-        super(Component.literal("Atalhos da Screen"), null, Feature.SHORTCUTS);
+        super(Component.literal("Atalhos do Screen"), null, Feature.SHORTCUTS);
         this.shortcuts = available.contains(true) ? shortcuts : List.of();
         this.available = available;
     }

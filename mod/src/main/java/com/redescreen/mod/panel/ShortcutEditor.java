@@ -153,7 +153,7 @@ public final class ShortcutEditor extends StyledScreen {
         add = button(layout.add(), drafts.size() < Shortcut.MAX ? "Adicionar" : "Máximo: " + Shortcut.MAX, Chrome.Look.QUIET, this::add);
         reset = button(layout.reset(), RESET, Chrome.Look.QUIET, this::reset);
         button(layout.done(), "Pronto", Chrome.Look.PLAY, this::onClose);
-        keyLine = new KeyLine(this, choice, layout.key(), Keys.SHORTCUTS, "atalhos", "na Rede Screen");
+        keyLine = new KeyLine(this, choice, layout.key(), Keys.SHORTCUTS, "atalhos", "no Screen");
         addRenderableWidget(keyLine.cap());
 
         fill();

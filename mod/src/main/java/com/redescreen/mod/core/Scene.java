@@ -1,7 +1,7 @@
 package com.redescreen.mod.core;
 
 /**
- * O fundo do menu, na resolução da janela: o portal da Screen em pé num chão de
+ * O fundo do menu, na resolução da janela: o portal do Screen em pé num chão de
  * blocos, escuro atrás da coluna e do rodapé, com a sombra de quem está no chão.
  */
 public final class Scene {

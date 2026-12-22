@@ -16,7 +16,7 @@ import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.resources.Identifier;
 import net.minecraft.util.Util;
 
-/** "Segure" a tecla "para os atalhos", por alguns segundos ao entrar na Rede Screen, até o jogador usar a roda uma vez. */
+/** "Segure" a tecla "para os atalhos", por alguns segundos ao entrar no Screen, até o jogador usar a roda uma vez. */
 public final class WheelTip {
 
     private static final String HOLD = "Segure";

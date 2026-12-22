@@ -120,8 +120,8 @@ public final class PericlesPanel extends StyledScreen {
                 () -> ScreenMod.settings().mentionSound(),
                 on -> ScreenMod.change(settings -> settings.withMentionSound(on))));
 
-        knob(3, Feature.SHORTCUTS, "Atalhos da Screen", Settings::shortcuts, Settings::withShortcuts);
-        wheelLine = line(3, Feature.SHORTCUTS, Keys.SHORTCUTS, "atalhos", "na Rede Screen");
+        knob(3, Feature.SHORTCUTS, "Atalhos do Screen", Settings::shortcuts, Settings::withShortcuts);
+        wheelLine = line(3, Feature.SHORTCUTS, Keys.SHORTCUTS, "atalhos", "no Screen");
         enabled(Feature.SHORTCUTS, button(layout.edit(), "Editar", Chrome.Look.QUIET, null, this::edit));
 
         enabled(Feature.HUD, button(layout.arrange(), "Arrumar", Chrome.Look.QUIET, Icon.MOVE, this::arrange));
@@ -223,7 +223,7 @@ public final class PericlesPanel extends StyledScreen {
         card(graphics, 0, Feature.HUD, Icon.HUD, "HUD na tela", null, "Escolha o que aparece no jogo");
         card(graphics, 1, Feature.ZOOM, Icon.ZOOM, "Zoom", zoomLine, "");
         card(graphics, 2, Feature.MENTION, Icon.BELL, "Aviso de chat", null, "Quando citarem o seu nick");
-        card(graphics, 3, Feature.SHORTCUTS, Icon.COMPASS, "Atalhos da Screen", wheelLine, "");
+        card(graphics, 3, Feature.SHORTCUTS, Icon.COMPASS, "Atalhos do Screen", wheelLine, "");
 
         Rect factor = layout.factor();
         String times = Zoom.text(ScreenMod.settings().zoomFactor());

@@ -1,6 +1,6 @@
 package com.redescreen.mod.core;
 
-/** As cores do Péricles (ARGB): o laranja da Screen sobre cinzas quase pretos. */
+/** As cores do Péricles (ARGB): o laranja do Screen sobre cinzas quase pretos. */
 public final class Paint {
 
     public static final int BG = 0xFF0C0C0E;

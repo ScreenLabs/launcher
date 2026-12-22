@@ -8,6 +8,7 @@ import com.redescreen.mod.core.ModConfig;
 import com.redescreen.mod.core.Settings;
 import com.redescreen.mod.dev.DevCapture;
 import com.redescreen.mod.dev.DevOptions;
+import com.redescreen.mod.hud.Hud;
 import com.redescreen.mod.menu.ScreenMenu;
 import com.redescreen.mod.net.ScreenNet;
 import java.io.IOException;
@@ -101,6 +102,7 @@ public final class ScreenMod implements ClientModInitializer {
         SETTINGS.load();
         DevCapture.install(DEV);
         installNet();
+        guarded(Feature.HUD, "registrar", Hud::install);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
             ServerData server = client.getCurrentServer();
 

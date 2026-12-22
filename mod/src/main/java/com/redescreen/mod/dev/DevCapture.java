@@ -6,7 +6,9 @@ import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.proto.ProtocolException;
 import com.redescreen.mod.core.proto.UiOpen;
 import com.redescreen.mod.core.proto.Wire;
+import com.redescreen.mod.hud.HudEditor;
 import com.redescreen.mod.menu.ScreenMenu;
+import com.redescreen.mod.panel.PericlesPanel;
 import com.redescreen.mod.ui.ServerScreen;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -96,8 +98,15 @@ public final class DevCapture {
 
         steady = 0;
         if (options.preview() != null) openPreview(minecraft);
+        else if (options.open() != null) openOwn(minecraft, screen);
         else if (options.clicks().isEmpty()) shoot(minecraft);
         else click(screen);
+    }
+
+    /** Uma tela do Péricles por cima do menu; daí em diante segue como a prévia. */
+    private void openOwn(Minecraft minecraft, Screen menu) {
+        previewOpen = true;
+        ClientApi.open(minecraft, options.open().equals("hud") ? new HudEditor(menu) : new PericlesPanel(menu));
     }
 
     private void openPreview(Minecraft minecraft) {

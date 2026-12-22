@@ -96,4 +96,12 @@ class DevOptionsTest {
         assertEquals(List.of(), DevOptions.from(Map.of("SCREEN_MOD_ACT", " ")).acts());
         assertEquals(List.of(), DevOptions.from(Map.of()).acts());
     }
+
+    @Test
+    void only_known_screens_can_be_opened() {
+        assertEquals("panel", DevOptions.parseOpen("panel"));
+        assertEquals("hud", DevOptions.parseOpen(" HUD "));
+        for (String bad : new String[] { null, "", "x" }) assertNull(DevOptions.parseOpen(bad), bad);
+        assertEquals("panel", DevOptions.from(Map.of("SCREEN_MOD_OPEN", "panel")).open());
+    }
 }

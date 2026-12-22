@@ -287,15 +287,17 @@ usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
   o [mod do Screen](#o-mod) entra, a partir das Releases deste repositório.
   O endereço precisa ser `https`, público e fixo para aquele arquivo: o
   launcher confere o SHA-1 e recusa arquivos diferentes. A cada release, o CI
-  gera uma entrada `Screen` para cada versão do jogo a partir do pack base.
+  gera uma entrada `Péricles` para cada versão do jogo a partir do pack base.
 - Os mods do Modrinth são sempre baixados de lá na máquina do jogador. O `.jar`
   do Simple Voice Chat não pode ser redistribuído (licença "All Rights
   Reserved"), então ele nunca entra no repositório nem no executável.
 
 ## O mod
 
-A pasta [`mod/`](mod) tem um mod de Fabric para **1.21.11, 26.4 e 26.4.1** que
-troca o menu principal por uma vista do portal da Rede Screen em tela cheia.
+A pasta [`mod/`](mod) tem um mod de Fabric para **1.21.11, 26.4 e 26.4.1**, o
+Péricles. Ele troca o menu principal por uma vista do portal da Rede Screen em
+tela cheia e traz recursos para usar durante o jogo. Por dentro o id continua
+`screen`, e os jars, `screen-<versão>.jar`.
 
 - **Jogar no Screen** conecta direto no servidor, com o pack de texturas do
   servidor já aceito.
@@ -309,9 +311,41 @@ troca o menu principal por uma vista do portal da Rede Screen em tela cheia.
   padrão e o mod não tenta de novo até reiniciar. O erro fica no log com "O menu
   do Screen falhou".
 
-O endereço e o nome do servidor ficam em
+O endereço, o nome do servidor e os atalhos ficam em
 [`mod/src/main/resources/screen.json`](mod/src/main/resources/screen.json),
 dentro do jar. O mod inclui as fontes, o logo e a imagem do portal.
+
+### Recursos do Péricles
+
+O slime mora no menu, ao lado da skin: pisca, pula no clique e fala. O botão
+**Péricles** (ou Shift direito, durante o jogo) abre o painel que liga, desliga
+e ajusta o resto, em qualquer mundo ou servidor:
+
+| Recurso | Como usar | Começa |
+|---|---|---|
+| HUD | FPS, ping, coordenadas, armadura, efeitos e teclas; **Arrumar o HUD** abre um editor para arrastar cada peça | desligado |
+| Zoom | segure C; a roda do mouse vai de 2x a 10x e o mouse fica mais lento junto | ligado, 4x |
+| Aviso de chat | destaca o seu nick e toca um som quando alguém cita você; a sua própria mensagem e os avisos do jogo não contam | ligado |
+| Atalhos da Screen | segure Z na Rede Screen, aponte e solte; soltar no meio ou Esc não manda nada | ligado |
+
+- As teclas são trocadas em Opções, Controles, na categoria **Péricles**.
+- O HUD some com F1, com o F3 aberto e fora de um mundo. As coordenadas também
+  somem quando o servidor pede para escondê-las do F3.
+- As escolhas ficam em `config/pericles.json`, na pasta da instância. Campo
+  errado ou número fora da faixa vale o padrão.
+- Se um recurso der erro, só ele é desligado até reiniciar. O painel mostra
+  "Falhou; volta ao reiniciar o jogo" e o log diz "O recurso … do Péricles
+  falhou".
+
+Os atalhos ficam no `screen.json`, no máximo oito, com o nome (até 16 letras) e
+o comando. A roda só mostra os comandos que o servidor atual oferece ao jogador:
+
+```json
+"shortcuts": [
+  { "label": "Spawn", "command": "spawn" },
+  { "label": "Loja", "command": "loja" }
+]
+```
 
 ### Telas do servidor
 
@@ -357,9 +391,9 @@ Use o **JDK 25** para rodar o Gradle. Cada comando compila e testa uma versão.
 
 | Minecraft | Java do jogo | Comando dentro de `mod/` | Saída |
 |---|---|---|---|
-| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.3.1.jar` |
-| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.3.1.jar` |
-| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.3.1.jar` |
+| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.4.0.jar` |
+| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.4.0.jar` |
+| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.4.0.jar` |
 
 No PowerShell, use `.\gradlew.bat` e mantenha as aspas em volta de `-Pmodern=...`.
 Troque `build` por `runClient` para abrir um cliente de desenvolvimento com o mod
@@ -387,8 +421,8 @@ já instala nessa versão.
 
 Para olhar o menu sem clicar em nada, o mod lê estas variáveis de ambiente. As
 quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; `SCREEN_MOD_SERVER` e
-`SCREEN_MOD_BREAK` valem sozinhas, em qualquer jogo aberto com elas; as quatro
-últimas abrem uma tela do servidor sem servidor nenhum:
+`SCREEN_MOD_BREAK` valem sozinhas, em qualquer jogo aberto com elas; de
+`SCREEN_MOD_PREVIEW` a `SCREEN_MOD_ACT`, abrem uma tela do servidor sem servidor nenhum:
 
 | Variável | O que faz |
 |---|---|
@@ -402,6 +436,7 @@ quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; `SCREEN_MOD_SERVER` e
 | `SCREEN_MOD_SCROLL=<pixels>` | rola a prévia antes da captura |
 | `SCREEN_MOD_HOVER=<x>,<y>` | pinta a prévia como se o mouse estivesse nesse ponto (em pixels de GUI), para ver destaque e tooltip na captura |
 | `SCREEN_MOD_ACT=<passos>` | passos dados na prévia antes dos cliques, separados por vírgula: `esc` aperta Esc, `cover` põe outra tela por cima, `back` devolve a prévia (como uma dialog faz ao fechar), `replace` redesenha com o token seguinte |
+| `SCREEN_MOD_OPEN=panel\|hud` | com `SCREEN_MOD_SHOT`, abre o painel do Péricles ou o editor do HUD por cima do menu, antes dos cliques |
 
 No build de desenvolvimento do launcher, `SCREEN_FAKE_NAME=<nick>` troca o nome
 da sessão de `--fake-session`. Exemplo, com o servidor apontado para um

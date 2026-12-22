@@ -19,8 +19,9 @@ import java.util.regex.Pattern;
  * @param preview   arquivo com uma mensagem "abrir" do servidor, aberta por cima do menu, ou {@code null}
  * @param scroll    quantos pixels de GUI rolar a prévia para baixo antes dos cliques
  * @param hover     onde fingir que o mouse está na prévia (pixels de GUI), ou {@code null}
+ * @param open      tela do Péricles aberta por cima do menu antes dos cliques ({@code panel} ou {@code hud}), ou {@code null}
  */
-public record DevOptions(String shot, Window window, boolean breakMenu, String server, List<Click> clicks, boolean returning, String preview, int scroll, Click hover, List<String> acts) {
+public record DevOptions(String shot, Window window, boolean breakMenu, String server, List<Click> clicks, boolean returning, String preview, int scroll, Click hover, List<String> acts, String open) {
 
     public record Window(int width, int height, int scale) {
     }
@@ -33,6 +34,8 @@ public record DevOptions(String shot, Window window, boolean breakMenu, String s
     private static final int MAX_SCROLL = 100_000;
 
     private static final List<String> ACTS = List.of("esc", "cover", "back", "replace");
+
+    private static final List<String> SCREENS = List.of("panel", "hud");
 
     private static final Pattern WINDOW = Pattern.compile("(\\d{1,5})x(\\d{1,5})@(\\d)");
 
@@ -51,7 +54,7 @@ public record DevOptions(String shot, Window window, boolean breakMenu, String s
         preview = preview == null || preview.isBlank() ? null : preview.trim();
 
         return new DevOptions(shot, window == null ? null : parseWindow(window), "1".equals(env.get("SCREEN_MOD_BREAK")), server,
-                clicks == null ? List.of() : parseClicks(clicks), "1".equals(env.get("SCREEN_MOD_RETURNING")), preview, parseScroll(env.get("SCREEN_MOD_SCROLL")), parseHover(env.get("SCREEN_MOD_HOVER")), parseActs(env.get("SCREEN_MOD_ACT")));
+                clicks == null ? List.of() : parseClicks(clicks), "1".equals(env.get("SCREEN_MOD_RETURNING")), preview, parseScroll(env.get("SCREEN_MOD_SCROLL")), parseHover(env.get("SCREEN_MOD_HOVER")), parseActs(env.get("SCREEN_MOD_ACT")), parseOpen(env.get("SCREEN_MOD_OPEN")));
     }
 
     /** {@code "<largura>x<altura>@<escala>"}; qualquer outra coisa é {@code null}. */
@@ -94,6 +97,15 @@ public record DevOptions(String shot, Window window, boolean breakMenu, String s
         }
 
         return List.copyOf(acts);
+    }
+
+    /** {@code "panel"} ou {@code "hud"}; qualquer outra coisa é {@code null}. */
+    public static String parseOpen(String text) {
+        if (text == null) return null;
+
+        String screen = text.trim().toLowerCase(java.util.Locale.ROOT);
+
+        return SCREENS.contains(screen) ? screen : null;
     }
 
     /** Um número de 0 a 100000; qualquer outra coisa é 0. */

@@ -1,5 +1,6 @@
 package com.redescreen.mod;
 
+import com.redescreen.mod.chat.ChatMentions;
 import com.redescreen.mod.core.Feature;
 import com.redescreen.mod.core.Guards;
 import com.redescreen.mod.core.LastSession;
@@ -105,6 +106,7 @@ public final class ScreenMod implements ClientModInitializer {
         installNet();
         guarded(Feature.PANEL, "registrar as teclas", Keys::install);
         guarded(Feature.HUD, "registrar", Hud::install);
+        guarded(Feature.MENTION, "registrar", ChatMentions::install);
         guarded(Feature.ZOOM, "registrar", ZoomControl::install);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
             ServerData server = client.getCurrentServer();

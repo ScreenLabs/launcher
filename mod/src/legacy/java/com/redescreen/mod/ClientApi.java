@@ -4,6 +4,8 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.menu.Textures;
 import com.redescreen.mod.net.HelloPayload;
 import com.redescreen.mod.net.UiPayload;
+import java.util.Optional;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.C2SPlayChannelEvents;
@@ -25,6 +27,7 @@ import net.minecraft.client.renderer.texture.DynamicTexture;
 import net.minecraft.client.resources.sounds.SimpleSoundInstance;
 import net.minecraft.client.resources.sounds.SoundInstance;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvent;
 import net.minecraft.world.item.ItemStack;
@@ -48,6 +51,14 @@ public final class ClientApi {
 
     public static KeyEvent escape() {
         return new KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE, 0, 0);
+    }
+
+    /** Cada trecho do texto com o estilo que ele tem na tela. */
+    public static void visit(Component text, BiConsumer<Style, String> visitor) {
+        text.visit((style, part) -> {
+            visitor.accept(style, part);
+            return Optional.empty();
+        }, Style.EMPTY);
     }
 
     public static void registerKey(KeyMapping key) {

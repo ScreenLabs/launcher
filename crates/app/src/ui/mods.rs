@@ -8,7 +8,7 @@ use launcher::{
     backend::Command,
     loader::Loader,
     mods::{IRIS_PROJECT, Kind, Lock, LockEntry, Source, pack_key, same_title},
-    pack::PackModSource,
+    pack::{PackModSource, SCREEN_MOD_NAME},
 };
 use schema::modrinth::ModrinthHit;
 
@@ -206,7 +206,7 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
             () => Some("usado por outro mod"),
         };
         rows.push(Row {
-            title: entry.title.clone(),
+            title: shown(&entry.key(), &entry.title).into(),
             detail: joined(&entry.version_number, why),
             on: !entry.disabled,
             item: item(entry, added || of_the_pack),
@@ -216,7 +216,7 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
     let conflicts = lock.into_iter().flat_map(|lock| &lock.conflicts).filter(|entry| entry.kind == kind);
     for entry in conflicts {
         let detail = format!("já existe um arquivo seu com esse nome em {}/, fiquei com o seu", kind.folder());
-        rows.push(Row { title: entry.title.clone(), detail, on: false, item: item(entry, true) });
+        rows.push(Row { title: shown(&entry.key(), &entry.title).into(), detail, on: false, item: item(entry, true) });
     }
 
     // Asked for and not installed.
@@ -239,7 +239,7 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
                 PackModSource::Modrinth { modrinth, .. } => modrinth,
                 PackModSource::Url { .. } => &key,
             };
-            rows.push(waiting(icon, &key, wanted.label(), "baixa na primeira vez que você jogar", !extras.disabled.contains(&key)));
+            rows.push(waiting(icon, &key, shown(&key, wanted.label()), "baixa na primeira vez que você jogar", !extras.disabled.contains(&key)));
         }
     }
 
@@ -253,6 +253,11 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
     }
     rows.sort_by_cached_key(|row| row.title.to_lowercase());
     rows
+}
+
+/// What a mod is called on the screen: its title, except for Screen's own.
+fn shown<'a>(key: &str, title: &'a str) -> &'a str {
+    if key.strip_prefix("url:") == Some(SCREEN_MOD_NAME) { "Péricles" } else { title }
 }
 
 fn item(entry: &LockEntry, removable: bool) -> Item {
@@ -627,6 +632,24 @@ mod tests {
         let (harness, _) = content(|_| {});
         text(&harness, "Rede Screen");
         text(&harness, "Fabric 1.21.11");
+    }
+
+    #[test]
+    fn the_screen_mod_is_shown_as_pericles_and_kept_under_its_old_name() {
+        // Before the first play, straight from the pack.
+        let (harness, _) = content(|_| {});
+        text(&harness, "Péricles");
+        assert_eq!(count(&harness, "Screen"), 0);
+
+        // Installed, whatever the lock calls it.
+        let (mut harness, asked) = content(|app| {
+            app.model.lock = Some(lock(vec![LockEntry { from_pack: true, ..entry(Kind::Mod, "url:screen-0.1.0.jar", "Screen", "screen-0.1.0.jar") }]));
+        });
+        text(&harness, "Péricles");
+        assert_eq!(count(&harness, "Screen"), 0);
+        button(&harness, "Excluir Péricles").click();
+        harness.run_steps(2);
+        assert!(format!("{:?}", asked.borrow()).contains("url:Screen"), "{:?}", asked.borrow());
     }
 
     #[test]

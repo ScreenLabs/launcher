@@ -1416,6 +1416,16 @@ mod tests {
         assert_ne!(inputs(&pack, extras, "1.21.11"), inputs(&pack, Extras::default(), "1.21.11"));
     }
 
+    /// Every released launcher keeps the player's choice about the Screen mod
+    /// under this name: another one in the pack would install it again.
+    #[test]
+    fn the_real_pack_keeps_the_name_that_choices_were_saved_under() {
+        let extras = Extras { removed: &["url:Screen".to_string()], ..Extras::default() };
+        let pack = Pack::embedded();
+        assert!(direct_entries(&pack, Loader::Fabric, "1.21.11").iter().any(|entry| entry.is_in(extras.removed)));
+        assert!(pack.mods_for("1.21.11").any(|wanted| pack_key(wanted) == "url:Screen"));
+    }
+
     #[test]
     fn the_same_mod_from_the_two_sites_goes_in_once() {
         let mut theirs = version("9", "release");

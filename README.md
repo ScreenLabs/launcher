@@ -287,7 +287,9 @@ usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
   o [mod do Screen](#o-mod) entra, a partir das Releases deste repositório.
   O endereço precisa ser `https`, público e fixo para aquele arquivo: o
   launcher confere o SHA-1 e recusa arquivos diferentes. A cada release, o CI
-  gera uma entrada `Péricles` para cada versão do jogo a partir do pack base.
+  gera uma entrada `Screen` para cada versão do jogo a partir do pack base. Esse
+  nome não muda, porque é por ele que o launcher lembra quem tirou ou desligou o
+  mod; na tela, o jogador vê **Péricles**.
 - Os mods do Modrinth são sempre baixados de lá na máquina do jogador. O `.jar`
   do Simple Voice Chat não pode ser redistribuído (licença "All Rights
   Reserved"), então ele nunca entra no repositório nem no executável.

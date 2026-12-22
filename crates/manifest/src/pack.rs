@@ -9,8 +9,10 @@ pub const SUPPORTED_FORMAT: u32 = 1;
 /// hands read it, so the address and its format 1 are a contract.
 pub const PACK_URL: &str = "https://github.com/ScreenLabs/launcher/releases/download/pack/screen.json";
 
-/// The name, in the pack, of the entry that is Screen's own mod.
-pub const SCREEN_MOD_NAME: &str = "Péricles";
+/// The name, in the pack, of the entry that is Screen's own mod. Players see
+/// Péricles; this one never changes, because what each player removed or turned
+/// off is saved under it.
+pub const SCREEN_MOD_NAME: &str = "Screen";
 
 /// Reads the pack from another address. Development builds only.
 pub const PACK_URL_ENV: &str = "SCREEN_PACK_URL";
@@ -268,7 +270,7 @@ mod tests {
                 "url": "https://example.com/screen-0.1.0.jar",
                 "sha1": "0123456789abcdef0123456789abcdef01234567",
                 "filename": "screen-0.1.0.jar",
-                "name": "Péricles",
+                "name": "Screen",
                 "version": "0.1.0",
                 "minecraft": ["1.21.11"]
             });
@@ -331,7 +333,7 @@ mod tests {
     #[test]
     fn embedded_pack_ships_the_screen_mod_from_its_github_release() {
         let pack = Pack::embedded();
-        let screen = pack.mods.iter().find(|m| m.label() == "Péricles").expect("mod Screen no pack");
+        let screen = pack.mods.iter().find(|m| m.label() == "Screen").expect("mod Screen no pack");
         let PackModSource::Url { url, filename, version, .. } = &screen.source else { panic!("o mod Screen vem por endereço direto") };
 
         let version = version.as_deref().expect("versão declarada");
@@ -357,20 +359,20 @@ mod tests {
 
         let after = before.clone().with_screen_mod("0.2.0", SHA1, "1.21.11").unwrap();
 
-        let screen = after.mods.iter().find(|m| m.label() == "Péricles").unwrap();
+        let screen = after.mods.iter().find(|m| m.label() == "Screen").unwrap();
         assert_eq!(
             screen.source,
             PackModSource::Url {
                 url: "https://github.com/ScreenLabs/launcher/releases/download/mod-0.2.0/screen-0.2.0.jar".into(),
                 sha1: SHA1.into(),
                 filename: "screen-0.2.0.jar".into(),
-                name: Some("Péricles".into()),
+                name: Some("Screen".into()),
                 version: Some("0.2.0".into()),
             }
         );
         assert_eq!(screen.minecraft, ["1.21.11"]);
 
-        let others = |pack: &Pack| pack.mods.iter().filter(|m| m.label() != "Péricles").cloned().collect::<Vec<_>>();
+        let others = |pack: &Pack| pack.mods.iter().filter(|m| m.label() != "Screen").cloned().collect::<Vec<_>>();
         assert_eq!(others(&after), others(&before));
         assert_eq!((&after.server, &after.versions, &after.default_version), (&before.server, &before.versions, &before.default_version));
 
@@ -396,7 +398,7 @@ mod tests {
     #[test]
     fn a_base_without_the_screen_mod_is_refused() {
         let mut pack = Pack::embedded();
-        pack.mods.retain(|m| m.label() != "Péricles");
+        pack.mods.retain(|m| m.label() != "Screen");
 
         let result = pack.with_screen_mod("0.2.0", SHA1, "1.21.11");
 

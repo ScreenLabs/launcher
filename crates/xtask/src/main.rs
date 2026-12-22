@@ -220,7 +220,7 @@ mod tests {
         for mc in ["1.21.11", "26.4", "26.4.1"] {
             let active = || published.mods.iter().filter(|entry| entry.applies_to(mc));
             assert_eq!(active().filter(|entry| entry.label() == "fabric-api").count(), 1);
-            let screen: Vec<_> = active().filter(|entry| entry.label() == "Péricles").collect();
+            let screen: Vec<_> = active().filter(|entry| entry.label() == "Screen").collect();
             assert_eq!(screen.len(), 1);
             let PackModSource::Url { filename, url, .. } = &screen[0].source else { panic!() };
             assert!(url.ends_with(filename));

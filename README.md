@@ -51,6 +51,15 @@ The code of the sign-in is in [`crates/auth`](crates/auth) and
 
 ### Launcher
 
+![Tela Início com a última instância, os lugares recentes e as instâncias](docs/capturas/inicio.png)
+
+<details>
+<summary>Ver a entrada com a conta Microsoft</summary>
+
+![Tela Início sem conta, com o botão Entrar com Microsoft](docs/capturas/entrar.png)
+
+</details>
+
 <details>
 <summary>Ver as abas Mods, Texturas e Shaders</summary>
 

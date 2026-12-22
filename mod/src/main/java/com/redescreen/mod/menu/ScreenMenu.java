@@ -33,6 +33,7 @@ import net.minecraft.client.gui.screens.multiplayer.SafetyScreen;
 import net.minecraft.client.gui.screens.options.OptionsScreen;
 import net.minecraft.client.gui.screens.worldselection.SelectWorldScreen;
 import net.minecraft.client.multiplayer.ServerData;
+import net.minecraft.client.multiplayer.ServerList;
 import net.minecraft.client.multiplayer.resolver.ServerAddress;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
@@ -243,10 +244,26 @@ public final class ScreenMenu extends ClientApi.GameScreen implements ButtonHost
     }
 
     private void play() {
-        ServerData server = new ServerData(config.serverName(), config.serverAddress(), ServerData.Type.OTHER);
-        server.setResourcePackStatus(ServerData.ServerPackStatus.ENABLED);
+        ServerData server = server();
 
         ConnectScreen.startConnecting(this, minecraft, ServerAddress.parseString(config.serverAddress()), server, false, null);
+    }
+
+    /**
+     * O Screen da lista de servidores do jogador, para entrar por aqui ser igual
+     * a entrar por lá: o que ele já aceitou ou recusou no servidor continua valendo.
+     */
+    private ServerData server() {
+        ServerList list = new ServerList(minecraft);
+        list.load();
+
+        ServerData saved = list.get(config.serverAddress());
+        if (saved != null && saved.getResourcePackStatus() != ServerData.ServerPackStatus.PROMPT) return saved;
+
+        ServerData server = saved != null ? saved : new ServerData(config.serverName(), config.serverAddress(), ServerData.Type.OTHER);
+        server.setResourcePackStatus(ServerData.ServerPackStatus.ENABLED);
+
+        return server;
     }
 
     @Override

@@ -4,8 +4,11 @@
   "compatibilityLevel": "JAVA_21",
   "client": [
     "ChatMixin",
+    "ConfigurationMixin",
     "FovMixin",
+    "KeepAliveMixin",
     "KeyClicks",
+    "LoginMixin",
     "MinecraftMixin",
     "MouseHandlerMixin"
   ],

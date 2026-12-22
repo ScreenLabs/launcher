@@ -4,22 +4,36 @@ import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.menu.Textures;
 import com.redescreen.mod.net.HelloPayload;
 import com.redescreen.mod.net.UiPayload;
+import java.util.Optional;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.C2SPlayChannelEvents;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
+import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
+import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.client.renderer.texture.TextureAtlasSprite;
 import net.minecraft.client.renderer.texture.DynamicTexture;
+import net.minecraft.client.resources.sounds.SimpleSoundInstance;
+import net.minecraft.client.resources.sounds.SoundInstance;
+import net.minecraft.client.multiplayer.ClientPacketListener;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
+import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ResolvableProfile;
 
@@ -41,6 +55,63 @@ public final class ClientApi {
 
     public static KeyEvent escape() {
         return new KeyEvent(com.mojang.blaze3d.platform.InputConstants.KEY_ESCAPE, 0, 0);
+    }
+
+    /** O servidor atual oferece este comando ao jogador. {@code name} é só a primeira palavra. */
+    public static boolean knowsCommand(Minecraft client, String name) {
+        ClientPacketListener connection = client.getConnection();
+
+        return connection != null && connection.getCommands().getRoot().getChild(name) != null;
+    }
+
+    /** Cada trecho do texto com o estilo que ele tem na tela. */
+    public static void visit(Component text, BiConsumer<Style, String> visitor) {
+        text.visit((style, part) -> {
+            visitor.accept(style, part);
+            return Optional.empty();
+        }, Style.EMPTY);
+    }
+
+    public static void registerKey(KeyMapping key) {
+        KeyBindingHelper.registerKeyBinding(key);
+    }
+
+    /** Pinta sobre o jogo, embaixo do chat, a cada quadro. */
+    public static void registerHud(Identifier id, Consumer<Frame> painter) {
+        HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, id, (graphics, delta) -> painter.accept(new Frame(graphics)));
+    }
+
+    /** Os efeitos que o jogo desenha em cima à direita somem enquanto {@code replaced} for verdade. */
+    public static void replaceEffects(BooleanSupplier replaced) {
+        HudElementRegistry.replaceElement(VanillaHudElements.STATUS_EFFECTS, original -> (graphics, delta) -> {
+            if (!replaced.getAsBoolean()) original.render(graphics, delta);
+        });
+    }
+
+    /** A mira do jogo some enquanto {@code hidden} for verdade. */
+    public static void hideCrosshair(BooleanSupplier hidden) {
+        HudElementRegistry.replaceElement(VanillaHudElements.CROSSHAIR, original -> (graphics, delta) -> {
+            if (!hidden.getAsBoolean()) original.render(graphics, delta);
+        });
+    }
+
+    /** Um item só para desenhar. */
+    public static ItemStack icon(Item item) {
+        return new ItemStack(item);
+    }
+
+    public static void show(AbstractWidget widget, boolean visible) {
+        widget.visible = visible;
+    }
+
+    /** F1 apertado ou F3 aberto. Um item do F3 deixado "sempre visível" não conta como aberto. */
+    public static boolean hudHidden(Minecraft client) {
+        return client.options.hideGui || client.debugEntries.isOverlayVisible();
+    }
+
+    /** Um som da interface, sem posição no mundo. */
+    public static SoundInstance sound(SoundEvent sound, float pitch, float volume) {
+        return SimpleSoundInstance.forUI(sound, pitch, volume);
     }
 
     public static void capture(Minecraft client, Consumer<NativeImage> callback) {

@@ -1,5 +1,6 @@
 package com.redescreen.mod.core;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -34,15 +35,6 @@ class SurfaceTest {
         surface.roundedRect(2, 2, 6, 6, 0, (u, v) -> u < 0.5 ? 0xFFFF0000 : 0xFF0000FF);
         assertEquals(0xFFFF0000, surface.get(2, 4));
         assertEquals(0xFF0000FF, surface.get(7, 4));
-    }
-
-    @Test
-    void outline_draws_the_edge_and_leaves_the_middle() {
-        Surface surface = new Surface(20, 20);
-        surface.outline(2, 2, 16, 16, 4, 1, 0xFFFFFFFF);
-        assertEquals(0xFF, surface.get(10, 2) >>> 24, "borda de cima");
-        assertEquals(0, surface.get(10, 10) >>> 24, "miolo");
-        assertEquals(0, surface.get(10, 0) >>> 24, "fora");
     }
 
     @Test
@@ -91,5 +83,20 @@ class SurfaceTest {
     @Test
     void an_image_given_with_too_few_pixels_is_refused() {
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class, () -> Surface.of(4, 4, new int[3]));
+    }
+
+    @Test
+    void a_part_is_a_cut_of_the_picture() {
+        Surface part = Surface.of(3, 1, new int[] { 1, 2, 3 }).part(1, 0, 3, 1);
+        assertArrayEquals(new int[] { 2, 3, 0 }, part.argb());
+    }
+
+    @Test
+    void enlarging_repeats_pixels_and_smooth_reads_between_them() {
+        Surface two = Surface.of(2, 1, new int[] { 0xFF000000, 0xFFFFFFFF });
+        assertArrayEquals(new int[] { 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF }, two.enlarged(2).argb());
+        assertEquals(0xFF000000, two.smooth(-3, 0));
+        assertEquals(0xFF808080, two.smooth(1, 0.5));
+        assertEquals(0xFFFFFFFF, two.smooth(9, 9));
     }
 }

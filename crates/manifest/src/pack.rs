@@ -9,7 +9,9 @@ pub const SUPPORTED_FORMAT: u32 = 1;
 /// hands read it, so the address and its format 1 are a contract.
 pub const PACK_URL: &str = "https://github.com/ScreenLabs/launcher/releases/download/pack/screen.json";
 
-/// The name, in the pack, of the entry that is Screen's own mod.
+/// The name, in the pack, of the entry that is Screen's own mod. Players see
+/// Péricles; this one never changes, because what each player removed or turned
+/// off is saved under it.
 pub const SCREEN_MOD_NAME: &str = "Screen";
 
 /// Reads the pack from another address. Development builds only.

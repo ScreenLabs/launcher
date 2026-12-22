@@ -4,6 +4,8 @@ import com.redescreen.mod.ClientApi;
 import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.Surface;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
@@ -24,13 +26,14 @@ public final class Textures {
     public record Entry(Identifier id, String key, int width, int height) {
     }
 
-    private static final int LIMIT = 48;
+    private static final int LIMIT = 192;
 
     private final LinkedHashMap<String, Entry> small = new LinkedHashMap<>(32, 0.75f, true);
 
     private final Map<String, Entry> slots = new HashMap<>();
 
-    private int serial;
+    /** De todas as telas juntas: com o mesmo nome, fechar uma soltaria a imagem da outra. */
+    private static int serial;
 
     /** A imagem desta chave, pintada só na primeira vez. */
     public Entry get(String key, Supplier<Surface> painter) {
@@ -68,6 +71,15 @@ public final class Textures {
         small.clear();
         slots.values().forEach(Textures::release);
         slots.clear();
+    }
+
+    /** Uma imagem dos recursos do jogo, para pintar com ela. */
+    public static Surface read(Identifier id) {
+        try (InputStream in = Minecraft.getInstance().getResourceManager().open(id); NativeImage image = NativeImage.read(in)) {
+            return Surface.of(image.getWidth(), image.getHeight(), image.getPixels());
+        } catch (IOException error) {
+            throw new IllegalStateException("Falha ao carregar " + id, error);
+        }
     }
 
     private Entry upload(String key, Surface surface) {

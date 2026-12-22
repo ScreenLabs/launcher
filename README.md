@@ -1,6 +1,6 @@
 # Péricles
 
-Launcher de Minecraft da Rede Screen. O Péricles é o slime amarelo do ícone. Abre o jogo já com o pack da rede (Fabric,
+Launcher de Minecraft do Screen. O Péricles é o slime amarelo do ícone. Abre o jogo já com o pack do servidor (Fabric,
 Simple Voice Chat e o servidor `redescreen.com` na lista), deixa criar várias
 instâncias do jogo, cada uma com a própria versão, e somar mods do Modrinth por
 cima.
@@ -28,15 +28,12 @@ pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualizaçã
 
 ### Menu dentro do Minecraft
 
-Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
-[26.4.1](docs/capturas/menu-26.4.1.png).
-
-![Menu da Rede Screen com skin e contagem de jogadores](docs/capturas/mod-menu-640.png)
+![O menu do Screen com o portal, a skin e o Péricles](docs/capturas/pericles-menu.png)
 
 <details>
 <summary>Ver o menu compacto</summary>
 
-![Menu compacto com os controles em duas linhas](docs/capturas/mod-menu-320.png)
+![O mesmo menu na menor janela](docs/capturas/pericles-menu-320.png)
 
 </details>
 
@@ -80,9 +77,9 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   A contagem começa na versão 0.5.4 e o total é salvo quando o jogo fecha.
 - Uma instância pode ser de qualquer release do Minecraft a partir da 1.19 que
   o Fabric marca como estável. Ligue **Mostrar snapshots** na janela de criar
-  para ver também snapshots, pre-releases e release candidates com Fabric. O pack da rede só entra nas versões que ele
+  para ver também snapshots, pre-releases e release candidates com Fabric. O pack do servidor só entra nas versões que ele
   lista (veja [O pack](#o-pack)): fora delas a instância começa só com o
-  Fabric, a Rede Screen não é posta na lista de servidores e o jogo abre no
+  Fabric, o Screen não é posto na lista de servidores e o jogo abre no
   menu.
 - O launcher começa sem nenhuma instância e não cria nenhuma sozinho: o
   Início pede para criar a primeira. A janela já vem com a versão mais recente do
@@ -137,11 +134,13 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   (`cdn.modrinth.com`) e ficam guardados em `icons/` na pasta de dados, para
   aparecer na hora e sem rede da próxima vez. O que não tem ícone, ou ainda
   não baixou, aparece com a inicial do nome.
-- Nas instâncias da rede, coloca a Rede Screen na lista de servidores sem mexer
+- Nas instâncias do servidor, coloca o Screen na lista de servidores sem mexer
   nos outros. O jogo abre no menu: só entra direto num servidor ou mundo quando
   você clica nele no Início ou no Jogo rápido.
 - Ao clicar em Jogar, abre a aba **Log ao vivo** da instância: mostra o preparo e
   depois o que o jogo escreve na hora. O log fica lá depois que o jogo fecha.
+  Se o launcher fechar com um jogo aberto, o jogo continua, e o launcher o
+  reencontra ao abrir de novo (as anotações ficam em `running/` na pasta de dados).
   Dá para procurar (Ctrl+F), ver só os avisos ou só os erros, copiar e
   **Baixar** o log inteiro (até as últimas 20 mil linhas) num `.txt`.
 - **Skins**, no menu, mostra a skin e as capas da conta Microsoft selecionada num
@@ -266,8 +265,8 @@ usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
 ```
 
 - `versions` são as versões do Minecraft em que o pack vale: uma instância de
-  uma delas recebe os mods e o servidor da rede, e as outras não recebem nada
-  do pack. `default_version` é a da instância que o launcher cria para a rede.
+  uma delas recebe os mods e o servidor do Screen, e as outras não recebem nada
+  do pack. `default_version` é a da instância que o launcher cria para o Screen.
   Para o pack valer em outra versão, acrescente aqui e confira com
   `cargo run -- prepare <versão>` se todos os mods do pack têm build para ela.
   Tirar uma versão daqui não apaga nada de ninguém: as instâncias dela seguem
@@ -285,19 +284,23 @@ usa sempre o embutido, então o que você editar aqui é o que `cargo run` abre.
   o [mod do Screen](#o-mod) entra, a partir das Releases deste repositório.
   O endereço precisa ser `https`, público e fixo para aquele arquivo: o
   launcher confere o SHA-1 e recusa arquivos diferentes. A cada release, o CI
-  gera uma entrada `Screen` para cada versão do jogo a partir do pack base.
+  gera uma entrada `Screen` para cada versão do jogo a partir do pack base. Esse
+  nome não muda, porque é por ele que o launcher lembra quem tirou ou desligou o
+  mod; na tela, o jogador vê **Péricles**.
 - Os mods do Modrinth são sempre baixados de lá na máquina do jogador. O `.jar`
   do Simple Voice Chat não pode ser redistribuído (licença "All Rights
   Reserved"), então ele nunca entra no repositório nem no executável.
 
 ## O mod
 
-A pasta [`mod/`](mod) tem um mod de Fabric para **1.21.11, 26.4 e 26.4.1** que
-troca o menu principal por uma vista do portal da Rede Screen em tela cheia.
+A pasta [`mod/`](mod) tem um mod de Fabric para **1.21.11, 26.4 e 26.4.1**, o
+Péricles. Ele troca o menu principal por uma vista do portal do Screen em
+tela cheia e traz recursos para usar durante o jogo. Por dentro o id continua
+`screen`, e os jars, `screen-<versão>.jar`.
 
 - **Jogar no Screen** conecta direto no servidor, com o pack de texturas do
   servidor já aceito.
-- A contagem de jogadores acima do botão de jogar é atualizada a cada 30 s.
+- A contagem de jogadores dentro do botão de jogar é atualizada a cada 30 s.
 - Um jogador, Multijogador, Opções e Sair abrem as telas normais do jogo. O
   aviso de copyright da Mojang continua no rodapé e abre os créditos.
 - Ao sair do servidor do Screen, o jogo volta para este menu, e não para a
@@ -307,14 +310,63 @@ troca o menu principal por uma vista do portal da Rede Screen em tela cheia.
   padrão e o mod não tenta de novo até reiniciar. O erro fica no log com "O menu
   do Screen falhou".
 
-O endereço e o nome do servidor ficam em
+O endereço, o nome do servidor e os atalhos ficam em
 [`mod/src/main/resources/screen.json`](mod/src/main/resources/screen.json),
 dentro do jar. O mod inclui as fontes, o logo e a imagem do portal.
+
+### Recursos do Péricles
+
+O slime mora no menu, ao lado da skin: pisca, pula no clique e fala. A linha
+**Péricles, o mod** (ou Shift direito, durante o jogo) abre o painel que liga, desliga
+e ajusta o resto, em qualquer mundo ou servidor:
+
+| Recurso | Como usar | Começa |
+|---|---|---|
+| HUD | FPS, ping, coordenadas, armadura (com a durabilidade da ferramenta na mão), efeitos e teclas; **Arrumar** abre um editor para arrastar cada peça | desligado |
+| Zoom | segure C; a roda do mouse vai de 2x a 10x, a força aparece embaixo da mira e o mouse fica mais lento junto | ligado, 4x |
+| Aviso de chat | destaca o seu nick e toca um som quando alguém cita você; a sua própria mensagem e os avisos do jogo não contam | ligado |
+| Atalhos do Screen | segure o botão do meio do mouse no Screen, aponte e solte; soltar no meio ou Esc não manda nada. Um toque rápido continua escolhendo o bloco. **Editar** monta a roda | ligado |
+
+![O painel do Péricles aberto dentro do jogo](docs/capturas/pericles-painel.png)
+
+![O HUD na tela](docs/capturas/pericles-hud.png)
+
+![A roda de atalhos do Screen](docs/capturas/pericles-roda.png)
+
+![A tela que monta a roda de atalhos](docs/capturas/pericles-atalhos.png)
+
+- A tecla do zoom e a dos atalhos são trocadas com um clique nelas, no painel,
+  e aceitam botões do mouse. Também estão em Opções, Controles, na categoria
+  **Péricles**.
+- O HUD some com F1, com o F3 aberto e fora de um mundo. As coordenadas também
+  somem quando o servidor pede para escondê-las do F3.
+- As escolhas ficam em `config/pericles.json`, na pasta da instância. Campo
+  errado ou número fora da faixa vale o padrão. Um arquivo quebrado vai para
+  `pericles.json.bad` antes de ser trocado por um novo.
+- Se um recurso der erro, só ele é desligado até reiniciar. O painel mostra
+  "Falhou; volta ao reiniciar o jogo" e o log diz "O recurso … do Péricles
+  falhou".
+
+Em **Editar**, o jogador escolhe quantos atalhos tem (de um a oito), a ordem, e
+o nome (até 16 letras), o comando e o ícone de cada um; qualquer item do jogo
+serve de ícone. Vale na hora e fica em `config/pericles.json`. Um atalho sem
+comando não é guardado, e a tela avisa antes de fechar.
+
+Quem não mexe usa os do `screen.json`, que vêm no jar. Desses, os que o servidor
+atual não oferece ao jogador ficam apagados; os que o jogador escreveu valem
+sempre:
+
+```json
+"shortcuts": [
+  { "label": "Spawn", "command": "spawn", "icon": "compass" },
+  { "label": "Loja", "command": "loja", "icon": "emerald" }
+]
+```
 
 ### Telas do servidor
 
 Desde a 0.2.0 o mod também desenha as telas que o servidor abre (loja, kits,
-confirmações), no lugar da dialog do jogo. O plugin `resourcepack` da rede já
+confirmações), no lugar da dialog do jogo. O plugin `resourcepack` do servidor já
 calcula onde fica cada peça da tela; para quem entra com o mod ele manda essa
 lista pronta e o mod pinta com as fontes do pack de texturas do servidor:
 
@@ -355,9 +407,9 @@ Use o **JDK 25** para rodar o Gradle. Cada comando compila e testa uma versão.
 
 | Minecraft | Java do jogo | Comando dentro de `mod/` | Saída |
 |---|---|---|---|
-| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.3.1.jar` |
-| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.3.1.jar` |
-| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.3.1.jar` |
+| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.4.0.jar` |
+| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.4.0.jar` |
+| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.4.0.jar` |
 
 No PowerShell, use `.\gradlew.bat` e mantenha as aspas em volta de `-Pmodern=...`.
 Troque `build` por `runClient` para abrir um cliente de desenvolvimento com o mod
@@ -385,8 +437,8 @@ já instala nessa versão.
 
 Para olhar o menu sem clicar em nada, o mod lê estas variáveis de ambiente. As
 quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; `SCREEN_MOD_SERVER` e
-`SCREEN_MOD_BREAK` valem sozinhas, em qualquer jogo aberto com elas; as quatro
-últimas abrem uma tela do servidor sem servidor nenhum:
+`SCREEN_MOD_BREAK` valem sozinhas, em qualquer jogo aberto com elas; de
+`SCREEN_MOD_PREVIEW` a `SCREEN_MOD_ACT`, abrem uma tela do servidor sem servidor nenhum:
 
 | Variável | O que faz |
 |---|---|
@@ -400,6 +452,7 @@ quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; `SCREEN_MOD_SERVER` e
 | `SCREEN_MOD_SCROLL=<pixels>` | rola a prévia antes da captura |
 | `SCREEN_MOD_HOVER=<x>,<y>` | pinta a prévia como se o mouse estivesse nesse ponto (em pixels de GUI), para ver destaque e tooltip na captura |
 | `SCREEN_MOD_ACT=<passos>` | passos dados na prévia antes dos cliques, separados por vírgula: `esc` aperta Esc, `cover` põe outra tela por cima, `back` devolve a prévia (como uma dialog faz ao fechar), `replace` redesenha com o token seguinte |
+| `SCREEN_MOD_OPEN=panel\|hud` | com `SCREEN_MOD_SHOT`, abre o painel do Péricles ou o editor do HUD por cima do menu, antes dos cliques |
 
 No build de desenvolvimento do launcher, `SCREEN_FAKE_NAME=<nick>` troca o nome
 da sessão de `--fake-session`. Exemplo, com o servidor apontado para um
@@ -431,6 +484,25 @@ O download é feito sem login, e o repositório é público.
 
 ### O que foi e o que não foi provado
 
+Na versão 0.4.0, um roteiro automático passou pelos recursos do Péricles no
+Windows, com `runClient`, num mundo local de cada uma das três versões. As
+teclas e a roda do mouse foram simuladas pelo caminho que o jogo usa. Provado:
+o menu, o painel e o editor do HUD em 1280x720 e 640x480; o menu inteiro depois
+de fechar o painel; o HUD, que some com F1 e F3 e continua com um item do F3
+"sempre visível"; o zoom, com a roda ajustando sem trocar o item da mão; o
+destaque e o som quando outro cita o nick, e nada disso nas próprias mensagens,
+em `/me`, `/say`, conquistas e respostas de comando; e a roda de atalhos, que
+não abre fora do Screen, manda o comando ao soltar e nada no meio ou com
+Esc. No editor de atalhos: adicionar, tirar, trocar de lugar arrastando e com
+Shift e as setas, procurar um ícone, voltar ao padrão, trocar a tecla e o aviso
+de atalho sem comando. O Screen e os quatro comandos foram fingidos no mundo local. O jar
+da 1.21.11 também abriu pelo launcher, com o pack e o Simple Voice Chat, até o
+painel, antes do visual novo.
+
+Não provado na 0.4.0: o Screen de verdade (o formato do chat dele, os
+nomes dos comandos e o ping do HUD), mouse e teclado de uma pessoa, e usar o
+mod com mods que não são do pack.
+
 Na versão 0.3.0, o menu abriu no Windows com `runClient` nas três versões do
 Minecraft. As capturas mostram o número de jogadores, a skin e os controles. O teste
 do porte não incluiu uma partida nem as telas enviadas pelo servidor.
@@ -443,7 +515,7 @@ volta, e a troca da lista de servidores pelo menu depois de uma saída
 fingida (`SCREEN_MOD_RETURNING=1`), uma vez só.
 
 Não provado: macOS e Linux; entrar e sair de verdade do servidor (os testes
-nunca conectam na rede de produção, então a volta ao menu ao sair só foi vista
+nunca conectam no servidor de produção, então a volta ao menu ao sair só foi vista
 com a saída fingida); mouse e teclado de uma pessoa (os cliques dos testes são
 simulados, e o Enter em Jogar não foi testado); conta sem multiplayer ou banida. Em
 escala de GUI 1 as letras pequenas ficam difíceis de ler.
@@ -574,7 +646,7 @@ resposta conhecida da Mojang, não com um login de verdade.
 
 - Build de desenvolvimento (`cargo run`): usa o ID do Pandora Launcher só para
   dar para testar na sua máquina. A janela avisa com "build de desenvolvimento".
-- Build de release: usa o ID da Screen na variável `SCREEN_MSA_CLIENT_ID`. Sem
+- Build de release: usa o ID do Screen na variável `SCREEN_MSA_CLIENT_ID`. Sem
   ela o build compila mesmo assim, mas sem login Microsoft (nunca com o ID de
   outro projeto). O `release.yml` só publica o launcher quando o
   segredo existe.
@@ -586,7 +658,7 @@ resposta conhecida da Mojang, não com um login de verdade.
   login com a Microsoft. Use uma conta offline.
 
 ```sh
-SCREEN_MSA_CLIENT_ID=<id da Screen> cargo build --release
+SCREEN_MSA_CLIENT_ID=<id do Screen> cargo build --release
 ```
 
 O registro: criar o aplicativo no portal do Azure (contas pessoais, plataforma
@@ -646,12 +718,12 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
 - As capturas deste README são de antes: mostram a tela Jogar, que deu lugar ao
   Início. O Início, o Jogo rápido, o Log ao vivo e a tela Skins foram vistos
   numa janela no Windows, mas os cliques neles só rodaram em testes sem janela.
-- Nenhum jogo foi aberto numa instância, nem da rede nem de fora do pack. O
+- Nenhum jogo foi aberto numa instância, nem do servidor nem de fora do pack. O
   que rodou de verdade, pelo terminal no Windows e numa pasta de dados
   separada, foi o `prepare` de 1.19.4, 1.20.1, 1.20.6, 1.21.1 e 1.21.11: as
   quatro primeiras baixaram jogo, Java (17 nas duas primeiras, 21 nas outras)
   e Fabric, sem mod nenhum e sem lista de servidores; a 1.21.11 veio com os
-  mods do pack e a Rede Screen na lista. Se o jogo abre de fato numa versão
+  mods do pack e o Screen na lista. Se o jogo abre de fato numa versão
   fora do pack, ninguém viu.
 - A passagem das pastas de antes para instâncias só rodou em testes, com
   pastas montadas para isso. Ninguém abriu o launcher novo por cima de uma
@@ -717,4 +789,4 @@ foi escrito para este projeto.
 
 O launcher usa Plus Jakarta Sans, JetBrains Mono e Jersey 10 (licença OFL em
 `crates/app/assets/fonts`). O mod e o launcher compartilham a Plus Jakarta Sans,
-o logo e a [imagem do portal](https://i.imgur.com/a2RdC5g.jpeg) da loja da Rede Screen.
+a Jersey 10, o logo e a [imagem do portal](https://i.imgur.com/a2RdC5g.jpeg) da loja do Screen.

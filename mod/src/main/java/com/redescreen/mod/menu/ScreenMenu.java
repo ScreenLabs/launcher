@@ -2,20 +2,23 @@ package com.redescreen.mod.menu;
 
 import com.redescreen.mod.ClientApi;
 import com.redescreen.mod.ClientApi.Frame;
-import com.mojang.blaze3d.platform.NativeImage;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.Chrome;
 import com.redescreen.mod.core.Ellipsis;
+import com.redescreen.mod.core.Feature;
+import com.redescreen.mod.core.Icon;
 import com.redescreen.mod.core.MenuLayout;
 import com.redescreen.mod.core.ModConfig;
 import com.redescreen.mod.core.Paint;
 import com.redescreen.mod.core.Rect;
+import com.redescreen.mod.core.Scene;
 import com.redescreen.mod.core.ServerState;
 import com.redescreen.mod.core.StatusText;
 import com.redescreen.mod.core.Surface;
-import java.io.IOException;
-import java.io.InputStream;
-import java.util.List;
+import com.redescreen.mod.panel.PericlesPanel;
+import java.util.Iterator;
+import java.util.concurrent.CompletableFuture;
+import java.util.function.Supplier;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.AbstractWidget;
@@ -36,28 +39,44 @@ import net.minecraft.resources.Identifier;
 import net.minecraft.util.Util;
 
 /**
- * O menu principal do Screen. As posições vêm de {@link MenuLayout}, as formas
- * de {@link Chrome}; aqui fica só o que precisa do jogo. Qualquer erro em
+ * O menu principal do Screen. As posições vêm de {@link MenuLayout}, o fundo de
+ * {@link Scene} e as formas de {@link Chrome}; aqui fica só o que precisa do jogo. Qualquer erro em
  * {@code init}, {@code render} ou {@code tick} devolve o jogador ao menu do
  * jogo e o mod não tenta de novo até o jogo reiniciar.
  */
-public final class ScreenMenu extends ClientApi.GameScreen {
+public final class ScreenMenu extends ClientApi.GameScreen implements ButtonHost {
 
     private static final Identifier LOGO = Identifier.fromNamespaceAndPath(ScreenMod.ID, "textures/gui/logo.png");
 
     /** Enquanto a janela muda de tamanho o fundo antigo é esticado; o novo só é pintado quando ela para. */
     private static final long REPAINT_DELAY_MS = 150;
 
-    private static final int WHITE = 0xFFFFFFFF;
-
-    private static final int SOFT_WHITE = 0xD9FFFFFF;
-
     /** Ficam entre uma visita e outra ao menu: voltar das opções não pinta tudo de novo. */
     private static final Textures TEXTURES = new Textures();
 
     private static final Identifier PORTAL = Identifier.fromNamespaceAndPath(ScreenMod.ID, "textures/gui/portal.png");
+
+    private static final Identifier GRASS_TOP = Identifier.withDefaultNamespace("textures/block/grass_block_top.png");
+
+    private static final Identifier GRASS_SIDE = Identifier.withDefaultNamespace("textures/block/grass_block_side.png");
+
+    private static final Identifier DIRT = Identifier.withDefaultNamespace("textures/block/dirt.png");
+
+    /** As brasas que sobem do chão. */
+    private static final int EMBERS = 14;
+
+    /** O fundo que está sendo pintado, ou {@code null}. */
+    private record Painting(String key, CompletableFuture<Surface> scene) {
+    }
+
+    private static Painting painting;
+
     private static Surface portalSource;
+
     private static Surface logoSource;
+
+    /** O Péricles cumprimenta só na primeira vez que o menu aparece. */
+    private static boolean greeted;
 
     private final ModConfig config = ScreenMod.config();
 
@@ -66,6 +85,13 @@ public final class ScreenMenu extends ClientApi.GameScreen {
     private MenuLayout layout;
 
     private MenuButton play;
+
+    private MenuButton panel;
+
+    private SlimeWidget slime;
+
+    /** O botão que o Péricles acabou de comentar. */
+    private AbstractWidget spokenOf;
 
     private int scale = 1;
 
@@ -77,23 +103,27 @@ public final class ScreenMenu extends ClientApi.GameScreen {
 
     /** Solta as texturas do menu. Chamado ao entrar num mundo, na thread do jogo. */
     public static void releaseTextures() {
+        painting = null;
         TEXTURES.clear();
     }
 
-    /** O status do servidor já tem resposta (ou desistência). */
-    public boolean statusSettled() {
-        return !(probe.state() instanceof ServerState.Checking);
+    /** O status do servidor já tem resposta (ou desistência) e o fundo de verdade está pronto. */
+    public boolean settled() {
+        return !(probe.state() instanceof ServerState.Checking) && painting == null;
     }
 
-    Textures textures() {
+    @Override
+    public Textures textures() {
         return TEXTURES;
     }
 
-    int scale() {
+    @Override
+    public int scale() {
         return scale;
     }
 
-    Font font() {
+    @Override
+    public Font font() {
         return font;
     }
 
@@ -112,6 +142,8 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         if (ScreenMod.dev().breakMenu()) throw new IllegalStateException("SCREEN_MOD_BREAK=1");
 
         play = null;
+        panel = null;
+        slime = null;
         scale = Math.max(1, minecraft.getWindow().getGuiScale());
         layout = MenuLayout.compute(width, height);
         repaintAt = Util.getMillis() + REPAINT_DELAY_MS;
@@ -119,32 +151,49 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         Component blocked = multiplayerDisabledReason();
         Tooltip blockedTip = blocked == null ? null : Tooltip.create(blocked);
 
-        play = new MenuButton(this, layout.play(), Component.literal("Jogar no Screen"), Chrome.Look.PLAY, this::play);
+        play = MenuButton.big(this, layout.play(), Component.literal("Jogar no Screen"), Icon.SWORD, this::invitation, this::play);
         play.active = blocked == null;
         play.setTooltip(blockedTip);
         addRenderableWidget(play);
 
-        List<Rect> spots = layout.buttons();
-        addRenderableWidget(quiet(spots.get(0), "menu.singleplayer", () -> ClientApi.open(minecraft, new SelectWorldScreen(this))));
+        Iterator<Rect> rows = layout.rows().iterator();
+        addRenderableWidget(row(rows.next(), Component.translatable("menu.singleplayer"), Icon.WORLD,
+                () -> ClientApi.open(minecraft, new SelectWorldScreen(this))));
 
-        MenuButton multiplayer = quiet(spots.get(1), "menu.multiplayer", () -> ClientApi.open(minecraft,
+        MenuButton multiplayer = row(rows.next(), Component.translatable("menu.multiplayer"), Icon.GLOBE, () -> ClientApi.open(minecraft,
                 minecraft.options.skipMultiplayerWarning ? new JoinMultiplayerScreen(this) : new SafetyScreen(this)));
         multiplayer.active = blocked == null;
         multiplayer.setTooltip(blockedTip);
         addRenderableWidget(multiplayer);
 
-        addRenderableWidget(quiet(spots.get(2), "menu.options", () -> ClientApi.open(minecraft, new OptionsScreen(this, minecraft.options))));
-        addRenderableWidget(quiet(spots.get(3), "menu.quit", minecraft::stop));
+        if (ScreenMod.GUARDS.active(Feature.PANEL)) {
+            panel = row(rows.next(), Component.literal("Péricles, o mod"), Icon.SLIME, () -> ClientApi.open(minecraft, new PericlesPanel(this)));
+            addRenderableWidget(panel);
+        }
+        addRenderableWidget(row(rows.next(), Component.translatable("menu.options"), Icon.GEAR,
+                () -> ClientApi.open(minecraft, new OptionsScreen(this, minecraft.options))));
+        addRenderableWidget(row(rows.next(), Component.translatable("menu.quit"), Icon.DOOR, minecraft::stop));
 
-        Rect skin = skinModel();
+        Rect skin = layout.skin();
         if (skin != null) {
             var lookup = minecraft.getSkinManager().createLookup(minecraft.getGameProfile(), false);
             // Carrega a skin antes das letras para evitar cores trocadas no Vulkan.
             minecraft.getTextureManager().getTexture(lookup.get().body().texturePath());
             PlayerSkinWidget model = new PlayerSkinWidget(skin.w(), skin.h(), minecraft.getEntityModels(), lookup);
-            model.setPosition(skin.x(), skin.y());
+            // O jogo deixa um respiro embaixo dos pés; sem ele o boneco pisa no chão.
+            model.setPosition(skin.x(), skin.y() + skin.h() / 22);
             addRenderableWidget(model);
         }
+
+        ScreenMod.guarded(Feature.SLIME, "montar", () -> {
+            int right = skin == null ? width - 6 : skin.x() + skin.w() / 5 - 5;
+            int left = Math.max(layout.play().right() + 6, right - layout.bubbleRoom());
+
+            slime = new SlimeWidget(this, layout.slime(), new Rect(left, 0, right - left, height), () -> play.active && lit(play));
+            if (!greeted) slime.say("E aí, " + minecraft.getUser().getName() + "?");
+            greeted = true;
+            addRenderableWidget(slime);
+        });
 
         // O aviso de copyright do jogo continua no menu, clicável como no original.
         Rect footer = layout.footer();
@@ -164,27 +213,20 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         if (play != null && play.active) setInitialFocus(play);
     }
 
-    /**
-     * Um botão acende com o mouse em cima, ou com o foco quando o jogador está
-     * no teclado. Jogar tem o foco desde o início, e sem essa regra ficaria
-     * aceso o tempo todo para quem usa o mouse.
-     */
-    boolean lit(AbstractWidget widget) {
+    @Override
+    public boolean lit(AbstractWidget widget) {
         return widget.isHovered() || widget.isFocused() && minecraft.getLastInputType().isKeyboard();
     }
 
-    private MenuButton quiet(Rect rect, String key, Runnable action) {
-        return new MenuButton(this, rect, Component.translatable(key), Chrome.Look.QUIET, action);
+    private MenuButton row(Rect rect, Component label, Icon icon, Runnable action) {
+        return new MenuButton(this, rect, label, Chrome.Look.ROW, icon, action);
     }
 
-    /** Onde o boneco cabe dentro do cartão da skin, ou {@code null} se o cartão não existe ou é baixo demais. */
-    private Rect skinModel() {
-        Rect card = layout.skin();
-        if (card == null) return null;
+    /** A segunda linha do Jogar: quanta gente está lá, ou o endereço enquanto não se sabe. */
+    private String invitation() {
+        String count = StatusText.players(probe.state());
 
-        Rect model = new Rect(card.x() + 8, card.y() + 18, card.w() - 16, card.h() - 36);
-
-        return model.h() < 48 ? null : model;
+        return count.isEmpty() ? config.serverAddress() : count;
     }
 
     /** A mesma regra do menu do jogo: conta sem multiplayer, nome banido ou banimento. */
@@ -255,6 +297,7 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         if (!ScreenMod.GUARD.active()) return;
 
         try {
+            introduce();
             super.paintScreen(graphics, mouseX, mouseY, partialTick);
         } catch (Exception | LinkageError error) {
             ScreenMod.menuFailed("render", error);
@@ -265,66 +308,130 @@ public final class ScreenMenu extends ClientApi.GameScreen {
         draw(graphics, background(), layout.screen());
         draw(graphics, logo(), layout.logo());
 
-        paintHero(graphics, probe.state());
+        paintEmbers(graphics);
+        paintNameTag(graphics);
         paintFooter(graphics);
+    }
+
+    /** Quem passa pela linha do mod ouve do próprio Péricles o que tem lá. */
+    private void introduce() {
+        AbstractWidget now = panel != null && lit(panel) ? panel : null;
+        if (now != null && now != spokenOf && slime != null) slime.say("HUD, zoom e atalhos: é comigo!");
+        spokenOf = now;
+    }
+
+    /** O que as outras telas do Péricles mostram atrás delas fora de um mundo: o último cenário do menu. */
+    public static boolean paintScenery(Frame graphics, int width, int height) {
+        if (painting != null && !painting.scene.isCompletedExceptionally()) collect();
+        Textures.Entry scenery = TEXTURES.slot("background");
+        if (scenery == null) return false;
+
+        graphics.blit(scenery, 0, 0, width, height, 0xFFFFFFFF);
+
+        return true;
+    }
+
+    /** O portal do Screen, para pintar com ele. */
+    public static Surface portal() {
+        if (portalSource == null) portalSource = Textures.read(PORTAL);
+
+        return portalSource;
+    }
+
+    private void paintEmbers(Frame graphics) {
+        long now = Util.getMillis();
+        int from = layout.play().right();
+        int ground = layout.ground().y() + layout.pixel() * 2;
+
+        for (int i = 0; i < EMBERS; i++) {
+            long life = 5000 + i * 731 % 4000;
+            double share = Math.floorMod(now + i * 1777L, life) / (double) life;
+            int x = from + Math.floorMod(i * 7919 + 131, Math.max(1, width - from)) + (int) (6 * Math.sin(share * 9 + i));
+            int y = ground - (int) (share * height * (0.35 + i % 5 * 0.1));
+            int alpha = (int) (200 * Math.sin(Math.PI * share));
+            int side = i % 3 == 0 ? layout.pixel() : 1;
+
+            graphics.raw().fill(x, y, x + side, y + side, alpha << 24 | (i % 2 == 0 ? 0xFFB63F : 0xFF7A1C));
+        }
+    }
+
+    /** O nome em cima da cabeça, como o jogo mostra os outros jogadores. */
+    private void paintNameTag(Frame graphics) {
+        Rect skin = layout.skin();
+        if (skin == null) return;
+
+        Component name = Component.literal(minecraft.getUser().getName());
+        int wide = font.width(name);
+        int x = Math.min(skin.x() + (skin.w() - wide) / 2, width - wide - 6);
+        int y = skin.y() - 8;
+
+        graphics.raw().fill(x - 2, y - 2, x + wide + 1, y + 9, 0x66000000);
+        graphics.drawString(font, name, x, y, Paint.INK, false);
     }
 
     private Textures.Entry background() {
         Rect screen = layout.screen();
-        String key = screen.w() + "x" + screen.h() + "@" + scale;
+        String size = screen.w() + "x" + screen.h() + "@";
+        String key = size + scale;
         Textures.Entry current = TEXTURES.slot("background");
+        if (current != null && current.key().equals(key)) {
+            painting = null;
+            return current;
+        }
 
-        if (current != null && (current.key().equals(key) || Util.getMillis() < repaintAt)) return current;
+        // O primeiro sai na hora, em baixa resolução; o de verdade custa vários quadros e é pintado fora da thread do jogo.
+        boolean first = current == null;
+        if (first) current = TEXTURES.put("background", size + 1, scene(1).get());
+        if (painting != null && painting.key.equals(key)) return collect() ? TEXTURES.slot("background") : current;
+        if (scale > 1 && (first || Util.getMillis() >= repaintAt)) painting = new Painting(key, CompletableFuture.supplyAsync(scene(scale)));
+        else if (scale == 1 && !first && Util.getMillis() >= repaintAt) current = TEXTURES.put("background", key, scene(1).get());
 
-        if (portalSource == null) portalSource = readImage(PORTAL);
-        return TEXTURES.put("background", key, Chrome.background(layout, scale, portalSource));
+        return current;
+    }
+
+    /** Troca o fundo provisório pelo de verdade, se ele já está pronto. */
+    private static boolean collect() {
+        if (painting == null || !painting.scene.isDone()) return false;
+
+        Painting done = painting;
+        painting = null;
+        TEXTURES.put("background", done.key, done.scene.join());
+
+        return true;
+    }
+
+    /** Lê o que precisa agora e pinta quando pedirem. */
+    private Supplier<Surface> scene(int scale) {
+        MenuLayout layout = this.layout;
+        Surface portal = portal();
+        Surface grassTop = Textures.read(GRASS_TOP);
+        Surface grassSide = Textures.read(GRASS_SIDE);
+        Surface dirt = Textures.read(DIRT);
+
+        return () -> Scene.paint(layout, scale, portal, grassTop, grassSide, dirt);
     }
 
     private Textures.Entry logo() {
         Rect logo = layout.logo();
-        int fitting = Chrome.fittingScale(logo.w(), logo.h(), scale);
+        int fitting = Scene.fittingScale(logo.w(), logo.h(), scale);
 
         return TEXTURES.get("logo/" + logo.w() + "x" + logo.h() + "@" + fitting,
                 () -> logoSource().resized(logo.w() * fitting, logo.h() * fitting));
     }
 
     private Surface logoSource() {
-        if (logoSource == null) logoSource = readImage(LOGO);
+        if (logoSource == null) logoSource = Textures.read(LOGO);
         return logoSource;
-    }
-
-    private Surface readImage(Identifier id) {
-
-        try (InputStream in = minecraft.getResourceManager().open(id); NativeImage image = NativeImage.read(in)) {
-            return Surface.of(image.getWidth(), image.getHeight(), image.getPixels());
-        } catch (IOException error) {
-            throw new IllegalStateException("Falha ao carregar " + id, error);
-        }
-    }
-
-    private void paintHero(Frame graphics, ServerState state) {
-        Rect title = layout.title();
-        String hello = fit(Fonts.Face.TITLE, "Olá, " + minecraft.getUser().getName() + "!", title.w());
-        text(graphics, Fonts.Face.TITLE, hello, title.x(), Fonts.centred(Fonts.Face.TITLE, title.y(), title.h()), WHITE);
-
-        Rect stats = layout.stats();
-        int addressTop = title.bottom() + 5;
-        if (addressTop + 8 <= stats.y() - 4) {
-            String address = fit(Fonts.Face.BODY, config.serverAddress(), title.w());
-            text(graphics, Fonts.Face.BODY, address, title.x(), Fonts.below(Fonts.Face.BODY, addressTop), SOFT_WHITE);
-        }
-
-        String count = StatusText.players(state);
-        int x = stats.x() + (stats.w() - width(Fonts.Face.BOLD, count)) / 2;
-        text(graphics, Fonts.Face.BOLD, count, x, Fonts.centred(Fonts.Face.BOLD, stats.y(), stats.h()), WHITE);
     }
 
     private void paintFooter(Frame graphics) {
         Rect footer = layout.footer();
         int room = footer.w() - width(Fonts.Face.SMALL, copyright().getString()) - 8;
+        String mod = "Péricles " + ScreenMod.version();
+        String versions = "Minecraft " + SharedConstants.getCurrentVersion().name() + " · " + mod;
 
-        String versions = fit(Fonts.Face.SMALL, "Minecraft " + SharedConstants.getCurrentVersion().name() + " · Screen " + ScreenMod.version(), room);
-        text(graphics, Fonts.Face.SMALL, versions, footer.x(), footer.y(), SOFT_WHITE);
+        String shown = width(Fonts.Face.SMALL, versions) <= room ? versions : fit(Fonts.Face.SMALL, mod, room);
+        text(graphics, Fonts.Face.SMALL, shown, footer.x(), footer.y(), Paint.MUTED);
     }
 
     private void draw(Frame graphics, Textures.Entry texture, Rect where) {

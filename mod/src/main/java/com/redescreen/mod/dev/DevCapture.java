@@ -1,12 +1,15 @@
 package com.redescreen.mod.dev;
 
 import com.redescreen.mod.ClientApi;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.proto.ProtocolException;
 import com.redescreen.mod.core.proto.UiOpen;
 import com.redescreen.mod.core.proto.Wire;
+import com.redescreen.mod.hud.HudEditor;
 import com.redescreen.mod.menu.ScreenMenu;
+import com.redescreen.mod.panel.PericlesPanel;
 import com.redescreen.mod.ui.ServerScreen;
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -91,13 +94,20 @@ public final class DevCapture {
         }
 
         menuTicks++;
-        boolean settled = !(screen instanceof ScreenMenu own) || own.statusSettled() || menuTicks > STATUS_WAIT_TICKS;
+        boolean settled = !(screen instanceof ScreenMenu own) || own.settled() || menuTicks > STATUS_WAIT_TICKS;
         if (!settled || ++steady < STEADY_TICKS) return;
 
         steady = 0;
         if (options.preview() != null) openPreview(minecraft);
+        else if (options.open() != null) openOwn(minecraft, screen);
         else if (options.clicks().isEmpty()) shoot(minecraft);
         else click(screen);
+    }
+
+    /** Uma tela do Péricles por cima do menu; daí em diante segue como a prévia. */
+    private void openOwn(Minecraft minecraft, Screen menu) {
+        previewOpen = true;
+        ClientApi.open(minecraft, options.open().equals("hud") ? new HudEditor(menu) : new PericlesPanel(menu));
     }
 
     private void openPreview(Minecraft minecraft) {
@@ -178,7 +188,7 @@ public final class DevCapture {
         if (clicked == 0 && options.returning()) ScreenMod.LAST_SESSION.joined(true);
 
         DevOptions.Click click = options.clicks().get(clicked++);
-        MouseButtonEvent event = new MouseButtonEvent(click.x(), click.y(), new MouseButtonInfo(0, 0));
+        MouseButtonEvent event = new MouseButtonEvent(click.x(), click.y(), new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0));
 
         ScreenMod.LOGGER.info("Clique de teste em {},{} na tela {}", click.x(), click.y(), screen.getClass().getSimpleName());
         screen.mouseClicked(event, false);

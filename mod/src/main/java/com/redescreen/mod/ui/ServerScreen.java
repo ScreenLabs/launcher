@@ -1,5 +1,6 @@
 package com.redescreen.mod.ui;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.redescreen.mod.ClientApi;
 import com.redescreen.mod.ClientApi.Frame;
 import com.redescreen.mod.ScreenMod;
@@ -272,7 +273,7 @@ public final class ServerScreen extends ClientApi.GameScreen {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        if (failed || life.over() || fit == null || event.button() != 0) return false;
+        if (failed || life.over() || fit == null || event.button() != InputConstants.MOUSE_BUTTON_LEFT) return false;
 
         int index = fit.hit(open.hotspots(), event.x(), event.y(), scroll);
         if (index < 0) return false;

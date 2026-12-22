@@ -95,7 +95,7 @@ jobs:
           gh release create "mod-$VERSION" "$jar" \
             "mod/build/26.4/libs/screen-mc26.4-$VERSION.jar" \
             "mod/build/26.4.1/libs/screen-mc26.4.1-$VERSION.jar" \
-            --title "Screen mod $VERSION" \
+            --title "Péricles mod $VERSION" \
             --target "$GITHUB_SHA" \
             --latest=false \
             --generate-notes

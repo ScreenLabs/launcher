@@ -17,75 +17,70 @@ class MenuLayoutTest {
     };
 
     @Test
-    void everything_stays_inside_the_sheet_and_nothing_overlaps() {
+    void the_column_the_figures_and_the_footer_fit_and_stay_apart() {
         for (int[] size : SIZES) {
             MenuLayout layout = MenuLayout.compute(size[0], size[1]);
             String at = size[0] + "x" + size[1];
-            assertTrue(layout.screen().contains(layout.sheet()), at);
+            List<Rect> column = new ArrayList<>(List.of(layout.logo(), layout.play()));
+            column.addAll(layout.rows());
+            column.add(layout.footer());
 
-            List<Rect> blocks = new ArrayList<>(List.of(layout.logo(), layout.hero(), layout.footer()));
-            blocks.addAll(layout.buttons());
-            if (layout.skin() != null) blocks.add(layout.skin());
-            for (Rect block : blocks) {
-                assertTrue(layout.sheet().contains(block), at + " " + block);
-                assertTrue(block.w() > 0 && block.h() > 0, at + " " + block);
+            for (int i = 0; i < column.size(); i++) {
+                assertTrue(layout.screen().contains(column.get(i)), at + " " + column.get(i));
+                for (int j = i + 1; j < column.size(); j++)
+                    assertFalse(column.get(i).intersects(column.get(j)), at + " " + column.get(i) + " x " + column.get(j));
+                assertFalse(layout.slime().intersects(column.get(i)), at + " Péricles x " + column.get(i));
+                if (layout.skin() != null) assertFalse(layout.skin().intersects(column.get(i)), at + " jogador x " + column.get(i));
+                assertEquals(layout.play().x(), column.get(i).x(), at + " alinhado à esquerda");
             }
-            for (int i = 0; i < blocks.size(); i++)
-                for (int j = i + 1; j < blocks.size(); j++)
-                    assertFalse(blocks.get(i).intersects(blocks.get(j)), at + " " + blocks.get(i) + " x " + blocks.get(j));
-
-            for (Rect inner : List.of(layout.title(), layout.stats(), layout.play()))
-                assertTrue(layout.hero().contains(inner), at + " " + inner);
-            assertFalse(layout.title().intersects(layout.stats()), at);
-            assertFalse(layout.stats().intersects(layout.play()), at);
-            assertEquals(layout.logo().x(), layout.title().x(), at);
-            assertEquals(layout.play().x(), layout.stats().x(), at);
-            assertEquals(layout.play().w(), layout.stats().w(), at);
-            assertEquals(5, layout.play().y() - layout.stats().bottom(), at);
+            assertTrue(layout.screen().contains(layout.slime()), at);
+            assertTrue(layout.skin() == null || layout.screen().contains(layout.skin()), at);
         }
     }
 
     @Test
-    void small_windows_drop_the_skin_and_stack_the_buttons() {
-        MenuLayout small = MenuLayout.compute(320, 240);
-        assertTrue(small.compact());
-        assertNull(small.skin());
-        assertEquals(small.buttons().get(0).y(), small.buttons().get(1).y());
-        assertTrue(small.buttons().get(2).y() > small.buttons().get(0).y());
-    }
-
-    @Test
-    void normal_windows_show_the_skin_and_one_row_of_buttons() {
-        MenuLayout normal = MenuLayout.compute(640, 360);
-        assertFalse(normal.compact());
-        assertNotNull(normal.skin());
-        assertEquals(1, normal.buttons().stream().map(Rect::y).distinct().count());
-    }
-
-    @Test
-    void there_are_always_four_buttons_big_enough_to_click() {
+    void the_figures_stand_on_the_ground() {
         for (int[] size : SIZES) {
             MenuLayout layout = MenuLayout.compute(size[0], size[1]);
-            assertEquals(4, layout.buttons().size());
-            for (Rect button : layout.buttons())
-                assertTrue(button.w() >= 60 && button.h() >= 16, size[0] + "x" + size[1] + " " + button);
-            Rect singleplayer = layout.buttons().get(0);
-            assertEquals(singleplayer.x(), layout.play().x());
-            assertEquals(singleplayer.right(), layout.play().right());
-            assertTrue(layout.play().w() >= 110 && layout.play().h() >= 18);
+            Rect turf = new Rect(0, layout.ground().y(), layout.screen().w(), MenuLayout.TURF * layout.pixel());
+            assertEquals(layout.screen().bottom(), layout.ground().bottom());
+            // A arte do Péricles tem três pixels vazios embaixo dele.
+            int feet = layout.slime().bottom() - 3 * layout.pixel();
+            assertTrue(feet > turf.y() && feet <= turf.bottom(), size[0] + "x" + size[1] + " Péricles em " + feet);
+            if (layout.skin() != null) assertTrue(turf.contains(10, layout.skin().bottom() - 1), size[0] + "x" + size[1]);
         }
+    }
+
+    @Test
+    void every_option_is_big_enough_to_click() {
+        for (int[] size : SIZES) {
+            MenuLayout layout = MenuLayout.compute(size[0], size[1]);
+            assertEquals(MenuLayout.ROWS, layout.rows().size());
+            assertTrue(layout.play().w() >= 140 && layout.play().h() >= 34);
+            for (Rect row : layout.rows()) assertTrue(row.w() >= 140 && row.h() >= 18, size[0] + "x" + size[1] + " " + row);
+        }
+    }
+
+    @Test
+    void the_slime_is_drawn_in_whole_pixels_and_has_room_to_speak() {
+        for (int[] size : SIZES) {
+            MenuLayout layout = MenuLayout.compute(size[0], size[1]);
+            assertEquals(MenuLayout.SLIME * layout.pixel(), layout.slime().w());
+            assertEquals(layout.slime().w(), layout.slime().h());
+            assertTrue(layout.bubbleRoom() >= 130, size[0] + "x" + size[1] + " " + layout.bubbleRoom());
+        }
+    }
+
+    @Test
+    void only_a_narrow_window_drops_the_skin() {
+        assertNull(MenuLayout.compute(320, 240).skin());
+        assertNotNull(MenuLayout.compute(426, 240).skin());
+        assertNotNull(MenuLayout.compute(640, 360).skin());
     }
 
     @Test
     void a_minimised_window_does_not_break_the_math() {
         for (int[] size : new int[][] { {0, 0}, {1, 1}, {100, 50} })
             assertEquals(MenuLayout.compute(320, 240), MenuLayout.compute(size[0], size[1]));
-    }
-
-    @Test
-    void the_content_does_not_stretch_without_limit_on_a_huge_screen() {
-        MenuLayout huge = MenuLayout.compute(3840, 2160);
-        assertTrue(huge.hero().w() <= 520, "cartão " + huge.hero());
-        assertTrue(huge.buttons().get(0).h() <= 24, "botão " + huge.buttons().get(0));
     }
 }

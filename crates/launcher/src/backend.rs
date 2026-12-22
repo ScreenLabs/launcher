@@ -6,6 +6,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    time::Duration,
     sync::{
         Arc, Mutex,
     },
@@ -24,6 +25,7 @@ use crate::{
     config::Config,
     dirs::Dirs,
     games::{GameId, GameInfo, Games},
+    running::{self, Process, Record, Tail},
     http,
     icons::{self, IconRequest, Modrinth},
     install::{self, Progress, ProgressUpdate},
@@ -398,6 +400,8 @@ impl Backend {
                     shared.emit(Event::Config(shared.config()));
                     shared.emit_accounts();
                     shared.emit_instances();
+                    // Before any command: they ask which games are open.
+                    shared.find_games();
 
                     while let Some(command) = command_receiver.recv().await {
                         Arc::clone(&shared).handle(command);
@@ -1452,13 +1456,21 @@ impl Shared {
             instance.loader_version = launched.loader_version;
         });
 
+        let record = launched.child.id().and_then(|pid| match Record::keep(&self.dirs, &game, pid) {
+            Ok(record) => Some(record),
+            Err(error) => {
+                log::warn!("não consegui anotar o jogo aberto: {error}");
+                None
+            },
+        });
+
         // Only now: the window drops lines of a game it does not know yet.
         let token: Arc<str> = token.into();
         if let Some(stdout) = launched.child.stdout.take() {
-            tokio::spawn(forward_output(Arc::clone(&self), game.id, game.instance.clone(), stdout, Arc::clone(&token)));
+            tokio::spawn(forward_output(Arc::clone(&self), game.clone(), stdout, Arc::clone(&token)));
         }
         if let Some(stderr) = launched.child.stderr.take() {
-            tokio::spawn(forward_output(Arc::clone(&self), game.id, game.instance.clone(), stderr, token));
+            tokio::spawn(forward_output(Arc::clone(&self), game.clone(), stderr, token));
         }
 
         let status = tokio::select! {
@@ -1473,35 +1485,84 @@ impl Shared {
             Ok(status) => format!("[launcher] O jogo fechou com erro ({status})."),
             Err(error) => format!("[launcher] Perdi o contato com o jogo: {error}"),
         };
+        self.ended(&game, record.as_ref(), line);
+    }
+
+    /// The game is over: counts its time and takes it off the list.
+    fn ended(&self, game: &GameInfo, record: Option<&Record>, line: String) {
         self.emit(Event::Log { game: Some(game.id), line });
-        let elapsed = game.started.elapsed().as_secs();
-        self.change_instance(&game.instance, |instance| {
-            instance.playtime_secs = instance.playtime_secs.saturating_add(elapsed);
-        });
+        if record.is_none_or(|record| record.forget(&self.dirs)) {
+            let elapsed = game.started.elapsed().as_secs();
+            self.change_instance(&game.instance, |instance| {
+                instance.playtime_secs = instance.playtime_secs.saturating_add(elapsed);
+            });
+        }
         let mut games = self.games.lock().unwrap();
         games.closed(game.id);
         self.kills.lock().unwrap().remove(&game.id);
         self.emit_games(&games);
     }
+
+    /// Takes back the games an earlier launcher opened and that are still
+    /// open: it was closed, and they go on without it.
+    fn find_games(self: &Arc<Self>) {
+        let found = running::still_open(&self.dirs);
+        if found.is_empty() {
+            return;
+        }
+        let mut games = self.games.lock().unwrap();
+        for (record, process) in found {
+            let game = games.found(&record);
+            let kill = Arc::new(Notify::new());
+            self.kills.lock().unwrap().insert(game.id, Arc::clone(&kill));
+            tokio::spawn(Arc::clone(self).follow(game, record, process, kill));
+        }
+        self.emit_games(&games);
+    }
+
+    /// Stays with a game that is not a child of this launcher until it closes.
+    async fn follow(self: Arc<Self>, game: GameInfo, record: Record, process: Process, kill: Arc<Notify>) {
+        let mut tail = Tail::new(&self.dirs.instance(&game.instance));
+        for line in tail.lines() {
+            self.emit(Event::Log { game: Some(game.id), line });
+        }
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                _ = kill.notified() => process.kill(),
+            }
+            // Asked first, so what it wrote last is read too.
+            let open = process.is_open();
+            for line in tail.lines() {
+                self.game_said(&game, line);
+            }
+            if !open {
+                break;
+            }
+        }
+        self.ended(&game, Some(&record), "[launcher] O jogo fechou.".into());
+    }
+
+    /// A line a game just wrote, which may say it went into a server.
+    fn game_said(&self, game: &GameInfo, line: String) {
+        if let Some(address) = recent::server_in(&line)
+            && let Err(error) = recent::joined(&self.dirs, &game.instance, address)
+        {
+            log::warn!("não consegui guardar o servidor visitado: {error}");
+        }
+        self.emit(Event::Log { game: Some(game.id), line });
+    }
 }
 
 /// Sends one game's output to the interface, one line per event.
-async fn forward_output(shared: Arc<Shared>, game: GameId, instance: String, output: impl AsyncRead + Unpin, token: Arc<str>) {
+async fn forward_output(shared: Arc<Shared>, game: GameInfo, output: impl AsyncRead + Unpin, token: Arc<str>) {
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
     loop {
         line.clear();
         match reader.read_until(b'\n', &mut line).await {
             Ok(0) | Err(_) => return,
-            Ok(_) => {
-                let text = String::from_utf8_lossy(&line);
-                if let Some(address) = recent::server_in(&text)
-                    && let Err(error) = recent::joined(&shared.dirs, &instance, address)
-                {
-                    log::warn!("não consegui guardar o servidor visitado: {error}");
-                }
-                shared.emit(Event::Log { game: Some(game), line: launch::redact(text.trim_end(), &token) });
-            },
+            Ok(_) => shared.game_said(&game, launch::redact(String::from_utf8_lossy(&line).trim_end(), &token)),
         }
     }
 }
@@ -2338,6 +2399,42 @@ mod tests {
         Arc::clone(&shared).delete_instance("rede-screen".into()).await;
         assert!(!dirs.instance("rede-screen").exists());
         assert!(shared.current().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_game_of_a_closed_launcher_is_taken_back() {
+        let (_temp, dirs) = dirs();
+        let instance = put(&dirs, "a", "A", "26.4");
+        let account = Account { uuid: Uuid::from_u128(1), name: "Alt_01".into(), kind: crate::accounts::AccountKind::Offline };
+        let mut child = running::tests::sleeper(&dirs.instance("a"));
+        let opened = Games::default().opened(account.clone(), &instance);
+        let mut record = Record::keep(&dirs, &opened, child.id()).unwrap();
+        record.started -= chrono::Duration::seconds(100);
+        std::fs::write(dirs.running().join(format!("{}.json", child.id())), serde_json::to_vec(&record).unwrap()).unwrap();
+        std::fs::create_dir_all(dirs.instance("a").join("logs")).unwrap();
+        std::fs::write(dirs.instance("a").join("logs/latest.log"), "[10:00:00] [main/INFO]: oi\n").unwrap();
+
+        let (shared, events) = shared(dirs.clone(), None);
+        shared.find_games();
+        let game = shared.games.lock().unwrap().open()[0].clone();
+        assert_eq!((game.account.uuid, game.instance.as_str()), (account.uuid, "a"));
+        assert!(game.started.elapsed().as_secs() >= 100);
+        assert!(shared.games.lock().unwrap().begin_launch(&account).is_err(), "the account is in use");
+
+        Arc::clone(&shared).handle(Command::Kill(game.id));
+        for _ in 0..100 {
+            // Someone has to collect it, as the system does for a launcher that is gone.
+            let _ = child.try_wait();
+            if shared.games.lock().unwrap().open().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(shared.games.lock().unwrap().open().is_empty());
+        let lines: Vec<String> = drain(&events).into_iter().filter_map(|event| match event { Event::Log { line, .. } => Some(line), _ => None }).collect();
+        assert_eq!(lines, ["[10:00:00] [main/INFO]: oi", "[launcher] O jogo fechou."]);
+        assert!(instances::load(&dirs, "a").unwrap().playtime_secs >= 100);
+        assert!(running::still_open(&dirs).is_empty());
     }
 
     #[test]

@@ -86,6 +86,82 @@ public final class Surface {
         return out;
     }
 
+    /** A mesma imagem com cada pixel virando um quadrado de {@code times} de lado, sem suavizar. */
+    public Surface enlarged(int times) {
+        Surface out = new Surface(width * times, height * times);
+        for (int y = 0; y < out.height; y++) {
+            for (int x = 0; x < out.width; x++) out.argb[y * out.width + x] = argb[y / times * width + x / times];
+        }
+
+        return out;
+    }
+
+    /** A cor num ponto qualquer, misturando os quatro pixels em volta; fora da imagem vale a borda. */
+    public int smooth(double x, double y) {
+        double px = Math.max(0, Math.min(width - 1.0, x - 0.5));
+        double py = Math.max(0, Math.min(height - 1.0, y - 0.5));
+        int left = (int) px;
+        int top = (int) py;
+        int right = Math.min(width - 1, left + 1);
+        int bottom = Math.min(height - 1, top + 1);
+
+        return mix(mix(argb[top * width + left], argb[top * width + right], px - left),
+                mix(argb[bottom * width + left], argb[bottom * width + right], px - left), py - top);
+    }
+
+    /** De {@code from} ({@code share} 0) até {@code to} ({@code share} 1), canal por canal. */
+    public static int mix(int from, int to, double share) {
+        int out = 0;
+        for (int shift = 24; shift >= 0; shift -= 8) {
+            int a = from >>> shift & 0xFF;
+            int b = to >>> shift & 0xFF;
+            out |= (int) Math.round(a + (b - a) * share) << shift;
+        }
+
+        return out;
+    }
+
+    /** Um retângulo de cantos retos, por cima do que já está na imagem. */
+    public void rect(int x, int y, int w, int h, int color) {
+        roundedRect(x, y, w, h, 0, Shader.solid(color));
+    }
+
+    /** Troca a cor de cada pixel. */
+    public interface Recolor {
+        int at(int x, int y, int color);
+    }
+
+    public void recolor(Recolor change) {
+        for (int y = 0; y < height; y++) {
+            for (int x = 0; x < width; x++) argb[y * width + x] = change.at(x, y, argb[y * width + x]);
+        }
+    }
+
+    /** Fora da imagem não faz nada. */
+    public void set(int x, int y, int color) {
+        if (x >= 0 && y >= 0 && x < width && y < height) argb[y * width + x] = color;
+    }
+
+    /** Põe outra imagem por cima, com o canto dela em {@code (x, y)}. */
+    public void draw(Surface other, int x, int y) {
+        for (int row = 0; row < other.height; row++) {
+            for (int column = 0; column < other.width; column++) {
+                if (x + column >= 0 && y + row >= 0 && x + column < width && y + row < height)
+                    blend((y + row) * width + x + column, other.argb[row * other.width + column], 1);
+            }
+        }
+    }
+
+    /** Um pedaço da imagem; o que cair fora dela é transparente. */
+    public Surface part(int x, int y, int w, int h) {
+        Surface out = new Surface(w, h);
+        for (int row = 0; row < out.height; row++) {
+            for (int column = 0; column < out.width; column++) out.argb[row * out.width + column] = get(x + column, y + row);
+        }
+
+        return out;
+    }
+
     /** Fora da imagem é transparente. */
     public int get(int x, int y) {
         if (x < 0 || y < 0 || x >= width || y >= height) return 0;
@@ -124,30 +200,6 @@ public final class Surface {
                 if (coverage <= 0) continue;
 
                 blend(py * width + px, shader.at(clamp01((cx - x) / w), v), coverage);
-            }
-        }
-    }
-
-    /** Só o contorno, para dentro da forma. */
-    public void outline(double x, double y, double w, double h, double radius, double thickness, int color) {
-        if (w <= 0 || h <= 0 || thickness <= 0) return;
-
-        double r = Math.max(0, Math.min(radius, Math.min(w, h) / 2));
-        double innerRadius = Math.max(0, r - thickness);
-        int left = Math.max(0, (int) Math.floor(x));
-        int top = Math.max(0, (int) Math.floor(y));
-        int right = Math.min(width, (int) Math.ceil(x + w));
-        int bottom = Math.min(height, (int) Math.ceil(y + h));
-
-        for (int py = top; py < bottom; py++) {
-            double cy = py + 0.5;
-            for (int px = left; px < right; px++) {
-                double cx = px + 0.5;
-                double outer = coverage(cx, cy, x, y, w, h, r);
-                if (outer <= 0) continue;
-
-                double inner = coverage(cx, cy, x + thickness, y + thickness, w - thickness * 2, h - thickness * 2, innerRadius);
-                if (outer - inner > 0) blend(py * width + px, color, outer - inner);
             }
         }
     }

@@ -9,7 +9,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
-/** Responde pela thread do jogo ao keep-alive que chega no fim da entrada; ver {@link JoinGap}. */
+/** Responde pela thread do jogo ao keep-alive que chega na troca de protocolo; ver {@link JoinGap}. */
 @Mixin(ClientCommonPacketListenerImpl.class)
 public abstract class KeepAliveMixin {
 

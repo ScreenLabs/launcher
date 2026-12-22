@@ -1,10 +1,12 @@
 package com.redescreen.mod.net;
 
+import net.minecraft.client.Minecraft;
+
 /**
- * O fim da entrada num servidor. Entre avisar que a configuração acabou e
- * trocar para o protocolo do jogo, o cliente não tem como mandar nada; um
- * keep-alive que chega nesse instante é respondido na hora, pela thread da
- * rede, e derruba a conexão. Enquanto isso a resposta espera a thread do jogo.
+ * A troca de protocolo ao entrar num servidor ou mudar de um para outro. Entre
+ * avisar que troca e trocar, o cliente não tem como mandar nada; um keep-alive
+ * que chega nesse instante é respondido na hora, pela thread da rede, e derruba
+ * a conexão. Enquanto isso a resposta espera a thread do jogo.
  */
 public final class JoinGap {
 
@@ -13,12 +15,19 @@ public final class JoinGap {
     private JoinGap() {
     }
 
-    public static void enter() {
-        open = true;
-    }
+    /** O jogo chama a troca primeiro na thread da rede, só para repassar à do jogo; essa vez não conta. */
+    public static void during(Runnable change) {
+        if (!Minecraft.getInstance().isSameThread()) {
+            change.run();
+            return;
+        }
 
-    public static void leave() {
-        open = false;
+        open = true;
+        try {
+            change.run();
+        } finally {
+            open = false;
+        }
     }
 
     public static boolean isOpen() {

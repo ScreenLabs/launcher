@@ -10,7 +10,8 @@
     "KeyClicks",
     "LoginMixin",
     "MinecraftMixin",
-    "MouseHandlerMixin"
+    "MouseHandlerMixin",
+    "ReconfigurationMixin"
   ],
   "injectors": {
     "defaultRequire": 1

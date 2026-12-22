@@ -367,7 +367,7 @@ sempre:
 
 - **Jogar no Screen** entra com o Screen da lista de servidores do jogador, se ele
   estiver lá, e manda ao servidor o mesmo que a lista manda.
-- Um keep-alive que chega no fim da entrada, no instante em que o jogo troca de
+- Um keep-alive que chega ao entrar ou mudar de servidor, no instante em que o jogo troca de
   protocolo, derrubava a conexão com "Pipeline has no outbound protocol
   configured". Desde a 0.4.1 a resposta espera a troca acabar. Vale para qualquer
   servidor e qualquer jeito de entrar.
@@ -497,7 +497,8 @@ O download é feito sem login, e o repositório é público.
 
 Na 0.4.1, a queda no fim da entrada foi provocada de propósito num mundo local
 da 1.21.11 e da 26.4.1, e a conexão caiu; com a correção, a entrada terminou nas
-três versões. Contra um servidor falso local, o botão e a lista mandaram os mesmos
+três versões. A volta para a configuração, como numa troca de servidor, também caiu e
+deixou de cair. Contra um servidor falso local, o botão e a lista mandaram os mesmos
 bytes, e o motivo da recusa saiu no log.
 
 Na versão 0.4.0, um roteiro automático passou pelos recursos do Péricles no

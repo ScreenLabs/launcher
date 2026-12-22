@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use eframe::egui::{self, Align, Layout};
 use launcher::{
-    accounts::{Account, AccountKind},
+    accounts::Account,
     backend::{Command, Event},
     games::{GameId, GameInfo},
     instances::{Instance, Listed},
@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::{
     App, accounts, heading, instances,
     model::{Model, Progress, ago, instance_label},
-    picture, quickplay, servers, tag,
+    picture, quickplay, servers,
 };
 use crate::theme;
 
@@ -91,7 +91,7 @@ fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
     let mut asked = Vec::new();
     heading(ui, "Início", "Continue de onde parou.", |_| {});
     egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-        let state = situation(&app.model, app.microsoft_login, app.offline_form);
+        let state = situation(&app.model, app.microsoft_login);
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             action(app, ui, &state, &mut asked);
@@ -258,14 +258,19 @@ fn last_played(model: &Model) -> Option<&Instance> {
     played.max_by_key(|instance| instance.last_played).or_else(|| model.current())
 }
 
+const NO_LOGIN: &str = "Este build não tem o login com a Microsoft, e sem ele o jogo não abre. Use a versão publicada do launcher.";
+const OWN_THE_GAME: &str = "Para jogar, entre com a conta Microsoft que tem o Minecraft: Java Edition.";
+
 /// What the button's card shows, in the order the conditions are tested.
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Situation {
     /// A game or the mods are being prepared: the progress bar.
     Preparing,
+    /// This build can't log in, so it opens no game.
+    NoLogin,
     /// No account to play with yet.
-    SignIn(SignIn),
-    /// The selected Microsoft account's session ended.
+    SignIn,
+    /// The selected account's session ended.
     LoginAgain(Account),
     /// The selected account already has its game open.
     Playing(Account),
@@ -275,32 +280,18 @@ enum Situation {
     Ready(Account),
 }
 
-/// The ways in when there is no account to play with.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SignIn {
-    /// Microsoft or offline.
-    Choose,
-    /// Microsoft or offline, and the nick field is open.
-    ChooseOffline,
-    /// This build has no Microsoft login: a nick is the only way in.
-    NickOnly,
-}
-
-fn situation(model: &Model, microsoft_login: bool, offline_form: bool) -> Situation {
+fn situation(model: &Model, microsoft_login: bool) -> Situation {
     if model.preparing {
         return Situation::Preparing;
     }
-    let sign_in = match (microsoft_login, offline_form) {
-        (false, _) => SignIn::NickOnly,
-        (true, false) => SignIn::Choose,
-        (true, true) => SignIn::ChooseOffline,
-    };
+    if !microsoft_login {
+        return Situation::NoLogin;
+    }
     let Some(account) = model.selected_account() else {
-        return Situation::SignIn(sign_in);
+        return Situation::SignIn;
     };
     if model.needs_login(account.uuid) {
-        // Without a Microsoft login there is no logging in again.
-        return if microsoft_login { Situation::LoginAgain(account.clone()) } else { Situation::SignIn(SignIn::NickOnly) };
+        return Situation::LoginAgain(account.clone());
     }
     match model.game_of(account.uuid) {
         Some(_) => Situation::Playing(account.clone()),
@@ -316,14 +307,14 @@ fn line(situation: &Situation) -> Option<String> {
         Situation::Playing(account) => {
             Some(format!("{} já está com o jogo aberto. Escolha outra conta no canto para abrir mais um.", account.name))
         },
-        Situation::Ready(_) | Situation::Preparing | Situation::NoInstance | Situation::SignIn(_) => None,
+        Situation::Ready(_) | Situation::Preparing | Situation::NoInstance | Situation::NoLogin | Situation::SignIn => None,
     }
 }
 
 /// What a button that plays the selected instance would ask for right now,
 /// when it can: the game of the selected account.
 pub fn play_command(app: &App) -> Option<Command> {
-    match situation(&app.model, app.microsoft_login, app.offline_form) {
+    match situation(&app.model, app.microsoft_login) {
         Situation::Ready(account) => Some(Command::Play { account: account.uuid }),
         _ => None,
     }
@@ -342,7 +333,18 @@ fn action(app: &mut App, ui: &mut egui::Ui, situation: &Situation, asked: &mut V
                 }
             });
         },
-        Situation::SignIn(kind) => asked.extend(sign_in(app, ui, *kind)),
+        Situation::NoLogin => hint(ui, NO_LOGIN),
+        Situation::SignIn => {
+            ui.horizontal(|ui| {
+                if ui.add(theme::hero_button("Entrar com Microsoft", 240.0)).clicked() {
+                    asked.push(Command::Login);
+                }
+                match &app.model.login_url {
+                    Some(url) => accounts::login_link(ui, url),
+                    None => hint(ui, OWN_THE_GAME),
+                }
+            });
+        },
         Situation::LoginAgain(_) => {
             ui.horizontal(|ui| {
                 if ui.add(theme::hero_button("Entrar de novo", 200.0)).clicked() {
@@ -411,48 +413,6 @@ fn preparing(ui: &mut egui::Ui, progress: Option<&Progress>) {
     });
 }
 
-fn sign_in(app: &mut App, ui: &mut egui::Ui, kind: SignIn) -> Option<Command> {
-    if kind == SignIn::NickOnly {
-        ui.vertical(|ui| {
-            hint(ui, "Escolha um nick para jogar. O login com a Microsoft chega numa próxima versão.");
-            accounts::nick_form(app, ui, "Criar conta", false);
-        });
-        return None;
-    }
-
-    // The nick field goes under the buttons: on one line with them it would
-    // not fit a narrow window.
-    let mut asked = None;
-    ui.vertical(|ui| {
-        ui.horizontal(|ui| {
-            if ui.add(theme::hero_button("Entrar com Microsoft", 240.0)).clicked() {
-                asked = Some(Command::Login);
-            }
-            if kind == SignIn::Choose && ui.add(theme::hero_quiet_button("Jogar offline")).clicked() {
-                app.offline_form = true;
-            }
-            // The link stays with the form open: the page may not have shown up.
-            match &app.model.login_url {
-                Some(url) => accounts::login_link(ui, url),
-                None if kind == SignIn::Choose => hint(ui, "Use a conta vinculada ao Minecraft Java."),
-                None => {},
-            }
-        });
-        if kind == SignIn::ChooseOffline {
-            ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
-                if accounts::nick_form(app, ui, "Criar conta", false) {
-                    app.offline_form = false;
-                }
-                if ui.add(egui::Button::new(theme::muted("Cancelar", 14.0)).frame(false)).clicked() {
-                    app.offline_form = false;
-                    app.nick_text.clear();
-                }
-            });
-        }
-    });
-    asked
-}
-
 /// The line next to the big button; it wraps instead of pushing the card wider.
 fn hint(ui: &mut egui::Ui, text: &str) {
     ui.add(egui::Label::new(theme::text(text, 14.0)).wrap());
@@ -469,9 +429,6 @@ fn open_games(games: &[GameInfo], ui: &mut egui::Ui) -> Option<GameId> {
             ui.horizontal(|ui| {
                 theme::dot(ui, theme::GOOD);
                 ui.label(theme::bold(&game.account.name, 14.5));
-                if game.account.kind == AccountKind::Offline {
-                    tag(ui, "offline", theme::MUTED);
-                }
                 ui.label(theme::muted(detail(&game.instance_name, &game.mc_version, game.started.elapsed()), 13.5));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("Fechar jogo").clicked() {
@@ -521,14 +478,9 @@ mod tests {
     use egui_kittest::{Harness, kittest::Queryable};
     use super::*;
     use crate::ui::testing::{
-        TestApp, app, button, count, game, harness, instance, is_enabled, microsoft, nick_field, offline, step_until, window, with_accounts,
-        with_instances,
+        TestApp, app, button, count, game, harness, instance, is_enabled, player, text, window, with_accounts, with_instances,
     };
 
-    const LENGTH: &str = "O nick precisa ter de 3 a 16 caracteres.";
-    const CHARACTERS: &str = "Use só letras sem acento, números e _.";
-    const NO_MICROSOFT: &str = "Escolha um nick para jogar. O login com a Microsoft chega numa próxima versão.";
-    const LINKED: &str = "Use a conta vinculada ao Minecraft Java.";
     const PAGE_OPEN: &str = "Abri a página da Microsoft no navegador. É só terminar por lá!";
     const SHARED: &str = "Os jogos da mesma instância dividem opções e mundos: vale o que o último gravar.";
     const URL: &str = "https://login.example/abc";
@@ -551,12 +503,12 @@ mod tests {
 
     #[test]
     fn which_situation_applies() {
-        let alt = offline("Alt_01");
-        let player = microsoft(1, "Jogador");
-        let situation_of = |setup: &dyn Fn(&mut Model), microsoft_login, offline_form| {
+        let alt = player("Alt_01");
+        let player = player("Jogador");
+        let situation_of = |setup: &dyn Fn(&mut Model), microsoft_login| {
             let mut model = Model::default();
             setup(&mut model);
-            situation(&model, microsoft_login, offline_form)
+            situation(&model, microsoft_login)
         };
         let alone = |model: &mut Model, account: &Account| {
             model.accounts.accounts = vec![account.clone()];
@@ -568,39 +520,36 @@ mod tests {
             model.selected = Some("rede-screen".into());
         };
 
-        assert_eq!(situation_of(&|_| {}, true, false), Situation::SignIn(SignIn::Choose));
-        assert_eq!(situation_of(&|_| {}, true, true), Situation::SignIn(SignIn::ChooseOffline));
-        assert_eq!(situation_of(&|_| {}, false, false), Situation::SignIn(SignIn::NickOnly));
-        assert_eq!(situation_of(&|_| {}, false, true), Situation::SignIn(SignIn::NickOnly));
+        assert_eq!(situation_of(&|_| {}, true), Situation::SignIn);
+        assert_eq!(situation_of(&|_| {}, false), Situation::NoLogin);
+        assert_eq!(situation_of(&|model| select(model, &alt), false), Situation::NoLogin, "an account of before opens nothing either");
 
-        assert_eq!(situation_of(&|model| select(model, &alt), true, false), Situation::Ready(alt.clone()));
-        assert_eq!(situation_of(&|model| select(model, &alt), true, true), Situation::Ready(alt.clone()));
+        assert_eq!(situation_of(&|model| select(model, &alt), true), Situation::Ready(alt.clone()));
         let playing = |model: &mut Model| {
             select(model, &alt);
             model.games = vec![game(1, &alt)];
         };
-        assert_eq!(situation_of(&playing, true, false), Situation::Playing(alt.clone()));
+        assert_eq!(situation_of(&playing, true), Situation::Playing(alt.clone()));
         let other_playing = |model: &mut Model| {
             select(model, &alt);
             model.games = vec![game(1, &player)];
         };
-        assert_eq!(situation_of(&other_playing, true, false), Situation::Ready(alt.clone()), "another account's game does not count");
+        assert_eq!(situation_of(&other_playing, true), Situation::Ready(alt.clone()), "another account's game does not count");
 
         // Without an instance there is nothing to open: one has to be made.
-        assert_eq!(situation_of(&|model| alone(model, &alt), true, false), Situation::NoInstance);
-        assert_eq!(situation_of(&|_| {}, true, false), Situation::SignIn(SignIn::Choose), "an account can be made meanwhile");
+        assert_eq!(situation_of(&|model| alone(model, &alt), true), Situation::NoInstance);
+        assert_eq!(situation_of(&|_| {}, true), Situation::SignIn, "an account can be made meanwhile");
 
         let expired = |model: &mut Model| {
             select(model, &player);
             model.expired.insert(player.uuid);
         };
-        assert_eq!(situation_of(&expired, true, false), Situation::LoginAgain(player.clone()));
-        assert_eq!(situation_of(&expired, false, false), Situation::SignIn(SignIn::NickOnly), "a build without login offers a nick");
+        assert_eq!(situation_of(&expired, true), Situation::LoginAgain(player.clone()));
         let expired_and_playing = |model: &mut Model| {
             expired(model);
             model.games = vec![game(1, &player)];
         };
-        assert_eq!(situation_of(&expired_and_playing, true, false), Situation::LoginAgain(player.clone()), "the session is looked at first");
+        assert_eq!(situation_of(&expired_and_playing, true), Situation::LoginAgain(player.clone()), "the session is looked at first");
 
         // Preparing comes before everything else.
         for setup in [&|_: &mut Model| {}, &playing as &dyn Fn(&mut Model), &expired] {
@@ -608,14 +557,14 @@ mod tests {
                 setup(model);
                 model.preparing = true;
             };
-            assert_eq!(situation_of(&preparing, true, false), Situation::Preparing);
+            assert_eq!(situation_of(&preparing, true), Situation::Preparing);
         }
     }
 
     #[test]
     fn without_an_instance_the_button_makes_one() {
         let (mut harness, sent) = recording(|app| {
-            with_accounts(app, &[offline("Alt_01")]);
+            with_accounts(app, &[player("Alt_01")]);
             with_instances(app, &[]);
         });
         harness.run_steps(2);
@@ -628,7 +577,7 @@ mod tests {
 
     #[test]
     fn the_line_beside_the_button() {
-        let alt = offline("Alt_01");
+        let alt = player("Alt_01");
         let line = |situation: Situation| line(&situation);
         assert_eq!(line(Situation::Ready(alt.clone())), None);
         let playing = Some("Alt_01 já está com o jogo aberto. Escolha outra conta no canto para abrir mais um.");
@@ -636,12 +585,12 @@ mod tests {
         assert_eq!(line(Situation::LoginAgain(alt.clone())).as_deref(), Some("A sessão de Alt_01 expirou."));
         assert_eq!(line(Situation::Preparing), None);
         assert_eq!(line(Situation::NoInstance), None);
-        assert_eq!(line(Situation::SignIn(SignIn::Choose)), None);
+        assert_eq!(line(Situation::SignIn), None);
     }
 
     #[test]
     fn the_shared_folder_line_needs_two_games_of_one_instance() {
-        let (a, b, c) = (offline("Alt_01"), offline("Alt_02"), offline("Alt_03"));
+        let (a, b, c) = (player("Alt_01"), player("Alt_02"), player("Alt_03"));
         assert!(!shares_folder(&[]));
         assert!(!shares_folder(&[started("rede-screen", &a, 1, 0)]));
         // Two instances of one Minecraft version are two folders.
@@ -664,7 +613,7 @@ mod tests {
     #[test]
     fn the_first_card_goes_on_with_the_instance_played_last() {
         let (mut harness, sent) = recording(|app| {
-            with_accounts(app, &[offline("Alt_01")]);
+            with_accounts(app, &[player("Alt_01")]);
             with_instances(app, &[instance("nova", "Nova", "26.4"), played("velha", "Velha", 90), played("ultima", "Última", 3)]);
         });
         harness.run_steps(2);
@@ -678,7 +627,7 @@ mod tests {
     #[test]
     fn each_instance_has_a_tile_that_plays_it_or_opens_it() {
         let set = |app: &mut App| {
-            with_accounts(app, &[offline("Alt_01")]);
+            with_accounts(app, &[player("Alt_01")]);
             with_instances(app, &[instance("a", "Uma", "26.4"), instance("b", "Outra", "1.21.11")]);
         };
         let (mut harness, sent) = recording(set);
@@ -705,7 +654,7 @@ mod tests {
     fn recent_places_of_any_instance_open_with_one_click() {
         let open = || {
             let (mut harness, sent) = recording(|app| {
-                with_accounts(app, &[offline("Alt_01")]);
+                with_accounts(app, &[player("Alt_01")]);
                 with_instances(app, &[instance("a", "Uma", "26.4"), instance("b", "Outra", "1.21.11")]);
             });
             let request = Uuid::from_u128(7);
@@ -742,7 +691,7 @@ mod tests {
     #[test]
     fn without_an_instance_there_is_no_play_button() {
         let mut harness = harness(window, |app| {
-            with_accounts(app, &[offline("Alt_01")]);
+            with_accounts(app, &[player("Alt_01")]);
             with_instances(app, &[]);
         });
         harness.run_steps(2);
@@ -755,7 +704,7 @@ mod tests {
     #[test]
     fn play_screen_while_preparing() {
         let mut harness = harness(window, |app| {
-            with_accounts(app, &[offline("Alt_01")]);
+            with_accounts(app, &[player("Alt_01")]);
             app.model.preparing = true;
             app.model.progress = Some(Progress { label: "Baixando o jogo".into(), done: 3, total: 84 });
         });
@@ -768,14 +717,14 @@ mod tests {
     #[test]
     fn an_expired_session_asks_to_log_in_again() {
         let mut harness = harness(window, |app| {
-            let account = microsoft(1, "Jogador");
+            let account = player("Jogador");
             app.model.expired.insert(account.uuid);
             with_accounts(app, &[account]);
         });
         harness.run_steps(2);
         assert!(is_enabled(&button(&harness, "Entrar de novo")));
         assert_eq!(count(&harness, "A sessão de Jogador expirou."), 1);
-        for gone in ["Copiar o link", PAGE_OPEN, "Entrar com Microsoft", "Jogar offline", "Jogar"] {
+        for gone in ["Copiar o link", PAGE_OPEN, "Entrar com Microsoft", "Jogar"] {
             assert_eq!(count(&harness, gone), 0, "{gone}");
         }
     }
@@ -783,7 +732,7 @@ mod tests {
     #[test]
     fn an_expired_session_with_the_login_page_open() {
         let mut harness = harness(window, |app| {
-            let account = microsoft(1, "Jogador");
+            let account = player("Jogador");
             app.model.expired.insert(account.uuid);
             app.model.login_url = Some(URL.into());
             with_accounts(app, &[account]);
@@ -798,7 +747,7 @@ mod tests {
     #[test]
     fn the_selected_account_with_its_game_open() {
         let mut harness = harness(window, |app| {
-            let accounts = [offline("Alt_01"), offline("Alt_02")];
+            let accounts = [player("Alt_01"), player("Alt_02")];
             with_accounts(app, &accounts);
             app.model.apply(Event::Games(vec![game(1, &accounts[0])]));
         });
@@ -812,7 +761,7 @@ mod tests {
     #[test]
     fn a_free_account_can_play() {
         let mut harness = harness(window, |app| {
-            let accounts = [offline("Alt_01"), offline("Alt_02")];
+            let accounts = [player("Alt_01"), player("Alt_02")];
             with_accounts(app, &accounts);
             app.model.apply(Event::Games(vec![game(1, &accounts[1])]));
         });
@@ -822,7 +771,7 @@ mod tests {
 
     #[test]
     fn no_open_games_card_without_a_game() {
-        let mut harness = harness(window, |app| with_accounts(app, &[offline("Alt_01")]));
+        let mut harness = harness(window, |app| with_accounts(app, &[player("Alt_01")]));
         harness.run_steps(2);
         assert_eq!(count(&harness, "Abertos agora"), 0);
         assert_eq!(count(&harness, "Fechar jogo"), 0);
@@ -831,7 +780,7 @@ mod tests {
     #[test]
     fn the_open_games_card_lists_each_game() {
         let mut harness = harness(window, |app| {
-            let accounts = [offline("Alt_01"), microsoft(1, "Jogador"), offline("Alt_02")];
+            let accounts = [player("Alt_01"), player("Jogador"), player("Alt_02")];
             with_accounts(app, &accounts);
             let other = GameInfo { instance_name: "Minecraft 1.21.10".into(), mc_version: "1.21.10".into(), ..started("minecraft-1-21-10", &accounts[2], 2, 0) };
             app.model.apply(Event::Games(vec![started("rede-screen", &accounts[1], 1, 3), other]));
@@ -843,7 +792,6 @@ mod tests {
         assert_eq!(count(&harness, "Abertos agora"), 1);
         assert_eq!(count(&harness, "Jogador"), 1);
         assert_eq!(count(&harness, "Alt_02"), 1);
-        assert_eq!(count(&harness, "offline"), 1, "only the offline account's game is tagged");
         assert_eq!(count(&harness, "Rede Screen · 1.21.11 · há 3 min"), 1);
         assert_eq!(count(&harness, "Minecraft 1.21.10 · agora"), 1);
         assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Fechar jogo").count(), 2);
@@ -853,19 +801,18 @@ mod tests {
     #[test]
     fn games_of_one_instance_are_told_they_share_the_folder() {
         let mut harness = harness(window, |app| {
-            let accounts = [offline("Alt_01"), offline("Alt_02")];
+            let accounts = [player("Alt_01"), player("Alt_02")];
             with_accounts(app, &accounts);
             app.model.apply(Event::Games(vec![game(1, &accounts[0]), game(2, &accounts[1])]));
         });
         harness.run_steps(2);
         assert_eq!(count(&harness, SHARED), 1);
-        assert_eq!(count(&harness, "offline"), 2);
     }
 
     #[test]
     fn fechar_jogo_closes_only_its_own_game() {
         let (mut harness, sent) = recording(|app| {
-            let accounts = [offline("Alt_01"), offline("Alt_02")];
+            let accounts = [player("Alt_01"), player("Alt_02")];
             with_accounts(app, &accounts);
             app.model.apply(Event::Games(vec![game(7, &accounts[0]), game(9, &accounts[1])]));
         });
@@ -881,7 +828,7 @@ mod tests {
 
     #[test]
     fn play_sends_the_selected_account() {
-        let accounts = [offline("Alt_01"), offline("Alt_02")];
+        let accounts = [player("Alt_01"), player("Alt_02")];
         let wanted = accounts[1].uuid;
         let (mut harness, sent) = recording(move |app| {
             with_accounts(app, &accounts);
@@ -897,7 +844,7 @@ mod tests {
     #[test]
     fn entrar_de_novo_asks_for_the_login() {
         let (mut harness, sent) = recording(|app| {
-            let account = microsoft(1, "Jogador");
+            let account = player("Jogador");
             app.model.expired.insert(account.uuid);
             with_accounts(app, &[account]);
         });
@@ -910,7 +857,7 @@ mod tests {
     #[test]
     fn a_disabled_play_button_sends_nothing() {
         let (mut harness, sent) = recording(|app| {
-            let account = offline("Alt_01");
+            let account = player("Alt_01");
             with_accounts(app, std::slice::from_ref(&account));
             app.model.apply(Event::Games(vec![game(1, &account)]));
         });
@@ -925,39 +872,41 @@ mod tests {
         let mut harness = harness(window, |_| {});
         harness.run_steps(2);
         assert!(is_enabled(&button(&harness, "Entrar com Microsoft")));
-        assert!(is_enabled(&button(&harness, "Jogar offline")));
-        assert_eq!(count(&harness, "Use a conta vinculada ao Minecraft Java."), 1);
+        assert_eq!(count(&harness, OWN_THE_GAME), 1);
         button(&harness, "Sem conta");
-        assert_eq!(harness.query_all_by_role(Role::TextInput).count(), 0, "the nick field waits for Jogar offline");
     }
 
     #[test]
-    fn play_screen_with_the_offline_form_and_a_short_nick() {
+    fn a_build_without_login_opens_no_game() {
         let mut harness = harness(window, |app| {
-            app.offline_form = true;
-            app.nick_text = "ab".into();
+            app.microsoft_login = false;
+            with_accounts(app, &[player("Alt_01")]);
         });
         harness.run_steps(2);
-        assert_eq!(count(&harness, LENGTH), 1);
-        assert!(!is_enabled(&button(&harness, "Criar conta")));
-        button(&harness, "Cancelar");
-        assert_eq!(harness.get_by_role(Role::TextInput).value().as_deref(), Some("ab"));
-        assert_eq!(count(&harness, LINKED), 0, "the form takes the hint's place");
-        assert_eq!(count(&harness, "Jogar offline"), 0, "the form is already open");
-        button(&harness, "Entrar com Microsoft");
+        assert_eq!(count(&harness, NO_LOGIN), 1);
+        assert_eq!(count(&harness, "Jogar"), 0);
+        assert!(play_command(app(&mut harness)).is_none());
     }
 
     #[test]
-    fn the_login_link_stays_while_the_offline_form_is_open() {
-        let mut harness = harness(window, |app| {
-            app.offline_form = true;
-            app.model.login_url = Some(URL.into());
-        });
+    fn a_microsoft_account_is_the_only_way_in() {
+        for login in [true, false] {
+            let mut harness = harness(window, |app| app.microsoft_login = login);
+            harness.run_steps(2);
+            assert_eq!(count(&harness, "Entrar com Microsoft"), usize::from(login));
+            for gone in ["Jogar", "Jogar offline", "Criar conta"] {
+                assert_eq!(count(&harness, gone), 0, "{gone}");
+            }
+            assert_eq!(harness.query_all_by_role(Role::TextInput).count(), 0, "there is no nick to type");
+        }
+    }
+
+    #[test]
+    fn the_window_says_it_is_not_an_official_product() {
+        let mut harness = harness(window, |_| {});
         harness.run_steps(2);
-        assert!(is_enabled(&button(&harness, "Copiar o link")));
-        assert_eq!(count(&harness, PAGE_OPEN), 1);
-        assert_eq!(count(&harness, LINKED), 0);
-        nick_field(&harness);
+        let notice = text(&harness, "Não é um produto oficial do Minecraft. Não é aprovado nem associado à Mojang ou à Microsoft.").rect();
+        assert!(notice.right() <= 204.0 && notice.bottom() <= 690.0, "it fits the sidebar: {notice:?}");
     }
 
     #[test]
@@ -965,121 +914,16 @@ mod tests {
         let mut harness = harness(window, |app| app.model.login_url = Some(URL.into()));
         harness.run_steps(2);
         button(&harness, "Copiar o link");
-        button(&harness, "Jogar offline");
         assert_eq!(count(&harness, PAGE_OPEN), 1);
-        assert_eq!(count(&harness, LINKED), 0);
+        assert_eq!(count(&harness, OWN_THE_GAME), 0);
     }
 
     #[test]
-    fn play_screen_with_an_offline_account() {
-        let mut harness = harness(window, |app| with_accounts(app, &[offline("Alt_01")]));
+    fn play_screen_with_an_account() {
+        let mut harness = harness(window, |app| with_accounts(app, &[player("Alt_01")]));
         harness.run_steps(2);
         assert!(is_enabled(&button(&harness, "Jogar")));
         button(&harness, "Alt_01");
         assert_eq!(count(&harness, "Entrar com Microsoft"), 0);
-        assert_eq!(count(&harness, "Jogar offline"), 0);
-    }
-
-    #[test]
-    fn play_screen_without_microsoft_login() {
-        let mut harness = harness(window, |app| app.microsoft_login = false);
-        harness.run_steps(2);
-        assert_eq!(count(&harness, "Entrar com Microsoft"), 0);
-        assert_eq!(count(&harness, "Jogar offline"), 0);
-        assert_eq!(count(&harness, NO_MICROSOFT), 1);
-        nick_field(&harness);
-        assert!(!is_enabled(&button(&harness, "Criar conta")), "an empty nick can't be used");
-        assert_eq!(count(&harness, LENGTH), 0, "no complaint before anything is typed");
-    }
-
-    #[test]
-    fn play_screen_without_microsoft_login_and_an_accented_nick() {
-        let mut harness = harness(window, |app| {
-            app.microsoft_login = false;
-            app.nick_text = "João".into();
-        });
-        harness.run_steps(2);
-        assert_eq!(count(&harness, CHARACTERS), 1);
-        assert!(!is_enabled(&button(&harness, "Criar conta")));
-    }
-
-    #[test]
-    fn play_screen_without_microsoft_login_and_an_offline_account() {
-        let mut harness = harness(window, |app| {
-            app.microsoft_login = false;
-            with_accounts(app, &[offline("Alt_01")]);
-        });
-        harness.run_steps(2);
-        assert!(is_enabled(&button(&harness, "Jogar")));
-        assert_eq!(count(&harness, NO_MICROSOFT), 0);
-    }
-
-    #[test]
-    fn typing_an_accented_nick_shows_the_characters_message() {
-        let mut harness = harness(window, |app| app.offline_form = true);
-        harness.run_steps(2);
-        nick_field(&harness).click();
-        harness.run_steps(2);
-        nick_field(&harness).type_text("João");
-        harness.run_steps(2);
-        assert_eq!(count(&harness, CHARACTERS), 1);
-        assert!(!is_enabled(&button(&harness, "Criar conta")));
-    }
-
-    #[test]
-    fn creating_an_offline_account_from_the_play_screen() {
-        let mut harness = harness(window, |_| {});
-        harness.run_steps(2);
-        button(&harness, "Jogar offline").click();
-        harness.run_steps(2);
-        assert!(app(&mut harness).offline_form);
-
-        nick_field(&harness).click();
-        harness.run_steps(2);
-        nick_field(&harness).type_text(" Alt_01 ");
-        harness.run_steps(2);
-        button(&harness, "Criar conta").click();
-        step_until(&mut harness, |app| app.model.selected_account().is_some());
-
-        let app = app(&mut harness);
-        assert!(!app.offline_form);
-        assert_eq!(app.nick_text, "");
-        let saved = app.saved_accounts();
-        let account = saved.selected().expect("an account is selected");
-        assert_eq!((account.name.as_str(), account.kind), ("Alt_01", AccountKind::Offline));
-        assert_eq!(saved.accounts.len(), 1);
-
-        harness.run_steps(2);
-        assert!(is_enabled(&button(&harness, "Jogar")));
-        button(&harness, "Alt_01");
-    }
-
-    #[test]
-    fn enter_in_the_nick_field_creates_the_account() {
-        let mut harness = harness(window, |app| app.microsoft_login = false);
-        harness.run_steps(2);
-        nick_field(&harness).click();
-        harness.run_steps(2);
-        nick_field(&harness).type_text("Alt_02");
-        harness.run_steps(2);
-        harness.key_press(egui::Key::Enter);
-        step_until(&mut harness, |app| app.model.selected_account().is_some());
-
-        let saved = app(&mut harness).saved_accounts();
-        assert_eq!(saved.selected().map(|account| account.name.as_str()), Some("Alt_02"));
-    }
-
-    #[test]
-    fn cancel_closes_the_form_and_forgets_the_nick() {
-        let mut harness = harness(window, |app| {
-            app.offline_form = true;
-            app.nick_text = "Alt".into();
-        });
-        harness.run_steps(2);
-        button(&harness, "Cancelar").click();
-        harness.run_steps(2);
-        let app = app(&mut harness);
-        assert!(!app.offline_form);
-        assert_eq!(app.nick_text, "");
     }
 }

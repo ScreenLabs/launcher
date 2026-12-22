@@ -257,7 +257,6 @@ mod inner {
 
             let uuid = uuid.as_hyphenated();
             account.msa_refresh = read_deserialize(&format!("ScreenLauncher_MsaRefresh_{}", uuid))?;
-            account.msa_refresh_force_client_id = read_deserialize(&format!("ScreenLauncher_MsaRefreshForceClientId_{}", uuid))?;
             account.msa_access = read_deserialize(&format!("ScreenLauncher_MsaAccess_{}", uuid))?;
             account.xbl = read_deserialize(&format!("ScreenLauncher_Xbl_{}", uuid))?;
             account.xsts = read_deserialize(&format!("ScreenLauncher_Xsts_{}", uuid))?;
@@ -273,7 +272,6 @@ mod inner {
         ) -> Result<(), SecretStorageError> {
             let uuid = uuid.as_hyphenated();
             write_serialize(&format!("ScreenLauncher_MsaRefresh_{}", uuid), credentials.msa_refresh.as_ref())?;
-            write_serialize(&format!("ScreenLauncher_MsaRefreshForceClientId_{}", uuid), credentials.msa_refresh_force_client_id.as_ref())?;
             write_serialize(&format!("ScreenLauncher_MsaAccess_{}", uuid), credentials.msa_access.as_ref())?;
             write_serialize(&format!("ScreenLauncher_Xbl_{}", uuid), credentials.xbl.as_ref())?;
             write_serialize(&format!("ScreenLauncher_Xsts_{}", uuid), credentials.xsts.as_ref())?;
@@ -286,7 +284,6 @@ mod inner {
             let uuid = uuid.as_hyphenated();
             [
                 delete(&format!("ScreenLauncher_MsaRefresh_{}", uuid)),
-                delete(&format!("ScreenLauncher_MsaRefreshForceClientId_{}", uuid)),
                 delete(&format!("ScreenLauncher_MsaAccess_{}", uuid)),
                 delete(&format!("ScreenLauncher_Xbl_{}", uuid)),
                 delete(&format!("ScreenLauncher_Xsts_{}", uuid)),

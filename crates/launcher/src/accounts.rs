@@ -1,10 +1,9 @@
-//! The accounts the launcher knows: `accounts.json`, the selected one, and
-//! the rules for offline nicks. The file holds no token; a Microsoft token
-//! lives in the system credential store, under the account's uuid.
+//! The accounts the launcher knows: `accounts.json` and the selected one. All
+//! of them are Microsoft accounts that own the game. The file holds no token;
+//! it lives in the system credential store, under the account's uuid.
 
 use std::io;
 
-use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -13,44 +12,42 @@ use crate::{
     dirs::Dirs,
 };
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum AccountKind {
-    #[default]
-    Microsoft,
-    Offline,
-}
-
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Account {
     pub uuid: Uuid,
     pub name: String,
-    #[serde(default)]
-    pub kind: AccountKind,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(default)]
+#[serde(from = "Saved")]
 pub struct Accounts {
     /// May name an account that is no longer listed; use [`Accounts::selected`].
     pub selected: Option<Uuid>,
     pub accounts: Vec<Account>,
 }
 
-#[derive(thiserror::Error, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NickError {
-    #[error("O nick precisa ter de 3 a 16 caracteres.")]
-    Length,
-    #[error("Use só letras sem acento, números e _.")]
-    Characters,
-    #[error("Já existe uma conta com esse nome.")]
-    Taken,
+/// `accounts.json` as any launcher wrote it. Up to 0.6.0 an account said its
+/// `kind`, and one that was only a nick, with no proof of owning the game,
+/// was "offline": those are left out here, the only way into [`Accounts`].
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Saved {
+    selected: Option<Uuid>,
+    accounts: Vec<SavedAccount>,
 }
 
-/// The uuid the game gives a player in offline mode: a version 3 UUID of the
-/// MD5 of `OfflinePlayer:<nick>`.
-pub fn offline_uuid(nick: &str) -> Uuid {
-    uuid::Builder::from_md5_bytes(Md5::digest(format!("OfflinePlayer:{nick}")).into()).into_uuid()
+#[derive(Deserialize)]
+struct SavedAccount {
+    uuid: Uuid,
+    name: String,
+    kind: Option<String>,
+}
+
+impl From<Saved> for Accounts {
+    fn from(saved: Saved) -> Accounts {
+        let owned = saved.accounts.into_iter().filter(|account| account.kind.as_deref().is_none_or(|kind| kind == "microsoft"));
+        Accounts { selected: saved.selected, accounts: owned.map(|SavedAccount { uuid, name, .. }| Account { uuid, name }).collect() }
+    }
 }
 
 impl Accounts {
@@ -126,29 +123,6 @@ impl Accounts {
         Some(removed)
     }
 
-    /// Why this nick can't be used, checked in this order: length, characters,
-    /// repeated. The nick is trimmed first.
-    pub fn nick_problem(&self, nick: &str) -> Option<NickError> {
-        let nick = nick.trim();
-        if !(3..=16).contains(&nick.chars().count()) {
-            return Some(NickError::Length);
-        }
-        if !nick.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return Some(NickError::Characters);
-        }
-        self.by_name(nick).map(|_| NickError::Taken)
-    }
-
-    /// Adds an offline account for the trimmed nick and selects it.
-    pub fn add_offline(&mut self, nick: &str) -> Result<Account, NickError> {
-        if let Some(problem) = self.nick_problem(nick) {
-            return Err(problem);
-        }
-        let nick = nick.trim();
-        let account = Account { uuid: offline_uuid(nick), name: nick.to_string(), kind: AccountKind::Offline };
-        self.upsert(account.clone());
-        Ok(account)
-    }
 }
 
 #[cfg(test)]
@@ -162,13 +136,8 @@ mod tests {
         (temp, dirs)
     }
 
-    fn account(n: u128, name: &str, kind: AccountKind) -> Account {
-        Account { uuid: Uuid::from_u128(n), name: name.into(), kind }
-    }
-
-    #[test]
-    fn offline_uuid_matches_the_game() {
-        assert_eq!(offline_uuid("Notch").to_string(), "b50ad385-829d-3141-a216-7e7d7539ba7f");
+    fn account(n: u128, name: &str) -> Account {
+        Account { uuid: Uuid::from_u128(n), name: name.into() }
     }
 
     #[test]
@@ -183,10 +152,30 @@ mod tests {
     fn roundtrip() {
         let (_temp, dirs) = temp_dirs();
         let mut list = Accounts::default();
-        list.upsert(account(1, "Jogador", AccountKind::Microsoft));
-        list.upsert(account(2, "Alt_01", AccountKind::Offline));
+        list.upsert(account(1, "Jogador"));
+        list.upsert(account(2, "Alt_01"));
         list.save(&dirs).unwrap();
         assert_eq!(Accounts::load(&dirs), list);
+    }
+
+    /// Launchers up to 0.6.0 kept accounts that were only a nick. Nobody showed
+    /// they own the game with one, so it is not an account any more.
+    #[test]
+    fn an_offline_account_of_an_older_launcher_is_left_out() {
+        let (_temp, dirs) = temp_dirs();
+        std::fs::write(
+            dirs.accounts_file(),
+            r#"{"selected": "00000000-0000-0000-0000-000000000002", "accounts": [
+                {"uuid": "00000000-0000-0000-0000-000000000002", "name": "Alt_01", "kind": "offline"},
+                {"uuid": "00000000-0000-0000-0000-000000000001", "name": "Jogador", "kind": "microsoft"},
+                {"uuid": "00000000-0000-0000-0000-000000000003", "name": "Outro"}]}"#,
+        )
+        .unwrap();
+
+        let list = Accounts::load(&dirs);
+        assert_eq!(list.accounts.iter().map(|account| account.name.as_str()).collect::<Vec<_>>(), ["Jogador", "Outro"]);
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Jogador"));
+        assert!(list.by_name("Alt_01").is_none());
     }
 
     #[test]
@@ -195,7 +184,7 @@ mod tests {
         std::fs::write(dirs.account_file(), r#"{"uuid": "00000000-0000-0000-0000-000000000007", "name": "Jogador"}"#).unwrap();
 
         let list = Accounts::load(&dirs);
-        assert_eq!(list.accounts, vec![account(7, "Jogador", AccountKind::Microsoft)]);
+        assert_eq!(list.accounts, vec![account(7, "Jogador")]);
         assert_eq!(list.selected, Some(Uuid::from_u128(7)));
         assert!(dirs.accounts_file().exists());
         assert!(!dirs.account_file().exists());
@@ -206,7 +195,7 @@ mod tests {
     fn both_files_keep_the_new_one() {
         let (_temp, dirs) = temp_dirs();
         let mut list = Accounts::default();
-        list.upsert(account(1, "Novo", AccountKind::Microsoft));
+        list.upsert(account(1, "Novo"));
         list.save(&dirs).unwrap();
         std::fs::write(dirs.account_file(), r#"{"uuid": "00000000-0000-0000-0000-000000000002", "name": "Velho"}"#).unwrap();
 
@@ -230,8 +219,8 @@ mod tests {
     fn selected_falls_back_to_the_first() {
         let mut list = Accounts { selected: Some(Uuid::from_u128(99)), accounts: Vec::new() };
         assert_eq!(list.selected(), None);
-        list.accounts.push(account(1, "Um", AccountKind::Microsoft));
-        list.accounts.push(account(2, "Dois", AccountKind::Offline));
+        list.accounts.push(account(1, "Um"));
+        list.accounts.push(account(2, "Dois"));
         assert_eq!(list.selected(), Some(&list.accounts[0]));
         list.selected = Some(Uuid::from_u128(2));
         assert_eq!(list.selected(), Some(&list.accounts[1]));
@@ -240,27 +229,18 @@ mod tests {
     #[test]
     fn upsert_replaces_the_same_uuid_and_selects() {
         let mut list = Accounts::default();
-        list.upsert(account(1, "Antigo", AccountKind::Microsoft));
-        list.upsert(account(1, "Novo", AccountKind::Microsoft));
+        list.upsert(account(1, "Antigo"));
+        list.upsert(account(1, "Novo"));
         assert_eq!(list.accounts.len(), 1);
         assert_eq!(list.accounts[0].name, "Novo");
         assert_eq!(list.selected, Some(Uuid::from_u128(1)));
     }
 
     #[test]
-    fn a_microsoft_name_equal_to_an_offline_nick_keeps_both() {
-        let mut list = Accounts::default();
-        list.upsert(account(1, "Notch", AccountKind::Microsoft));
-        list.add_offline("Notch").unwrap_err();
-        list.upsert(Account { uuid: offline_uuid("Notch"), name: "Notch".into(), kind: AccountKind::Offline });
-        assert_eq!(list.accounts.len(), 2);
-    }
-
-    #[test]
     fn removing_the_selected_moves_the_selection() {
         let mut list = Accounts::default();
-        list.upsert(account(1, "Um", AccountKind::Microsoft));
-        list.upsert(account(2, "Dois", AccountKind::Offline));
+        list.upsert(account(1, "Um"));
+        list.upsert(account(2, "Dois"));
         assert_eq!(list.selected, Some(Uuid::from_u128(2)));
 
         assert_eq!(list.remove(Uuid::from_u128(2)).map(|a| a.name), Some("Dois".into()));
@@ -269,18 +249,5 @@ mod tests {
         list.remove(Uuid::from_u128(1));
         assert_eq!(list.selected, None);
         assert_eq!(list.selected(), None);
-    }
-
-    #[test]
-    fn nick_rules() {
-        let mut list = Accounts::default();
-        assert_eq!(list.nick_problem("ab"), Some(NickError::Length));
-        assert_eq!(list.nick_problem("a".repeat(17).as_str()), Some(NickError::Length));
-        assert_eq!(list.nick_problem("João"), Some(NickError::Characters));
-        assert_eq!(list.nick_problem("com espaço"), Some(NickError::Characters));
-        let added = list.add_offline("  Alt_01\n").unwrap();
-        assert_eq!((added.name.as_str(), added.kind, added.uuid), ("Alt_01", AccountKind::Offline, offline_uuid("Alt_01")));
-        assert_eq!(list.selected(), Some(&added));
-        assert_eq!(list.nick_problem("alt_01"), Some(NickError::Taken));
     }
 }

@@ -1087,7 +1087,7 @@ mod tests {
     use crate::ui::{
         Tab,
         testing::{
-            TestApp, app, button, count, current, game, harness, instance, is_enabled, offline, step_until, text, window, with_accounts,
+            TestApp, app, button, count, current, game, harness, instance, is_enabled, player, step_until, text, window, with_accounts,
             with_instances,
         },
     };
@@ -1399,7 +1399,7 @@ mod tests {
             with_instances(app, &[played, instance("criativo", "Criativo", "26.4"), instance("antiga", "Antiga", "1.20.1")]);
             app.model.instances[0].mods = Some(12);
             app.model.instances[1].mods = Some(1);
-            let open = GameInfo { instance: "criativo".into(), ..game(1, &offline("Alt_01")) };
+            let open = GameInfo { instance: "criativo".into(), ..game(1, &player("Alt_01")) };
             app.model.apply(Event::Games(vec![open]));
         });
         text(&harness, "Instâncias");
@@ -1619,7 +1619,7 @@ mod tests {
         let mut harness = harness(window, |app| {
             app.tab = Tab::Instances;
             with_instances(app, &[instance("w", &"W".repeat(32), "1.21.11")]);
-            let open = GameInfo { instance: "w".into(), ..game(1, &offline("Alt_01")) };
+            let open = GameInfo { instance: "w".into(), ..game(1, &player("Alt_01")) };
             app.model.apply(Event::Games(vec![open]));
         });
         harness.set_size(egui::vec2(900.0, 600.0));
@@ -1704,7 +1704,7 @@ mod tests {
 
     #[test]
     fn the_play_button_inside_plays_this_instance() {
-        let account = offline("Alt_01");
+        let account = player("Alt_01");
         let wanted = account.uuid;
         let (mut harness, sent) = inside(Part::Content(Kind::Mod), move |app| with_accounts(app, &[account]));
         button(&harness, "Jogar").click();
@@ -1873,7 +1873,7 @@ mod tests {
 
         let (harness, _) = inside(Part::Settings, |app| {
             with_instances(app, &two_of_the_network());
-            let open = GameInfo { instance: "rede-screen".into(), ..game(1, &offline("Alt_01")) };
+            let open = GameInfo { instance: "rede-screen".into(), ..game(1, &player("Alt_01")) };
             app.model.apply(Event::Games(vec![open]));
         });
         assert!(!is_enabled(&button(&harness, "Apagar…")));
@@ -1918,7 +1918,7 @@ mod tests {
     #[test]
     fn quickplay_opens_a_world_or_a_server_with_one_click() {
         let open = || {
-            let (mut harness, sent) = inside(Part::Quickplay, |app| with_accounts(app, &[offline("Alt_01")]));
+            let (mut harness, sent) = inside(Part::Quickplay, |app| with_accounts(app, &[player("Alt_01")]));
             let request = match sent.borrow().as_slice() {
                 [Command::LoadWorlds(id), Command::LoadServers { instance, request }] if id == instance => *request,
                 other => panic!("{other:?}"),
@@ -1996,7 +1996,7 @@ mod tests {
         let names = ["Um", "Dois", "Tres"];
         let entries = |names: &[&str]| Some(names.iter().map(|name| (name.to_string(), format!("{}.com", name.to_lowercase()))).collect::<Vec<_>>());
         let open = || {
-            let (mut harness, sent) = inside(Part::Quickplay, |app| with_accounts(app, &[offline("Alt_01")]));
+            let (mut harness, sent) = inside(Part::Quickplay, |app| with_accounts(app, &[player("Alt_01")]));
             let Some(Command::LoadServers { request, .. }) = sent.borrow_mut().pop() else { panic!("missing query") };
             sent.borrow_mut().clear();
             app(&mut harness).on_event(Event::Servers { request, entries: entries(&names) });
@@ -2074,7 +2074,7 @@ mod tests {
         harness.drop_at(at);
         harness.run_steps(3);
         app(&mut harness).servers.query.clear();
-        app(&mut harness).on_event(Event::Games(vec![GameInfo { instance: "rede-screen".into(), ..game(1, &offline("Alt_02")) }]));
+        app(&mut harness).on_event(Event::Games(vec![GameInfo { instance: "rede-screen".into(), ..game(1, &player("Alt_02")) }]));
         harness.run_steps(2);
         let at = hold(&mut harness, "Um", "Tres");
         harness.drop_at(at);
@@ -2085,10 +2085,10 @@ mod tests {
 
     #[test]
     fn the_live_log_is_of_the_games_of_this_instance() {
-        let accounts = [offline("Alt_01"), offline("Alt_02")];
+        let accounts = [player("Alt_01"), player("Alt_02")];
         let own = |id, account| GameInfo { instance: "rede-screen".into(), ..game(id, account) };
         let (one, two) = (own(1, &accounts[0]), own(2, &accounts[1]));
-        let other = GameInfo { instance: "outra".into(), ..game(3, &offline("Alt_03")) };
+        let other = GameInfo { instance: "outra".into(), ..game(3, &player("Alt_03")) };
         let line = |id, line: &str| Event::Log { game: Some(id), line: line.into() };
         let (mut harness, sent) = inside(Part::Log, |_| {});
         text(&harness, "Clique em Jogar: o log do jogo aparece aqui, ao vivo.");

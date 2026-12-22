@@ -55,7 +55,6 @@ const NO_INSTANCE: &str = "Nenhuma instância ainda. Crie uma para continuar.";
 pub enum Command {
     /// Adds a Microsoft account, or logs an existing one in again.
     Login,
-    AddOffline(String),
     SelectAccount(Uuid),
     RemoveAccount(Uuid),
     /// Find the head of that account's skin; answers with [`Event::Head`],
@@ -757,17 +756,6 @@ impl Shared {
                 });
                 *self.login.lock().unwrap() = Some(task);
             },
-            Command::AddOffline(nick) => {
-                // A refused nick leaves the list, and so the file, alone.
-                let added = {
-                    let mut accounts = self.accounts.lock().unwrap();
-                    accounts.add_offline(&nick).map(|_| accounts.save(&self.dirs))
-                };
-                match added {
-                    Ok(saved) => self.accounts_changed(saved),
-                    Err(problem) => self.error(problem),
-                }
-            },
             Command::SelectAccount(uuid) => {
                 let selected = {
                     let mut accounts = self.accounts.lock().unwrap();
@@ -1115,12 +1103,11 @@ impl Shared {
         }
     }
 
-    /// Asks what a Microsoft account wears, changing it first when there is a
+    /// Asks what an account wears, changing it first when there is a
     /// `change`.
     async fn wardrobe(self: Arc<Self>, uuid: Uuid, change: Option<Change>) {
-        let account = self.accounts.lock().unwrap().get(uuid).filter(|account| account.kind == crate::accounts::AccountKind::Microsoft).cloned();
+        let account = self.accounts.lock().unwrap().get(uuid).cloned();
         let Some(account) = account else {
-            self.error("Só uma conta Microsoft tem skin e capa próprias.");
             return self.emit(Event::Wardrobe { account: uuid, found: None });
         };
         let services = Services::official();
@@ -1732,51 +1719,29 @@ mod tests {
         }
     }
 
-    #[test]
-    fn offline_accounts_are_added_selected_and_removed() {
-        let (_temp, dirs) = dirs();
-        let (backend, next) = started(dirs.clone());
-
-        backend.send(Command::AddOffline("Alt_01".into()));
-        let (list, expired) = accounts_event(next(&backend));
-        assert_eq!(list.accounts.len(), 1);
-        assert_eq!(list.accounts[0].kind, crate::accounts::AccountKind::Offline);
-        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_01"));
-        assert!(expired.is_empty());
-        assert_eq!(Accounts::load(&dirs), list);
-        let first = list.accounts[0].uuid;
-
-        backend.send(Command::AddOffline("Alt_02".into()));
-        let (list, _) = accounts_event(next(&backend));
-        assert_eq!(list.accounts.len(), 2);
-        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_02"));
-
-        backend.send(Command::SelectAccount(first));
-        let (list, _) = accounts_event(next(&backend));
-        assert_eq!(list.selected().map(|account| account.uuid), Some(first));
-
-        backend.send(Command::RemoveAccount(first));
-        let (list, _) = accounts_event(next(&backend));
-        assert_eq!(list.accounts.len(), 1);
-        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Alt_02"));
-        assert_eq!(Accounts::load(&dirs), list);
+    fn account(n: u128, name: &str) -> Account {
+        Account { uuid: Uuid::from_u128(n), name: name.into() }
     }
 
     #[test]
-    fn a_bad_nick_is_an_error_and_changes_nothing() {
+    fn the_selected_account_is_kept_on_disk() {
         let (_temp, dirs) = dirs();
+        let list = Accounts { selected: Some(Uuid::from_u128(2)), accounts: vec![account(1, "Um"), account(2, "Dois")] };
+        list.save(&dirs).unwrap();
         let (backend, next) = started(dirs.clone());
 
-        backend.send(Command::AddOffline("ab".into()));
-        assert!(matches!(next(&backend), Event::Error(message) if message == "O nick precisa ter de 3 a 16 caracteres."));
-        assert!(!dirs.accounts_file().exists());
+        backend.send(Command::SelectAccount(Uuid::from_u128(1)));
+        let (list, expired) = accounts_event(next(&backend));
+        assert_eq!(list.selected().map(|account| account.name.as_str()), Some("Um"));
+        assert!(expired.is_empty());
+        assert_eq!(Accounts::load(&dirs), list);
     }
 
     #[test]
     fn the_list_on_disk_is_announced_at_start() {
         let (_temp, dirs) = dirs();
         let mut list = Accounts::default();
-        list.add_offline("Alt_01").unwrap();
+        list.upsert(account(1, "Um"));
         list.save(&dirs).unwrap();
 
         let (woke, waker) = std::sync::mpsc::channel();
@@ -2380,7 +2345,7 @@ mod tests {
         std::fs::write(dirs.config_file(), r#"{"selected_instance":"rede-screen"}"#).unwrap();
         let (url, _hits) = http::test_server::serve(http::test_server::ok(pack_that_left_1_21_11().as_bytes())).await;
         let (shared, events) = shared(dirs.clone(), Some(Published { url, cache: dirs.pack_file() }));
-        let account = Account { uuid: Uuid::from_u128(1), name: "Miguel".into(), kind: crate::accounts::AccountKind::Offline };
+        let account = Account { uuid: Uuid::from_u128(1), name: "Miguel".into() };
         let game = shared.games.lock().unwrap().opened(account, &old);
 
         shared.refresh_pack().await;
@@ -2405,7 +2370,7 @@ mod tests {
     async fn a_game_of_a_closed_launcher_is_taken_back() {
         let (_temp, dirs) = dirs();
         let instance = put(&dirs, "a", "A", "26.4");
-        let account = Account { uuid: Uuid::from_u128(1), name: "Alt_01".into(), kind: crate::accounts::AccountKind::Offline };
+        let account = Account { uuid: Uuid::from_u128(1), name: "Alt_01".into() };
         let mut child = running::tests::sleeper(&dirs.instance("a"));
         let opened = Games::default().opened(account.clone(), &instance);
         let mut record = Record::keep(&dirs, &opened, child.id()).unwrap();

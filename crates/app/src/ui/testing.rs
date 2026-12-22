@@ -8,7 +8,7 @@ use egui_kittest::{
     kittest::{NodeT, Queryable},
 };
 use launcher::{
-    accounts::{Account, AccountKind, offline_uuid},
+    accounts::{Account, Accounts},
     games::{GameId, GameInfo},
     instances::{Instance, Listed},
 };
@@ -18,7 +18,7 @@ use super::*;
 
 /// An `App` on a fresh data folder, with the real backend. Nothing that
 /// leaves the machine is asked for (no published pack, no update
-/// check), and only offline accounts ever reach the backend, so the
+/// check), and no account is ever logged in, removed or played with, so the
 /// credential store is never touched.
 pub struct TestApp {
     pub app: App,
@@ -28,9 +28,17 @@ pub struct TestApp {
 
 impl TestApp {
     pub fn new(ctx: &egui::Context) -> TestApp {
+        TestApp::with(ctx, &[])
+    }
+
+    /// With `accounts` on disk from an earlier run, the first one selected.
+    pub fn with(ctx: &egui::Context, accounts: &[Account]) -> TestApp {
         let folder = tempfile::tempdir().unwrap();
         let dirs = Dirs::at(folder.path().join("launcher"));
         std::fs::create_dir_all(&dirs.root).unwrap();
+        if let Some(first) = accounts.first() {
+            Accounts { selected: Some(first.uuid), accounts: accounts.to_vec() }.save(&dirs).unwrap();
+        }
         let pack = Pack::embedded();
         // Most screens are about an instance: this one is there from the start.
         instance("rede-screen", "Rede Screen", &pack.default_version).save(&dirs).unwrap();
@@ -38,6 +46,8 @@ impl TestApp {
         let mut app = App::with_backend(ctx, backend, dirs, pack, None);
         // `SCREEN_LAUNCHER_TAB` must not decide where a test starts.
         app.tab = Tab::Play;
+        // Test builds have no application id; the screens are those of a build that has.
+        app.microsoft_login = true;
         app.mods_view = mods::View::Installed;
         app.instances_view = instances::View::List;
         // Everything the backend says by itself is taken here, so it can't
@@ -70,9 +80,9 @@ impl App {
     }
 
     /// The accounts as `accounts.json` holds them.
-    pub fn saved_accounts(&self) -> launcher::accounts::Accounts {
+    pub fn saved_accounts(&self) -> Accounts {
         assert!(self.dirs.accounts_file().is_file(), "accounts.json was written");
-        launcher::accounts::Accounts::load(&self.dirs)
+        Accounts::load(&self.dirs)
     }
 }
 
@@ -84,7 +94,13 @@ pub fn window(app: &mut App, ui: &mut egui::Ui) {
 
 /// A harness that draws `draw` at the window's starting size. `setup`
 /// changes the app (its model, its screen) before the first frame.
-pub fn harness(
+pub fn harness(draw: impl FnMut(&mut App, &mut egui::Ui) + 'static, setup: impl FnOnce(&mut App)) -> Harness<'static, Option<TestApp>> {
+    harness_with(&[], draw, setup)
+}
+
+/// [`harness`], with `accounts` known to the backend too.
+pub fn harness_with(
+    accounts: &[Account],
     mut draw: impl FnMut(&mut App, &mut egui::Ui) + 'static,
     setup: impl FnOnce(&mut App),
 ) -> Harness<'static, Option<TestApp>> {
@@ -99,7 +115,7 @@ pub fn harness(
             },
             None,
         );
-    let mut test = TestApp::new(&harness.ctx);
+    let mut test = TestApp::with(&harness.ctx, accounts);
     setup(&mut test.app);
     *harness.state_mut() = Some(test);
     harness
@@ -109,13 +125,10 @@ pub fn app<'h>(harness: &'h mut Harness<'_, Option<TestApp>>) -> &'h mut App {
     &mut harness.state_mut().as_mut().expect("the app is set up").app
 }
 
-pub fn offline(name: &str) -> Account {
-    Account { uuid: offline_uuid(name), name: name.into(), kind: AccountKind::Offline }
-}
-
-/// Written straight into the model: it never reaches the backend.
-pub fn microsoft(n: u128, name: &str) -> Account {
-    Account { uuid: Uuid::from_u128(n), name: name.into(), kind: AccountKind::Microsoft }
+/// An account told apart by its name.
+pub fn player(name: &str) -> Account {
+    let uuid = name.bytes().fold(0, |sum: u128, byte| sum.wrapping_mul(257).wrapping_add(byte.into()));
+    Account { uuid: Uuid::from_u128(uuid), name: name.into() }
 }
 
 pub fn game(id: GameId, account: &Account) -> GameInfo {
@@ -160,12 +173,6 @@ pub fn step_until(harness: &mut Harness<'_, Option<TestApp>>, done: impl Fn(&App
         harness.step();
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-
-/// The empty nick field, told apart from the Java one by its hint (egui
-/// stops announcing the hint once something is typed).
-pub fn nick_field<'h>(harness: &'h Harness<'_, Option<TestApp>>) -> egui_kittest::Node<'h> {
-    harness.get_by(|node| node.placeholder() == Some(super::accounts::NICK_HINT))
 }
 
 /// How many nodes carry exactly this label.

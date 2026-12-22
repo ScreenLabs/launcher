@@ -1,10 +1,7 @@
 //! The face of an account's skin, for the account selector.
 //!
-//! A Microsoft account's skin is asked from Mojang by the account's uuid. An
-//! offline account has no skin of its own: it gets the skin of the paid
-//! account with the same nick, when there is one, which is what a server
-//! that restores skins shows for it. No skin at all means no head, and the
-//! window keeps drawing the account's initial.
+//! The skin is asked from Mojang by the account's uuid. No skin at all means
+//! no head, and the window keeps drawing the account's initial.
 //!
 //! Nothing here needs a login, and a failure is never the player's problem.
 
@@ -15,7 +12,7 @@ use serde::Deserialize;
 use uuid::Uuid;
 
 use crate::{
-    accounts::{Account, AccountKind},
+    accounts::Account,
     dirs::Dirs,
     http::{self, DownloadError},
 };
@@ -26,11 +23,9 @@ const HEAD_BYTES: usize = SIDE * SIDE * 4;
 /// A skin is a small PNG; anything bigger is not one.
 const MAX_SKIN_BYTES: usize = 1 << 20;
 
-/// Where the three questions are asked. Each is a base address the last path
+/// Where the two questions are asked. Each is a base address the last path
 /// segment is added to.
 pub struct Mojang {
-    /// `<names>/<nick>` answers with the paid account of that nick.
-    pub names: String,
     /// `<session>/<uuid without dashes>` answers with the profile and its textures.
     pub session: String,
     /// `<textures>/<hash>` is the skin file.
@@ -40,7 +35,6 @@ pub struct Mojang {
 impl Mojang {
     pub fn official() -> Mojang {
         Mojang {
-            names: "https://api.mojang.com/users/profiles/minecraft".into(),
             session: "https://sessionserver.mojang.com/session/minecraft/profile".into(),
             textures: "https://textures.minecraft.net/texture".into(),
         }
@@ -103,11 +97,6 @@ struct Texture {
     url: String,
 }
 
-#[derive(Deserialize)]
-struct NameAnswer {
-    id: String,
-}
-
 /// The name of the skin file in a profile answer. Only that name is taken
 /// from the answer, never the address, so the file is always fetched from
 /// the textures server. `None` when the profile uses the default skin.
@@ -132,20 +121,9 @@ async fn get(client: &reqwest::Client, url: String) -> Result<Option<Vec<u8>>, D
 }
 
 /// Asks Mojang for the head `account` should show. `Ok(None)`: there is no
-/// skin to show (an offline nick nobody bought, or the default skin).
+/// skin to show (the default one).
 pub async fn fetch(client: &reqwest::Client, mojang: &Mojang, account: &Account) -> Result<Option<Vec<u8>>, DownloadError> {
-    let id = match account.kind {
-        AccountKind::Microsoft => account.uuid.simple().to_string(),
-        AccountKind::Offline => {
-            let Some(answer) = get(client, format!("{}/{}", mojang.names, account.name)).await? else {
-                return Ok(None);
-            };
-            match serde_json::from_slice::<NameAnswer>(&answer) {
-                Ok(answer) if answer.id.len() == 32 && answer.id.bytes().all(|byte| byte.is_ascii_hexdigit()) => answer.id,
-                _ => return Ok(None),
-            }
-        },
-    };
+    let id = account.uuid.simple();
     let Some(profile) = get(client, format!("{}/{id}", mojang.session)).await? else {
         return Ok(None);
     };
@@ -183,10 +161,7 @@ mod tests {
     use image::{Rgba, RgbaImage};
 
     use super::*;
-    use crate::{
-        accounts::offline_uuid,
-        http::{self, test_server},
-    };
+    use crate::http::{self, test_server};
 
     const SKIN: [u8; 4] = [200, 150, 100, 255];
     const HAT: [u8; 4] = [10, 20, 30, 255];
@@ -270,14 +245,14 @@ mod tests {
         assert_eq!(skin_hash("nope"), None);
     }
 
-    fn account(name: &str, kind: AccountKind) -> Account {
-        Account { uuid: offline_uuid(name), name: name.into(), kind }
+    fn account() -> Account {
+        Account { uuid: Uuid::from_u128(1), name: "Jogador".into() }
     }
 
-    /// Mojang's three servers on one local address.
+    /// Mojang's two servers on one local address.
     async fn mojang(routes: Vec<(&'static str, Vec<u8>)>) -> Mojang {
         let base = test_server::serve_paths(routes).await;
-        Mojang { names: format!("{base}/names"), session: format!("{base}/session"), textures: format!("{base}/texture") }
+        Mojang { session: format!("{base}/session"), textures: format!("{base}/texture") }
     }
 
     fn leaked(text: String) -> &'static str {
@@ -285,26 +260,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_offline_account_gets_the_skin_of_the_paid_account_with_its_nick() {
-        let skin_file = skin(64, |_, _| [0, 0, 0, 0]);
-        let mojang = mojang(vec![
-            ("/names/Alt_01", test_server::ok(format!(r#"{{"id":"{PAID_ID}","name":"Alt_01"}}"#).as_bytes())),
-            (leaked(format!("/session/{PAID_ID}")), test_server::ok(with_skin(&format!("http://textures.minecraft.net/texture/{HASH}")).as_bytes())),
-            (leaked(format!("/texture/{HASH}")), test_server::ok(&skin_file)),
-        ])
-        .await;
-        let client = http::client();
-
-        let head = fetch(&client, &mojang, &account("Alt_01", AccountKind::Offline)).await.unwrap().expect("a head");
-        assert_eq!(pixel(&head, 4, 4), SKIN);
-
-        // A nick nobody bought has no skin, and that is not an error.
-        assert_eq!(fetch(&client, &mojang, &account("Ninguem_9", AccountKind::Offline)).await.unwrap(), None);
-    }
-
-    #[tokio::test]
     async fn a_microsoft_account_is_asked_for_by_its_uuid() {
-        let player = account("Jogador", AccountKind::Microsoft);
+        let player = account();
         let skin_file = skin(64, |_, _| HAT);
         let mojang = mojang(vec![
             (leaked(format!("/session/{}", player.uuid.simple())), test_server::ok(with_skin(&format!("http://textures.minecraft.net/texture/{HASH}")).as_bytes())),
@@ -318,7 +275,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_profile_with_the_default_skin_has_no_head() {
-        let player = account("Jogador", AccountKind::Microsoft);
+        let player = account();
         let route = leaked(format!("/session/{}", player.uuid.simple()));
         let mojang = mojang(vec![(route, test_server::ok(profile(serde_json::json!({})).as_bytes()))]).await;
         assert_eq!(fetch(&http::client(), &mojang, &player).await.unwrap(), None);
@@ -328,13 +285,13 @@ mod tests {
     fn a_head_is_kept_between_runs_and_forgotten_on_request() {
         let temp = tempfile::tempdir().unwrap();
         let dirs = Dirs::at(temp.path().to_path_buf());
-        let uuid = offline_uuid("Alt_01");
+        let uuid = Uuid::from_u128(1);
         assert_eq!(cached(&dirs, uuid), None);
 
         let head = vec![7_u8; SIDE * SIDE * 4];
         store(&dirs, uuid, &head).unwrap();
         assert_eq!(cached(&dirs, uuid), Some(head));
-        assert_eq!(cached(&dirs, offline_uuid("Outro")), None);
+        assert_eq!(cached(&dirs, Uuid::from_u128(2)), None);
 
         // A file cut short is not a head.
         std::fs::write(file(&dirs, uuid), [1, 2, 3]).unwrap();
@@ -349,12 +306,9 @@ mod tests {
     #[ignore = "talks to Mojang"]
     async fn live_mojang_gives_a_head() {
         let client = http::client();
-        let by_nick = fetch(&client, &Mojang::official(), &account("jeb_", AccountKind::Offline)).await.unwrap().expect("a head");
-        assert_eq!(by_nick.len(), SIDE * SIDE * 4);
-
-        let paid = Account { uuid: Uuid::parse_str(PAID_ID).unwrap(), name: "jeb_".into(), kind: AccountKind::Microsoft };
+        let paid = Account { uuid: Uuid::parse_str(PAID_ID).unwrap(), name: "jeb_".into() };
         let by_uuid = fetch(&client, &Mojang::official(), &paid).await.unwrap().expect("a head");
-        assert_eq!(by_uuid, by_nick);
+        assert_eq!(by_uuid.len(), SIDE * SIDE * 4);
         for row in by_uuid.chunks(SIDE * 4) {
             println!("{}", row.chunks(4).map(|p| format!("{:02x}{:02x}{:02x}", p[0], p[1], p[2])).collect::<Vec<_>>().join(" "));
         }

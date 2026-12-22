@@ -14,17 +14,11 @@ use auth::{
 };
 
 use crate::{
-    accounts::{Account, AccountKind},
+    accounts::Account,
     launch::Session,
 };
 
-/// What the game receives as access token for an offline account.
-pub const OFFLINE_TOKEN: &str = "0";
-
-/// True when this build logs in with the borrowed development id.
-pub use auth::constants::IS_DEV_CLIENT_ID;
-
-/// False in a release built without Screen's Microsoft application id: there
+/// False in a build made without Screen's Microsoft application id: there
 /// is no way to log in, and the Play screen says so.
 pub const MICROSOFT_LOGIN: bool = auth::constants::CLIENT_ID.is_some();
 
@@ -48,7 +42,7 @@ pub enum AccountError {
     Microsoft(#[from] MsaAuthorizationError),
     /// Mojang has not approved the application id this build logs in with.
     /// Trying again changes nothing, so the message points at what works.
-    #[error("a Mojang ainda não liberou este launcher para o login com a conta Microsoft; por enquanto, use uma conta offline")]
+    #[error("a Mojang ainda não liberou este launcher para o login com a conta Microsoft, e sem ele o jogo não abre")]
     AppNotApproved,
     #[error("falha ao falar com o Xbox ou com o Minecraft: {0}")]
     Xbox(#[source] XboxAuthenticateError),
@@ -88,8 +82,7 @@ async fn minecraft_token(
                 credentials.xbl = Some(authenticator.authenticate_xbox(&msa_access).await?);
             },
             AuthStageWithData::MsaRefresh(refresh) => {
-                let client_id = credentials.msa_refresh_force_client_id.clone();
-                match authenticator.refresh_msa(&refresh, &client_id).await? {
+                match authenticator.refresh_msa(&refresh).await? {
                     Some(tokens) => {
                         credentials.msa_access = Some(tokens.access);
                         if tokens.refresh.is_some() {
@@ -139,20 +132,11 @@ pub async fn login(client: &reqwest::Client, open_url: impl FnOnce(&str)) -> Res
     };
 
     PlatformSecretStorage::new().await?.write_credentials(profile.id, &credentials).await?;
-    Ok(Account { uuid: profile.id, name: profile.name.to_string(), kind: AccountKind::Microsoft })
+    Ok(Account { uuid: profile.id, name: profile.name.to_string() })
 }
 
 /// A session ready to start the game with, refreshing tokens when needed.
-/// An offline account needs neither the credential store nor the network.
 pub async fn session(client: &reqwest::Client, account: &Account) -> Result<Session, AccountError> {
-    if account.kind == AccountKind::Offline {
-        return Ok(Session {
-            name: account.name.clone(),
-            uuid: account.uuid,
-            access_token: OFFLINE_TOKEN.into(),
-            kind: AccountKind::Offline,
-        });
-    }
     if !MICROSOFT_LOGIN {
         return Err(AccountError::NoMicrosoftLogin);
     }
@@ -168,39 +152,19 @@ pub async fn session(client: &reqwest::Client, account: &Account) -> Result<Sess
         name: account.name.clone(),
         uuid: account.uuid,
         access_token: token?.secret().to_string(),
-        kind: AccountKind::Microsoft,
     })
 }
 
-/// Deletes a Microsoft account's tokens from the credential store. An offline
-/// account has none, so the store is left alone. Taking the account out of
-/// the list is the caller's job.
+/// Deletes the account's tokens from the credential store. Taking the account
+/// out of the list is the caller's job.
 pub async fn forget(account: &Account) -> Result<(), AccountError> {
-    if account.kind == AccountKind::Microsoft {
-        PlatformSecretStorage::new().await?.delete_credentials(account.uuid).await?;
-    }
+    PlatformSecretStorage::new().await?.delete_credentials(account.uuid).await?;
     Ok(())
-}
-
-/// A session no server accepts. It lets a development build open the game to
-/// check downloads and launching without anyone's account. `SCREEN_FAKE_NAME`
-/// changes the name shown in the game, to see how screens cope with a long one.
-#[cfg(debug_assertions)]
-pub fn fake_session() -> Session {
-    let name = std::env::var("SCREEN_FAKE_NAME").ok().filter(|name| !name.trim().is_empty()).unwrap_or_else(|| "Dev".into());
-
-    Session {
-        name,
-        uuid: uuid::Uuid::from_u128(0x5c4ee0_0000_4000_8000_000000000001),
-        access_token: "token-falso-de-desenvolvimento".into(),
-        kind: AccountKind::Microsoft,
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::offline_uuid;
 
     #[tokio::test]
     #[ignore = "writes to and deletes from the real system credential store"]
@@ -218,20 +182,12 @@ mod tests {
         assert!(storage.read_credentials(uuid).await.unwrap().is_none_or(|c| c.msa_refresh.is_none()));
     }
 
-    #[tokio::test]
-    async fn offline_session_needs_no_store_and_no_network() {
-        let account = Account { uuid: offline_uuid("Alt_01"), name: "Alt_01".into(), kind: AccountKind::Offline };
-        let session = session(&crate::http::client(), &account).await.unwrap();
-        assert_eq!((session.name.as_str(), session.uuid, session.access_token.as_str()), ("Alt_01", account.uuid, OFFLINE_TOKEN));
-        assert_eq!(session.kind, AccountKind::Offline);
-        forget(&account).await.unwrap();
-    }
     #[test]
     fn an_unapproved_application_has_a_message_of_its_own() {
         let error = AccountError::from(XboxAuthenticateError::AppNotApproved);
         assert!(matches!(error, AccountError::AppNotApproved), "{error:?}");
         let text = error.to_string();
-        assert!(text.contains("Mojang") && text.contains("conta offline"), "{text}");
+        assert!(text.contains("Mojang") && !text.contains("offline"), "{text}");
     }
 
     #[test]

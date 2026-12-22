@@ -5,15 +5,51 @@ Simple Voice Chat e o servidor `redescreen.com` na lista), deixa criar várias
 instâncias do jogo, cada uma com a própria versão, e somar mods do Modrinth por
 cima.
 
+**Não é um produto oficial do Minecraft. Não é aprovado nem associado à Mojang
+ou à Microsoft.** Para jogar é preciso entrar com uma conta Microsoft que tenha o
+Minecraft: Java Edition. Não há modo offline.
+
 É um protótipo: um programa só, e no Windows há um instalador (veja
 [Instalar no Windows](#instalar-no-windows)). Ele se atualiza sozinho e busca o
 pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualização)).
 
+## In English
+
+Péricles is an independent, third-party Minecraft: Java Edition launcher made by
+Screen, a Brazilian Minecraft server (`redescreen.com`). It manages separate game
+instances and installs mods, resource packs and shaders from Modrinth and
+CurseForge.
+
+**NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR
+MICROSOFT.**
+
+How sign-in works:
+
+1. The player signs in on Microsoft's own page, in the system browser (OAuth 2.0
+   authorization code flow with PKCE, answered on `http://localhost:3160/auth`).
+   The launcher never sees the password.
+2. The launcher uses its own Azure application ID, and exchanges the Microsoft
+   token for Xbox Live, XSTS and Minecraft services tokens.
+3. It asks `api.minecraftservices.com/minecraft/profile` for the player's profile.
+   An account without Minecraft: Java Edition is refused and is not saved.
+4. The game only starts with the session of an account that went through these
+   steps. There are no offline, demo or nickname-only accounts, in release or in
+   development builds, and no alternative authentication service.
+
+Tokens are kept in the operating system's credential store (Windows Credential
+Manager, macOS Keychain or Secret Service on Linux) and are sent only to
+Microsoft, Xbox and Minecraft services and to the game itself. The game files are
+downloaded from Mojang's servers, or copied from another launcher on the same
+computer when their hashes match; this repository and its releases contain none.
+The Skins screen shows and selects only the skins and official capes of the
+signed-in account, through the official Minecraft services.
+
+The code of the sign-in is in [`crates/auth`](crates/auth) and
+[`crates/launcher/src/account.rs`](crates/launcher/src/account.rs).
+
 ## Demonstração
 
 ### Launcher
-
-![Tela inicial de uma versão anterior do launcher](docs/capturas/jogar.png)
 
 <details>
 <summary>Ver as abas Mods, Texturas e Shaders</summary>
@@ -91,18 +127,14 @@ pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualizaçã
 - Quem já usava o launcher não perde nada: as pastas de jogo de antes (uma por
   versão) viram instâncias chamadas `Minecraft <versão>`, no mesmo lugar, com
   os mods que tinham sido adicionados.
-- Guarda várias contas, e a marcada é a que o botão Jogar usa. Conta Microsoft:
-  o token fica no cofre de senhas do sistema, nunca em arquivo. Conta offline:
-  só um nick, sem skin, e não entra em servidor com autenticação ligada
-  (online-mode). Ela não depende de nenhuma conta Microsoft. Criar uma é
-  digitar o nick numa janelinha que abre por cima de qualquer tela, por
-  "+ Conta offline" no menu de contas. O launcher não tem botão para remover uma
-  conta.
+- Guarda várias contas, e a marcada é a que o botão Jogar usa. Todas são
+  contas Microsoft que têm o Minecraft: Java Edition: sem isso o jogo não abre.
+  O token fica no cofre de senhas do sistema, nunca em arquivo. As contas offline
+  que existiam até a 0.6.0 somem da lista ao atualizar; as instâncias, os mundos e
+  os mods ficam. O launcher não tem botão para remover uma conta.
 - Mostra a cabeça da skin de cada conta no seletor de contas (canto de cima à
-  direita) e no menu dele. Para conta Microsoft é a skin da própria conta. Conta
-  offline não tem skin, então aparece a da conta paga que tem o mesmo nick, se
-  existir uma; sem skin nenhuma fica a inicial do nome. A skin é pedida à Mojang
-  (o nick ou o uuid da conta vai na pergunta) e a cabeça fica guardada em
+  direita) e no menu dele. Sem skin nenhuma
+  fica a inicial do nome. A skin é pedida à Mojang (o uuid da conta vai na pergunta) e a cabeça fica guardada em
   `heads/` na pasta de dados, para aparecer sem rede.
 - Abre vários jogos ao mesmo tempo, um por conta. Os jogos da mesma instância
   dividem opções, lista de servidores e mundos, e vale o que o último gravar.
@@ -143,10 +175,10 @@ pack em vigor ao abrir (veja [Releases e atualização](#releases-e-atualizaçã
   reencontra ao abrir de novo (as anotações ficam em `running/` na pasta de dados).
   Dá para procurar (Ctrl+F), ver só os avisos ou só os erros, copiar e
   **Baixar** o log inteiro (até as últimas 20 mil linhas) num `.txt`.
-- **Skins**, no menu, mostra a skin e as capas da conta Microsoft selecionada num
+- **Skins**, no menu, mostra a skin e as capas da conta selecionada num
   boneco que gira. Escolha outra skin (as usadas e as adicionadas ficam em
   `skins/` na pasta de dados), o tipo de braço ou a capa e clique em **Usar**: só
-  aí a troca vai para a Mojang. Conta offline não tem skin própria.
+  aí a troca vai para a Mojang.
 - Não há tela de ajustes gerais. A memória é de cada instância (4096 MB por
   padrão) e o launcher baixa o Java certo para cada versão. Quem quiser trocar
   os padrões edita `memory_mb` e `java_path` no `config.json`, na pasta de dados.
@@ -210,6 +242,9 @@ Depois:
 cargo run                 # abre a janela
 cargo test --workspace    # testes
 ```
+
+Para entrar numa conta e abrir o jogo, o build precisa do ID da Microsoft (veja
+[O ID da Microsoft](#o-id-da-microsoft)). Sem ele tudo compila e o resto funciona.
 
 Pelo terminal dá para usar o mesmo núcleo sem janela:
 
@@ -477,13 +512,11 @@ quatro primeiras só valem junto com `SCREEN_MOD_SHOT`; `SCREEN_MOD_SERVER` e
 | `SCREEN_MOD_ACT=<passos>` | passos dados na prévia antes dos cliques, separados por vírgula: `esc` aperta Esc, `cover` põe outra tela por cima, `back` devolve a prévia (como uma dialog faz ao fechar), `replace` redesenha com o token seguinte |
 | `SCREEN_MOD_OPEN=panel\|hud` | com `SCREEN_MOD_SHOT`, abre o painel do Péricles ou o editor do HUD por cima do menu, antes dos cliques |
 
-No build de desenvolvimento do launcher, `SCREEN_FAKE_NAME=<nick>` troca o nome
-da sessão de `--fake-session`. Exemplo, com o servidor apontado para um
-endereço morto:
+Exemplo, dentro de `mod/`, com o servidor apontado para um endereço morto:
 
 ```sh
 SCREEN_MOD_SHOT=/tmp/menu.png SCREEN_MOD_WINDOW=1280x720@2 SCREEN_MOD_SERVER=127.0.0.1:1 \
-  cargo run -- launch 1.21.11 --fake-session
+  ./gradlew runClient
 ```
 
 Os arquivos `.bin` de prévia saem do repositório do plugin
@@ -666,32 +699,23 @@ baixar pelo site: nesses, o launcher abre a página.
 
 O login precisa de um ID de aplicativo registrado na Microsoft (Azure) e
 aprovado pela Mojang para a API do Minecraft. O segredo `SCREEN_MSA_CLIENT_ID`
-está definido no repositório e as versões publicadas saem com ele. O pedido de
-aprovação foi enviado à Mojang em 19/12/2026 e, na `v0.3.0`, o login continuava
-recusado: ele passa pela Microsoft e para depois com 403. A `v0.3.0`
-não diz qual passo recusou; para um ID ainda não aprovado, o conhecido é o
-passo do Minecraft responder 403 com "Invalid app registration". Enquanto for
-assim, ninguém entra com conta Microsoft pelo launcher publicado; conta offline
-funciona. A partir da `v0.3.1` o launcher reconhece essa
-recusa e avisa que a Mojang ainda não liberou o login, e qualquer outra recusa
-diz qual serviço respondeu e com que código. Isso foi coberto por testes com a
-resposta conhecida da Mojang, não com um login de verdade.
+está definido no repositório e as versões publicadas saem com ele. O primeiro
+pedido de aprovação foi enviado em 19/12/2026 e recusado em 22/12/2026. A 0.7.0
+tira o que não atendia aos critérios (a conta offline, o ID de outro projeto e a
+sessão falsa nos builds de desenvolvimento) para um novo pedido. Até a aprovação,
+o login passa pela Microsoft e para no Minecraft com 403 ("Invalid app
+registration"), e **ninguém consegue jogar pelo launcher**; ele reconhece essa
+recusa e avisa. Isso foi coberto por testes com a resposta conhecida da Mojang,
+não com um login de verdade.
 
-- Build de desenvolvimento (`cargo run`): usa o ID do Pandora Launcher só para
-  dar para testar na sua máquina. A janela avisa com "build de desenvolvimento".
-- Build de release: usa o ID do Screen na variável `SCREEN_MSA_CLIENT_ID`. Sem
-  ela o build compila mesmo assim, mas sem login Microsoft (nunca com o ID de
-  outro projeto). O `release.yml` só publica o launcher quando o
-  segredo existe.
-- Um build sem o ID funciona só com contas offline. Sem nenhuma conta, a tela
-  Jogar pede um nick e avisa que o login com a Microsoft chega numa próxima
-  versão, e os botões de adicionar conta Microsoft não aparecem. Uma conta
-  Microsoft que já estava na lista continua aparecendo, mas não abre o jogo
-  nesse build: o botão Jogar devolve o erro de que essa versão ainda não tem
-  login com a Microsoft. Use uma conta offline.
+- O ID é lido da variável `SCREEN_MSA_CLIENT_ID` na hora de compilar, em build de
+  desenvolvimento e de release. Nunca é usado o ID de outro projeto. O
+  `release.yml` só publica o launcher quando o segredo existe.
+- Um build sem o ID compila, mas não tem login e não abre o jogo: a tela Início
+  avisa, e os botões de entrar e de jogar não aparecem.
 
 ```sh
-SCREEN_MSA_CLIENT_ID=<id do Screen> cargo build --release
+SCREEN_MSA_CLIENT_ID=<id do Screen> cargo run
 ```
 
 O registro: criar o aplicativo no portal do Azure (contas pessoais, plataforma
@@ -725,8 +749,6 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   atrás, publique uma versão nova do mod; não há "desfazer" pela interface.
 - Duas janelas do launcher abertas ao mesmo tempo podem se atropelar na
   atualização.
-- Build de desenvolvimento não é para entregar a jogadores: ele usa o ID da
-  Microsoft de outro projeto e aceita `--fake-session`.
 - macOS: o executável não é assinado nem empacotado como `.app`; o Gatekeeper
   vai reclamar.
 - Linux: o cofre de senhas precisa de um serviço Secret Service rodando
@@ -789,14 +811,9 @@ ele, o [`build.yml`](.github/workflows/build.yml) gera os executáveis de releas
   resolução foi rodada de verdade contra o Modrinth só na 1.21.11 (uma textura
   e um shader, com o Iris e o Sodium vindo junto); nenhum jogo foi aberto com
   textura ou shader baixado pelo launcher.
-- A cabeça da skin só aparece no seletor de contas e no menu dele. Para conta offline vale a skin da conta paga
-  de mesmo nick, que pode não ser a que o servidor mostra para esse jogador. O
+- A cabeça da skin só aparece no seletor de contas e no menu dele. O
   recorte da cabeça foi conferido com uma skin real da Mojang, mas o desenho
   na janela só passou pelos testes sem janela.
-- A janelinha de conta offline também só foi exercitada pelos testes sem
-  janela (abrir, digitar, Enter, Cancelar, Esc); ninguém a viu na janela. Na
-  tela de entrada de quem ainda não tem conta, o campo de nick continua na própria
-  tela.
 - O launcher só acompanha os jogos que ele mesmo abriu naquela sessão. Feche os
   jogos antes de reabrir o launcher: um jogo aberto por uma sessão anterior não
   aparece em "Abertos agora" e não conta para a trava dos mods.

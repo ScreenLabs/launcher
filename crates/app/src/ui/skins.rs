@@ -8,7 +8,6 @@ use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{self, Align2, Color32, Layout, Sense, Stroke};
 use launcher::{
-    accounts::AccountKind,
     backend::{Command, Event},
     wardrobe::{self, Change, Wardrobe},
 };
@@ -114,12 +113,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
 fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
     let mut asked = Vec::new();
     let account = app.model.selected_account().cloned();
-    let Some(account) = account.filter(|account| account.kind == AccountKind::Microsoft) else {
+    let Some(account) = account else {
         heading(ui, "Skins", "A skin e as capas da sua conta do Minecraft.", |_| {});
         theme::card().show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(theme::bold("Entre com a conta Microsoft para ver e trocar a skin", 15.0));
-            ui.label(theme::muted("Conta offline não tem skin nem capa próprias.", 13.5));
             if app.microsoft_login {
                 ui.add_space(8.0);
                 if ui.add(theme::primary_button("Entrar com Microsoft")).clicked() {
@@ -331,7 +329,9 @@ mod tests {
     use launcher::wardrobe::{Cape, Skin};
 
     use super::*;
-    use crate::ui::testing::{TestApp, app, button, count, harness, is_enabled, microsoft, offline, text, with_accounts};
+    use crate::ui::testing::{
+        TestApp, app, button, count, harness, is_enabled, player, text, with_accounts,
+    };
 
     type Sent = Rc<RefCell<Vec<Command>>>;
 
@@ -348,7 +348,7 @@ mod tests {
     }
 
     fn dressed() -> (Harness<'static, Option<TestApp>>, Sent, Uuid) {
-        let account = microsoft(1, "Jogador");
+        let account = player("Jogador");
         let uuid = account.uuid;
         let (mut harness, sent) = recording(|app| with_accounts(app, &[account]));
         assert!(matches!(sent.borrow().as_slice(), [Command::LoadWardrobe(asked)] if *asked == uuid), "{:?}", sent.borrow());
@@ -362,8 +362,8 @@ mod tests {
     }
 
     #[test]
-    fn an_offline_account_is_told_to_log_in() {
-        let (mut harness, sent) = recording(|app| with_accounts(app, &[offline("Alt_01")]));
+    fn without_an_account_the_way_in_is_offered() {
+        let (mut harness, sent) = recording(|_| {});
         assert!(sent.borrow().is_empty());
         button(&harness, "Entrar com Microsoft").click();
         harness.run_steps(2);
@@ -415,7 +415,7 @@ mod tests {
         harness.run_steps(2);
         assert_eq!(app(&mut harness).closet.skin, Some(("nova".into(), false)));
 
-        let other = microsoft(2, "Outro");
+        let other = player("Outro");
         with_accounts(app(&mut harness), std::slice::from_ref(&other));
         harness.run_steps(2);
         assert!(matches!(sent.borrow().as_slice(), [Command::LoadWardrobe(asked)] if *asked == other.uuid));

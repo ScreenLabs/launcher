@@ -13,6 +13,7 @@ import com.redescreen.mod.core.Rect;
 import com.redescreen.mod.core.ServerState;
 import com.redescreen.mod.core.StatusText;
 import com.redescreen.mod.core.Surface;
+import com.redescreen.mod.panel.PericlesPanel;
 import java.util.List;
 import net.minecraft.SharedConstants;
 import net.minecraft.client.gui.Font;
@@ -124,6 +125,9 @@ public final class ScreenMenu extends ClientApi.GameScreen implements ButtonHost
         play.active = blocked == null;
         play.setTooltip(blockedTip);
         addRenderableWidget(play);
+        if (ScreenMod.GUARDS.active(Feature.PANEL))
+            addRenderableWidget(new MenuButton(this, layout.panel(), Component.literal("Péricles"), Chrome.Look.QUIET,
+                    () -> ClientApi.open(minecraft, new PericlesPanel(this))));
 
         List<Rect> spots = layout.buttons();
         addRenderableWidget(quiet(spots.get(0), "menu.singleplayer", () -> ClientApi.open(minecraft, new SelectWorldScreen(this))));

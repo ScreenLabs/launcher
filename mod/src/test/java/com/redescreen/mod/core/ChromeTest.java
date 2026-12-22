@@ -56,4 +56,22 @@ class ChromeTest {
             assertTrue((background.get(background.width / 2, background.height / 2) & 255) > 220);
         }
     }
+
+    @Test
+    void a_switch_tells_on_from_off_by_colour_and_by_side() {
+        Surface on = Chrome.toggle(28, 14, 2, true, false);
+        Surface off = Chrome.toggle(28, 14, 2, false, false);
+        assertEquals(0, on.get(0, 0) >>> 24);
+        assertEquals(Paint.PRIMARY, on.get(14, 14));
+        assertEquals(Paint.INK, on.get(42, 14));
+        assertEquals(Paint.INK, off.get(14, 14));
+        assertNotEquals(Paint.PRIMARY, off.get(42, 14));
+        assertNotEquals(off.get(42, 14), Chrome.toggle(28, 14, 2, false, true).get(42, 14));
+    }
+
+    @Test
+    void a_chip_is_filled_only_when_it_is_on() {
+        assertEquals(Paint.PRIMARY, Chrome.chip(60, 15, 2, true, false).get(60, 15));
+        assertNotEquals(Paint.PRIMARY, Chrome.chip(60, 15, 2, false, false).get(60, 15));
+    }
 }

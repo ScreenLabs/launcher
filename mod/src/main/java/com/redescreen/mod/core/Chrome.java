@@ -16,6 +16,10 @@ public final class Chrome {
 
     private static final int QUIET_HOVER = 0xEA393A43;
 
+    private static final int OFF_HOVER = 0xFF33333A;
+
+    private static final int CARD_RADIUS = 10;
+
     private Chrome() {
     }
 
@@ -67,6 +71,50 @@ public final class Chrome {
                 surface.outline(0, 0, width, height, radius, 1, hover ? Paint.HAIRLINE_2 : Paint.HAIRLINE);
             }
         }
+
+        return surface;
+    }
+
+    /** Um interruptor: ligado é laranja com a bolinha à direita. */
+    public static Surface toggle(int w, int h, int scale, boolean on, boolean hover) {
+        int s = fittingScale(w, h, scale);
+        int width = w * s;
+        int height = h * s;
+        Surface surface = new Surface(width, height);
+        double knob = height - 4.0 * s;
+
+        surface.roundedRect(0, 0, width, height, height / 2.0, Shader.solid(plate(on, hover)));
+        surface.roundedRect(on ? width - knob - 2 * s : 2 * s, 2 * s, knob, knob, knob / 2, Shader.solid(Paint.INK));
+
+        return surface;
+    }
+
+    /** Um botãozinho de liga e desliga com o nome dentro. */
+    public static Surface chip(int w, int h, int scale, boolean on, boolean hover) {
+        int s = fittingScale(w, h, scale);
+        Surface surface = new Surface(w * s, h * s);
+        double radius = h * s / 2.0;
+
+        surface.roundedRect(0, 0, surface.width, surface.height, radius, Shader.solid(plate(on, hover)));
+        if (!on) surface.outline(0, 0, surface.width, surface.height, radius, 1, Paint.HAIRLINE_2);
+
+        return surface;
+    }
+
+    private static int plate(boolean on, boolean hover) {
+        if (on) return hover ? PLAY_HOVER : Paint.PRIMARY;
+
+        return hover ? OFF_HOVER : Paint.SURFACE_2;
+    }
+
+    /** O cartão de uma tela do Péricles. */
+    public static Surface card(int w, int h, int scale) {
+        int s = fittingScale(w, h, scale);
+        Surface surface = new Surface(w * s, h * s);
+        double radius = CARD_RADIUS * s;
+
+        surface.roundedRect(0, 0, surface.width, surface.height, radius, Shader.solid(Paint.SURFACE));
+        surface.outline(0, 0, surface.width, surface.height, radius, s, Paint.HAIRLINE_2);
 
         return surface;
     }

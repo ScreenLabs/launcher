@@ -41,9 +41,9 @@ class MentionTest {
 
     @Test
     void game_notices_do_not_count() {
-        for (String yes : new String[] { null, "chat.type.text", "chat.type.announcement", "chat.type.team.text", "commands.message.display.incoming" })
+        for (String yes : new String[] { null, "%s", "chat.type.text", "chat.type.announcement", "chat.type.emote", "chat.type.team.text", "commands.message.display.incoming" })
             assertTrue(Mention.counts(yes), yes);
-        for (String no : List.of("multiplayer.player.joined", "death.attack.mob", "chat.type.advancement.task", "commands.give.success.single", "screenshot.success", "commands.message.display.outgoing"))
+        for (String no : List.of("multiplayer.player.joined", "death.attack.mob", "chat.type.advancement.task", "chat.type.admin", "chat.type.team.sent", "chat.type.team.hover", "commands.give.success.single", "screenshot.success", "commands.message.display.outgoing"))
             assertFalse(Mention.counts(no), no);
     }
 
@@ -53,5 +53,22 @@ class MentionTest {
             assertTrue(Mention.speaks(mine, "Ana"), mine);
         for (String other : List.of("Beto: oi Ana", "<Beto> Ana: vem", "[Beto → Ana] oi", "Ana, vem cá", "Aviso: Ana ganhou", "Beto: banana", "oi"))
             assertFalse(Mention.speaks(other, "Ana"), other);
+    }
+
+    @Test
+    void in_a_line_of_the_game_the_speaker_is_the_one_it_names() {
+        for (String key : List.of("chat.type.text", "chat.type.announcement", "chat.type.emote", "commands.message.display.incoming")) {
+            assertTrue(Mention.spokenBy(key, List.of("[VIP] Ana", "ri"), "ana"), key);
+            assertFalse(Mention.spokenBy(key, List.of("Beto", "oi Ana"), "Ana"), key);
+        }
+        assertTrue(Mention.spokenBy("chat.type.team.text", List.of("[Time]", "Ana", "oi"), "Ana"));
+        assertFalse(Mention.spokenBy("chat.type.team.text", List.of("[Ana]", "Beto", "oi Ana"), "Ana"));
+        assertFalse(Mention.spokenBy("chat.type.text", List.of(), "Ana"));
+    }
+
+    @Test
+    void a_format_the_server_made_up_is_ordinary_text() {
+        for (String plain : new String[] { null, "%s", "%s: %s" }) assertTrue(Mention.plain(plain), plain);
+        assertFalse(Mention.plain("chat.type.text"));
     }
 }

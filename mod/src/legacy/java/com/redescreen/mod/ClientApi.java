@@ -78,9 +78,9 @@ public final class ClientApi {
         HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, id, (graphics, delta) -> painter.accept(new Frame(graphics)));
     }
 
-    /** F1 apertado ou F3 aberto. */
+    /** F1 apertado ou F3 aberto. Um item do F3 deixado "sempre visível" não conta como aberto. */
     public static boolean hudHidden(Minecraft client) {
-        return client.options.hideGui || client.getDebugOverlay().showDebugScreen();
+        return client.options.hideGui || client.debugEntries.isOverlayVisible();
     }
 
     /** Um som da interface, sem posição no mundo. */

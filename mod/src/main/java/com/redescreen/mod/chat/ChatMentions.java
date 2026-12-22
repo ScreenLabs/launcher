@@ -7,6 +7,7 @@ import com.redescreen.mod.core.Paint;
 import com.redescreen.mod.core.chat.Mention;
 import com.redescreen.mod.core.chat.OwnMessages;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import net.fabricmc.fabric.api.client.message.v1.ClientSendMessageEvents;
 import net.minecraft.client.Minecraft;
@@ -50,7 +51,8 @@ public final class ChatMentions {
         Minecraft client = Minecraft.getInstance();
         if (client.player == null) return line;
 
-        String key = line.getContents() instanceof TranslatableContents translatable ? translatable.getKey() : null;
+        TranslatableContents game = line.getContents() instanceof TranslatableContents contents ? contents : null;
+        String key = game == null ? null : game.getKey();
         if (!Mention.counts(key)) return line;
 
         List<Style> styles = new ArrayList<>();
@@ -64,9 +66,10 @@ public final class ChatMentions {
         List<Mention.Piece> pieces = Mention.split(parts, nick);
         if (pieces.isEmpty()) return line;
 
-        String whole = String.join("", parts);
-        boolean own = OWN.takeIfOwn(whole, nick, Util.getMillis());
-        if (own || Mention.speaks(whole, nick)) return line;
+        boolean own = Mention.plain(key)
+                ? isOwn(String.join("", parts), nick)
+                : Mention.spokenBy(key, Arrays.stream(game.getArgs()).map(ChatMentions::text).toList(), nick);
+        if (own) return line;
 
         MutableComponent marked = Component.empty();
         for (Mention.Piece piece : pieces) {
@@ -78,6 +81,15 @@ public final class ChatMentions {
         ring(client);
 
         return marked;
+    }
+
+    /** Num texto montado pelo servidor só dá para reconhecer a própria mensagem pelo jeito dela. */
+    private static boolean isOwn(String line, String nick) {
+        return OWN.takeIfOwn(line, nick, Util.getMillis()) || Mention.speaks(line, nick);
+    }
+
+    private static String text(Object argument) {
+        return argument instanceof Component component ? component.getString() : String.valueOf(argument);
     }
 
     private static void ring(Minecraft client) {

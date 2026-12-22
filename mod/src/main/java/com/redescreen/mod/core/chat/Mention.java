@@ -2,6 +2,7 @@ package com.redescreen.mod.core.chat;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 /** Acha o nick do jogador numa linha do chat, como palavra inteira e sem ligar para maiúsculas. */
 public final class Mention {
@@ -12,6 +13,14 @@ public final class Mention {
 
     /** O que costuma separar quem fala do que foi dito. */
     private static final String SPEECH_MARKS = ":>»›→➜";
+
+    /** As linhas do jogo em que alguém fala, e em qual argumento está o nome da pessoa. */
+    private static final Map<String, Integer> SPEAKER = Map.of(
+            "chat.type.text", 0,
+            "chat.type.announcement", 0,
+            "chat.type.emote", 0,
+            "chat.type.team.text", 1,
+            "commands.message.display.incoming", 0);
 
     private Mention() {
     }
@@ -59,13 +68,25 @@ public final class Mention {
 
     /**
      * Se uma linha com esta chave de tradução pode ser alguém falando. As do
-     * próprio jogo (entrada, morte, conquista, resposta de comando) não são;
-     * {@code null} é o texto comum que os servidores mandam.
+     * próprio jogo (entrada, morte, conquista, resposta de comando) não são.
      */
     public static boolean counts(String translationKey) {
-        if (translationKey == null || translationKey.equals("commands.message.display.incoming")) return true;
+        return plain(translationKey) || SPEAKER.containsKey(translationKey);
+    }
 
-        return translationKey.startsWith("chat.type.") && !translationKey.startsWith("chat.type.advancement");
+    /**
+     * Texto montado pelo servidor, sem dizer quem fala: uma linha comum
+     * ({@code null}) ou um formato dele, como o {@code "%s"} do Paper.
+     */
+    public static boolean plain(String translationKey) {
+        return translationKey == null || translationKey.indexOf('%') >= 0;
+    }
+
+    /** Numa linha do próprio jogo, o nome de quem fala vem separado em {@code args}, talvez com prefixo. */
+    public static boolean spokenBy(String translationKey, List<String> args, String nick) {
+        Integer speaker = SPEAKER.get(translationKey);
+
+        return speaker != null && speaker < args.size() && find(args.get(speaker), nick, 0) >= 0;
     }
 
     static int find(String line, String nick, int from) {

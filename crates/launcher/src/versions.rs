@@ -1,5 +1,5 @@
-//! The Minecraft versions an instance can be made for: the releases Fabric
-//! supports, from [`FLOOR`] on, and always the pack's own.
+//! The Minecraft versions an instance can be made for: the releases and the
+//! snapshots Fabric supports, from [`FLOOR`] on, and always the pack's own.
 
 use std::path::PathBuf;
 
@@ -18,6 +18,9 @@ pub struct Offered {
     pub minecraft: String,
     /// The pack lists it: an instance of this version gets the pack.
     pub in_pack: bool,
+    /// Not a release: a snapshot, a pre-release or a release candidate. The
+    /// window only shows these when asked to.
+    pub snapshot: bool,
 }
 
 /// One game version in Fabric's list.
@@ -48,11 +51,12 @@ fn fabric_file(dirs: &Dirs) -> PathBuf {
 }
 
 fn pack_only(pack: &Pack) -> Vec<Offered> {
-    pack.versions.iter().map(|version| Offered { minecraft: version.clone(), in_pack: true }).collect()
+    pack.versions.iter().map(|version| Offered { minecraft: version.clone(), in_pack: true, snapshot: false }).collect()
 }
 
-/// The pack's versions first, as the pack lists them, then every other
-/// release Fabric calls stable that is not older than [`FLOOR`], newest first.
+/// The pack's versions first, as the pack lists them, then every other one
+/// not older than [`FLOOR`], newest first: the releases Fabric calls stable
+/// and the snapshots it knows (it calls none of those stable).
 pub fn offered(manifest: &MinecraftVersionManifest, fabric: &[FabricGame], pack: &Pack) -> Vec<Offered> {
     let mut offered = pack_only(pack);
     let Some(floor) = manifest.versions.iter().find(|version| version.id == FLOOR).map(|version| version.release_time) else {
@@ -61,10 +65,16 @@ pub fn offered(manifest: &MinecraftVersionManifest, fabric: &[FabricGame], pack:
     let others = manifest
         .versions
         .iter()
-        .filter(|version| matches!(version.r#type, MinecraftVersionType::Release) && version.release_time >= floor)
-        .filter(|version| fabric.iter().any(|game| game.stable && game.version == version.id.as_str()))
-        .filter(|version| !pack.covers(&version.id))
-        .map(|version| Offered { minecraft: version.id.to_string(), in_pack: false });
+        .filter(|version| version.release_time >= floor && !pack.covers(&version.id))
+        .filter_map(|version| {
+            let snapshot = match version.r#type {
+                MinecraftVersionType::Release => false,
+                MinecraftVersionType::Snapshot => true,
+                _ => return None,
+            };
+            let supported = fabric.iter().any(|game| (game.stable || snapshot) && game.version == version.id.as_str());
+            supported.then(|| Offered { minecraft: version.id.to_string(), in_pack: false, snapshot })
+        });
     offered.extend(others);
     offered
 }
@@ -122,36 +132,42 @@ mod tests {
         serde_json::Value::from(listed).to_string()
     }
 
-    const MANIFEST: [(&str, &str); 9] = [
+    const MANIFEST: [(&str, &str); 11] = [
         ("26.4.1", "release"),
         ("26.4", "release"),
         ("25w10a", "snapshot"),
+        ("25w09a", "snapshot"),
         ("1.21.11", "release"),
         ("1.21.1", "release"),
         ("1.20.1", "release"),
         ("1.19", "release"),
         ("1.18.2", "release"),
+        ("22w03a", "snapshot"),
         ("b1.7.3", "old_beta"),
     ];
-    /// 26.4 is missing and 1.20.1 is not stable; the snapshot and 1.18.2 are.
-    const FABRIC: [(&str, bool); 7] =
-        [("26.4.1", true), ("25w10a", true), ("1.21.11", true), ("1.21.1", true), ("1.20.1", false), ("1.19", true), ("1.18.2", true)];
+    /// 26.4 and 25w09a are missing and 1.20.1 is not stable; 1.18.2 is.
+    const FABRIC: [(&str, bool); 8] =
+        [("26.4.1", true), ("25w10a", false), ("22w03a", false), ("1.21.11", true), ("1.21.1", true), ("1.20.1", false), ("1.19", true), ("1.18.2", true)];
 
     fn names(offered: &[Offered]) -> Vec<(&str, bool)> {
         offered.iter().map(|version| (version.minecraft.as_str(), version.in_pack)).collect()
     }
 
     /// The embedded pack's versions, then what the fixtures add.
-    const EXPECTED: [(&str, bool); 5] = [("1.21.11", true), ("26.4", true), ("26.4.1", true), ("1.21.1", false), ("1.19", false)];
+    const EXPECTED: [(&str, bool); 6] =
+        [("1.21.11", true), ("26.4", true), ("26.4.1", true), ("25w10a", false), ("1.21.1", false), ("1.19", false)];
 
     fn parsed() -> (MinecraftVersionManifest, Vec<FabricGame>) {
         (serde_json::from_str(&manifest_json(&MANIFEST)).unwrap(), serde_json::from_str(&fabric_json(&FABRIC)).unwrap())
     }
 
     #[test]
-    fn offers_releases_from_the_floor_on_that_fabric_supports() {
+    fn offers_what_fabric_supports_from_the_floor_on_and_tells_the_snapshots() {
         let (manifest, fabric) = parsed();
-        assert_eq!(names(&offered(&manifest, &fabric, &Pack::embedded())), EXPECTED);
+        let offered = offered(&manifest, &fabric, &Pack::embedded());
+        assert_eq!(names(&offered), EXPECTED);
+        let snapshots: Vec<&str> = offered.iter().filter(|version| version.snapshot).map(|version| version.minecraft.as_str()).collect();
+        assert_eq!(snapshots, ["25w10a"]);
     }
 
     #[test]

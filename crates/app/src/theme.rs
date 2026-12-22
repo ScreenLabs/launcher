@@ -180,23 +180,6 @@ pub fn paint_texture(ui: &egui::Ui, texture: &TextureHandle, rect: Rect, radius:
     egui::Image::from_texture(texture).corner_radius(CornerRadius::same(radius)).paint_at(ui, rect);
 }
 
-/// Crop the portal around its central emblem without stretching it.
-pub fn hero<R>(ui: &mut egui::Ui, texture: &TextureHandle, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let background = ui.painter().add(egui::Shape::Noop);
-    let shown = egui::Frame::NONE.inner_margin(Margin::symmetric(24, 20)).show(ui, |ui| {
-        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
-        contents(ui)
-    });
-    let rect = shown.response.rect;
-    let aspect = rect.aspect_ratio() / texture.aspect_ratio();
-    let span = Vec2::new(aspect.min(1.0), aspect.recip().min(1.0));
-    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), span);
-    let image = egui::epaint::RectShape::filled(rect, CornerRadius::same(18), Color32::WHITE)
-        .with_texture(texture.id(), uv);
-    ui.painter().set(background, image);
-    shown.inner
-}
-
 /// A thin bar that fills from the left.
 pub fn progress_bar(ui: &mut egui::Ui, fraction: f32, width: f32, track: Color32, fill: Color32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 8.0), egui::Sense::hover());
@@ -214,10 +197,12 @@ pub fn dot(ui: &mut egui::Ui, color: Color32) {
 /// The pictures that are drawn once and reused every frame.
 pub struct Art {
     pub frame: TextureHandle,
-    pub hero: TextureHandle,
-    pub logo: TextureHandle,
+    /// Péricles, the launcher's slime.
+    pub slime: TextureHandle,
     /// The Screen mark, for what on a list is the network's own.
     pub mark: TextureHandle,
+    /// What an instance wears until the player gives it a picture.
+    pub block: TextureHandle,
 }
 
 impl Art {
@@ -227,23 +212,11 @@ impl Art {
             radius: [0.36, 0.7],
             stops: &[(0.0, [56, 34, 26, 255]), (1.0, [16, 17, 23, 255])],
         }]);
-        let mut portal = image::load_from_memory(include_bytes!(
-            "../../../mod/src/main/resources/assets/screen/textures/gui/portal.png"
-        )).expect("portal.png").into_rgb8();
-        // Keep the sign bright and shade the left edge behind the pack title.
-        let width = portal.width() as f32;
-        for (x, _, pixel) in portal.enumerate_pixels_mut() {
-            let t = (x as f32 / width * 2.0).min(1.0);
-            for channel in &mut pixel.0 {
-                *channel = (*channel as f32 * (0.16 + 0.84 * t.powi(3))) as u8;
-            }
-        }
-        let hero = ColorImage::from_rgb([portal.width() as usize, portal.height() as usize], &portal);
-        let logo = image::load_from_memory(include_bytes!("../assets/screen-logo.png"))
-            .expect("o logo embutido é um PNG válido")
-            .resize(360, 360, image::imageops::FilterType::CatmullRom)
+        let slime = image::load_from_memory(include_bytes!("../assets/launcher-icon.png"))
+            .expect("o ícone embutido é um PNG válido")
+            .resize(88, 88, image::imageops::FilterType::CatmullRom)
             .to_rgba8();
-        let logo = ColorImage::from_rgba_unmultiplied([logo.width() as usize, logo.height() as usize], &logo);
+        let slime = ColorImage::from_rgba_unmultiplied([slime.width() as usize, slime.height() as usize], &slime);
 
         let mark = image::load_from_memory(include_bytes!("../assets/screen-mark.png"))
             .expect("o símbolo embutido é um PNG válido")
@@ -253,11 +226,49 @@ impl Art {
 
         Art {
             frame: ctx.load_texture("frame", frame, TextureOptions::LINEAR),
-            hero: ctx.load_texture("hero", hero, TextureOptions::LINEAR),
-            logo: ctx.load_texture("logo", logo, TextureOptions::LINEAR),
+            slime: ctx.load_texture("slime", slime, TextureOptions::LINEAR),
             mark: ctx.load_texture("mark", mark, TextureOptions::LINEAR),
+            block: ctx.load_texture("block", block(), TextureOptions::LINEAR),
         }
     }
+}
+
+/// A plain grey block seen from a corner, 64 by 64.
+fn block() -> ColorImage {
+    const SIDE: usize = 64;
+    /// Each pixel is the average of this many by this many points.
+    const POINTS: usize = 4;
+    const TOP: [f32; 3] = [196.0, 196.0, 206.0];
+    const LEFT: [f32; 3] = [134.0, 134.0, 146.0];
+    const RIGHT: [f32; 3] = [94.0, 94.0, 106.0];
+    // Half the width, half the height of the top, and how tall the sides are.
+    let (wide, half, tall) = (26.0, 14.0, 29.0);
+    let color_at = |x: f32, y: f32| {
+        let (x, y) = (x - 32.0, y - (32.0 - tall / 2.0));
+        let edge = half * (1.0 - x.abs() / wide);
+        match () {
+            () if edge < 0.0 || y < -edge || y > edge + tall => None,
+            () if y <= edge => Some(TOP),
+            () if x < 0.0 => Some(LEFT),
+            () => Some(RIGHT),
+        }
+    };
+    let mut pixels = Vec::with_capacity(SIDE * SIDE * 4);
+    for index in 0..SIDE * SIDE {
+        let (mut sum, mut inside) = ([0.0; 3], 0.0);
+        for point in 0..POINTS * POINTS {
+            let at = |pixel: usize, point: usize| pixel as f32 + (point as f32 + 0.5) / POINTS as f32;
+            if let Some(color) = color_at(at(index % SIDE, point % POINTS), at(index / SIDE, point / POINTS)) {
+                inside += 1.0;
+                for channel in 0..3 {
+                    sum[channel] += color[channel];
+                }
+            }
+        }
+        pixels.extend(sum.map(|channel| if inside > 0.0 { (channel / inside) as u8 } else { 0 }));
+        pixels.push((inside * 255.0 / (POINTS * POINTS) as f32) as u8);
+    }
+    ColorImage::from_rgba_unmultiplied([SIDE, SIDE], &pixels)
 }
 
 /// One CSS `radial-gradient`: an ellipse around `center`, sizes as a share of
@@ -300,7 +311,7 @@ fn gradient(size: [usize; 2], base: [u8; 3], layers: &[Radial]) -> ColorImage {
     ColorImage::from_rgba_unmultiplied(size, &pixels)
 }
 
-/// Window icon: the launcher's own block, so it is not mistaken for the panel,
+/// Window icon: Péricles, the launcher's slime, so it is not mistaken for the panel,
 /// which uses the network's "S".
 pub fn icon() -> egui::IconData {
     let icon = image::load_from_memory(include_bytes!("../assets/launcher-icon.png")).expect("o ícone embutido é um PNG válido").to_rgba8();

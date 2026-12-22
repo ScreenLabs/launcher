@@ -180,7 +180,7 @@ jobs:
             test "$(cat draft-state)" = true
           else
             gh release create "$LAUNCHER_DRAFT" --draft --target "$GITHUB_SHA" \
-              --title "Screen Launcher $VERSION" --generate-notes
+              --title "Péricles $VERSION" --generate-notes
           fi
 
   # Runs the full workspace test suite in parallel with launcher-build so
@@ -262,6 +262,7 @@ jobs:
       - name: Release build
         env:
           SCREEN_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID }}
+          SCREEN_CURSEFORGE_KEY: ${{ secrets.SCREEN_CURSEFORGE_KEY }}
         run: cargo build --release -p screen-launcher
 
       - name: Name it as the release does

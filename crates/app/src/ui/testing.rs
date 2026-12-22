@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::*;
 
 /// An `App` on a fresh data folder, with the real backend. Nothing that
-/// leaves the machine is asked for (no ping, no published pack, no update
+/// leaves the machine is asked for (no published pack, no update
 /// check), and only offline accounts ever reach the backend, so the
 /// credential store is never touched.
 pub struct TestApp {
@@ -32,18 +32,17 @@ impl TestApp {
         let dirs = Dirs::at(folder.path().join("launcher"));
         std::fs::create_dir_all(&dirs.root).unwrap();
         let pack = Pack::embedded();
+        // Most screens are about an instance: this one is there from the start.
+        instance("rede-screen", "Rede Screen", &pack.default_version).save(&dirs).unwrap();
         let backend = Backend::start(dirs.clone(), pack.clone(), None, || {});
         let mut app = App::with_backend(ctx, backend, dirs, pack, None);
         // `SCREEN_LAUNCHER_TAB` must not decide where a test starts.
         app.tab = Tab::Play;
         app.mods_view = mods::View::Installed;
         app.instances_view = instances::View::List;
-        // A ping would reach the network: this one is always just done.
-        app.last_ping = Instant::now() + Duration::from_secs(60 * 60 * 24 * 365);
-        // Without a published pack this reaches no one: it only makes the
-        // network's instance, as every start does. Everything the backend
-        // says by itself is taken here, so it can't undo what a test sets.
-        app.backend.send(Command::RefreshPack);
+        // Everything the backend says by itself is taken here, so it can't
+        // undo what a test sets.
+        app.backend.send(Command::LoadMods);
         app.wait_for(|event| matches!(event, Event::Mods(_)));
         TestApp { app, _folder: folder }
     }
@@ -210,18 +209,4 @@ pub fn click_at(harness: &Harness<'_, Option<TestApp>>, pos: egui::Pos2) {
 /// The cursor the last frame asked for.
 pub fn cursor(harness: &Harness<'_, Option<TestApp>>) -> egui::CursorIcon {
     harness.output().platform_output.cursor_icon
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_test_app_never_pings() {
-        let ctx = egui::Context::default();
-        let test = TestApp::new(&ctx);
-        let far = Instant::now() + Duration::from_secs(60 * 60 * 24);
-        assert!(test.app.last_ping > far, "a ping would reach the network");
-        assert_eq!(test.app.last_ping.elapsed(), Duration::ZERO);
-    }
 }

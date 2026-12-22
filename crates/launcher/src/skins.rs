@@ -116,7 +116,11 @@ fn skin_hash(profile_json: &str) -> Option<String> {
     let property = profile.properties.iter().find(|property| property.name == "textures")?;
     let decoded = base64::engine::general_purpose::STANDARD.decode(property.value.trim()).ok()?;
     let textures: Textures = serde_json::from_slice(&decoded).ok()?;
-    let url = textures.textures.skin?.url;
+    plain_hash(&textures.textures.skin?.url)
+}
+
+/// The last part of a texture's address, when it can only be a file's name.
+pub(crate) fn plain_hash(url: &str) -> Option<String> {
     let hash = url.rsplit('/').next()?;
     let plain = (8..=64).contains(&hash.len()) && hash.bytes().all(|byte| byte.is_ascii_hexdigit());
     plain.then(|| hash.to_string())

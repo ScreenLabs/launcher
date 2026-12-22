@@ -30,7 +30,6 @@ Sem comando abre a janela.
   mods [instância]             mostra quais mods a instância recebe
   prepare [instância]          baixa jogo, Java e mods, sem abrir
   launch [instância] [opções]  baixa o que falta e abre o jogo
-      --no-connect             abre no menu, sem entrar no servidor
       --fake-session           (só build de desenvolvimento) sem conta:
                                o jogo abre mas não entra em servidor
       --account <nome>     abre com essa conta guardada (padrão: a selecionada)
@@ -121,7 +120,6 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
                 };
                 account::session(&client, account).await.map_err(text)?
             };
-            let connect = !flags.contains(&"--no-connect");
             let (instance, options_from) = choose_instance(&client, &dirs, &pack, &mut config, word, true).await?;
             let mut launched = backend::prepare_and_launch(
                 &client,
@@ -131,7 +129,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
                 &instance,
                 options_from.as_deref(),
                 &session,
-                backend::launch_options(&pack, &config, &instance, connect),
+                backend::launch_options(&config, &instance),
                 false,
                 &progress_printer(),
             )
@@ -158,12 +156,10 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
 }
 
 /// Leaves the data folder as the window leaves it when it opens (old
-/// version folders adopted, an instance there for the network) and lists
-/// the instances.
+/// version folders adopted) and lists the instances.
 fn settle(dirs: &Dirs, pack: &Pack, config: &mut Config) -> Result<Vec<Instance>, String> {
     let selected = config.selected_instance.clone();
     instances::adopt(dirs, config, pack);
-    instances::ensure_network(dirs, config, pack).map_err(text)?;
     if config.selected_instance != selected {
         config.save(dirs).map_err(text)?;
     }
@@ -206,7 +202,7 @@ async fn choose_instance(
 ) -> Result<(Instance, Option<String>), String> {
     let list = settle(dirs, pack, config)?;
     let instance = match word {
-        None => instances::selected(&list, config.selected_instance.as_deref()).cloned().ok_or("não há instância nenhuma")?,
+        None => instances::selected(&list, config.selected_instance.as_deref()).cloned().ok_or("não há instância nenhuma; diga uma versão do Minecraft para criar uma (prepare 1.21.11, por exemplo)")?,
         Some(word) => {
             // The versions are only asked for when no instance answers to the word.
             let offered = match instances::find(&list, word) {
@@ -310,9 +306,9 @@ mod tests {
 
     #[test]
     fn take_option_removes_the_pair() {
-        let mut arguments = strings(&["launch", "--account", "Alt_01", "--no-connect"]);
+        let mut arguments = strings(&["launch", "--account", "Alt_01", "--fake-session"]);
         assert_eq!(take_option(&mut arguments, "--account"), Ok(Some("Alt_01".to_string())));
-        assert_eq!(arguments, strings(&["launch", "--no-connect"]));
+        assert_eq!(arguments, strings(&["launch", "--fake-session"]));
 
         let mut arguments = strings(&["launch"]);
         assert_eq!(take_option(&mut arguments, "--account"), Ok(None));
@@ -329,7 +325,7 @@ mod tests {
     #[test]
     fn a_word_is_an_instance_or_a_version_to_make_one_for() {
         let list = [new("rede-screen", "Rede Screen", "1.21.11"), new("minecraft-1-20-1", "Minecraft 1.20.1", "1.19.4")];
-        let offered: Vec<Offered> = ["1.21.11", "1.20.1", "1.19.4"].iter().map(|version| Offered { minecraft: version.to_string(), in_pack: false }).collect();
+        let offered: Vec<Offered> = ["1.21.11", "1.20.1", "1.19.4"].iter().map(|version| Offered { minecraft: version.to_string(), in_pack: false, snapshot: false }).collect();
 
         assert_eq!(resolve(&list, &offered, "rede screen"), Resolved::Existing(list[0].clone()));
         assert_eq!(resolve(&list, &offered, "1.21.11"), Resolved::Existing(list[0].clone()), "the instance of that version");

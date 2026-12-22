@@ -33,7 +33,6 @@ pub struct Config {
     /// From before instances: the version of the last launch. Never written.
     #[serde(skip_serializing)]
     pub last_version: Option<String>,
-    pub connect_on_launch: bool,
     /// The instance the launcher works on: the name of its folder. `None`, or
     /// one that is gone, means the first of the list.
     pub selected_instance: Option<String>,
@@ -49,7 +48,6 @@ impl Default for Config {
             extra_resourcepacks: Vec::new(),
             extra_shaders: Vec::new(),
             last_version: None,
-            connect_on_launch: true,
             selected_instance: None,
         }
     }
@@ -110,7 +108,6 @@ mod tests {
         let config = Config::load(&dirs);
         assert_eq!(config, Config::default());
         assert_eq!(config.memory_mb, 4096);
-        assert!(config.connect_on_launch);
     }
 
     #[test]
@@ -120,7 +117,6 @@ mod tests {
             memory_mb: 6144,
             java_path: Some("C:/java/bin/javaw.exe".into()),
             selected_instance: Some("rede-screen".into()),
-            connect_on_launch: false,
             ..Config::default()
         };
         config.save(&dirs).unwrap();
@@ -141,11 +137,11 @@ mod tests {
 
         config.save(&dirs).unwrap();
         let written = std::fs::read_to_string(dirs.config_file()).unwrap();
-        for gone in ["\"version\"", "extra_mods", "extra_resourcepacks", "extra_shaders", "last_version"] {
+        for gone in ["\"version\"", "extra_mods", "extra_resourcepacks", "extra_shaders", "last_version", "connect_on_launch"] {
             assert!(!written.contains(gone), "{gone} is still written: {written}");
         }
         let again = Config::load(&dirs);
-        assert_eq!((again.memory_mb, again.connect_on_launch, again.version), (6144, false, None));
+        assert_eq!((again.memory_mb, again.version), (6144, None));
     }
 
     #[test]

@@ -3,10 +3,8 @@
 use std::{
     io,
     path::{Component, Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use futures_util::StreamExt;
@@ -16,15 +14,24 @@ use schema::{
     java_runtimes::{JAVA_RUNTIMES_URL, JavaRuntimes},
     version::MinecraftVersion,
 };
+use tokio::sync::Semaphore;
 
 use crate::{
     dirs::Dirs,
     http::{self, DownloadError},
+    reuse::{self, Others},
     rules::RuleContext,
 };
 
 const ASSETS_URL: &str = "https://resources.download.minecraft.net";
+/// Connections at once, whatever is being downloaded. More than this gains
+/// little and risks being turned away by Mojang's servers.
 const PARALLEL_DOWNLOADS: usize = 16;
+/// Files being worked on at once in each group, copies and unpacking included.
+const PARALLEL_FILES: usize = 32;
+/// How long to wait before each new try of a download that failed.
+const RETRY_AFTER: [Duration; 3] = [Duration::from_millis(500), Duration::from_secs(2), Duration::from_secs(5)];
+const LABEL: &str = "Baixando o jogo";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProgressUpdate {
@@ -112,6 +119,10 @@ pub(crate) struct Fetch {
     pub sha1: Option<String>,
     pub size: Option<u64>,
     pub executable: bool,
+    /// The same file compressed with LZMA, where there is one.
+    pub packed: Option<String>,
+    /// Where other launchers would have it.
+    pub copies: Vec<PathBuf>,
 }
 
 /// True when `dest` can be trusted as it is. A file of the expected size is
@@ -124,48 +135,110 @@ pub(crate) fn already_present(fetch: &Fetch) -> bool {
     }
 }
 
-pub(crate) async fn fetch_all(
-    client: &reqwest::Client,
+/// The downloads of one preparation. Its groups of files (the game, the
+/// assets, Java) run at the same time, share the limit of connections and
+/// are counted together.
+struct Downloads<'a> {
+    client: &'a reqwest::Client,
     label: &'static str,
-    fetches: Vec<Fetch>,
-    progress: &Progress,
-) -> Result<(), InstallError> {
-    let missing: Vec<Fetch> = fetches.into_iter().filter(|fetch| !already_present(fetch)).collect();
-    let total = missing.len() as u64;
-    if total == 0 {
-        return Ok(());
-    }
-    progress(ProgressUpdate { label, done: 0, total });
+    progress: &'a Progress,
+    connections: Arc<Semaphore>,
+    /// Files done and files missing, of every group so far. Told while
+    /// locked, so what is shown never goes back.
+    counted: Mutex<(u64, u64)>,
+}
 
-    let done = AtomicU64::new(0);
-    // Each download owns what it needs, so the whole thing can move between threads.
-    let downloads = missing.into_iter().map(|fetch| {
-        let client = client.clone();
-        async move { fetch_one(&client, &fetch).await }
-    });
-    let mut downloads = futures_util::stream::iter(downloads).buffer_unordered(PARALLEL_DOWNLOADS);
-    while let Some(result) = downloads.next().await {
-        result?;
-        progress(ProgressUpdate { label, done: done.fetch_add(1, Ordering::Relaxed) + 1, total });
+impl<'a> Downloads<'a> {
+    fn new(client: &'a reqwest::Client, label: &'static str, progress: &'a Progress) -> Self {
+        Downloads { client, label, progress, connections: Arc::new(Semaphore::new(PARALLEL_DOWNLOADS)), counted: Mutex::default() }
+    }
+
+    fn count(&self, done: u64, missing: u64) {
+        let mut counted = self.counted.lock().unwrap();
+        counted.0 += done;
+        counted.1 += missing;
+        (self.progress)(ProgressUpdate { label: self.label, done: counted.0, total: counted.1 });
+    }
+
+    async fn run(&self, fetches: Vec<Fetch>) -> Result<(), InstallError> {
+        let missing: Vec<Fetch> = fetches.into_iter().filter(|fetch| !already_present(fetch)).collect();
+        if missing.is_empty() {
+            return Ok(());
+        }
+        self.count(0, missing.len() as u64);
+
+        // Each download owns what it needs, so the whole thing can move between threads.
+        let downloads = missing.into_iter().map(|fetch| {
+            let (client, connections) = (self.client.clone(), Arc::clone(&self.connections));
+            async move { fetch_one(&client, &connections, fetch).await }
+        });
+        let mut downloads = futures_util::stream::iter(downloads).buffer_unordered(PARALLEL_FILES);
+        while let Some(result) = downloads.next().await {
+            result?;
+            self.count(1, 0);
+        }
+        Ok(())
+    }
+}
+
+/// Copies the file from another launcher or, when none has it, downloads
+/// it, asking again when the network has a bad moment.
+async fn fetch_one(client: &reqwest::Client, connections: &Semaphore, fetch: Fetch) -> Result<(), InstallError> {
+    if !copied(&fetch).await {
+        let _connection = connections.acquire().await.expect("nobody closes it");
+        let mut waits = RETRY_AFTER.iter();
+        while let Err(error) = fetch_remote(client, &fetch).await {
+            match waits.next() {
+                Some(wait) if error.may_pass() => {
+                    log::warn!("vou tentar de novo: {error}");
+                    tokio::time::sleep(*wait).await;
+                },
+                _ => return Err(error.into()),
+            }
+        }
+    }
+    if fetch.executable {
+        make_executable(&fetch.dest).map_err(|source| InstallError::Io { path: fetch.dest.clone(), source })?;
     }
     Ok(())
 }
 
-async fn fetch_one(client: &reqwest::Client, fetch: &Fetch) -> Result<(), InstallError> {
+async fn copied(fetch: &Fetch) -> bool {
+    let Some(sha1) = fetch.sha1.clone().filter(|_| !fetch.copies.is_empty()) else {
+        return false;
+    };
+    let (copies, dest) = (fetch.copies.clone(), fetch.dest.clone());
+    tokio::task::spawn_blocking(move || reuse::copy_first(&copies, &sha1, &dest)).await.unwrap_or(false)
+}
+
+async fn fetch_remote(client: &reqwest::Client, fetch: &Fetch) -> Result<(), DownloadError> {
     let sha1 = match &fetch.sha1 {
         Some(sha1) => Some(sha1.clone()),
         // Maven repositories keep the hash in a file next to the jar.
         None => match http::get_text(client, &format!("{}.sha1", fetch.url)).await {
             Ok(text) => text.split_whitespace().next().map(str::to_string),
             Err(_) if fetch.dest.is_file() => return Ok(()),
-            Err(error) => return Err(error.into()),
+            Err(error) => return Err(error),
         },
     };
-    http::download(client, &fetch.url, &fetch.dest, sha1.as_deref()).await?;
-    if fetch.executable {
-        make_executable(&fetch.dest).map_err(|source| InstallError::Io { path: fetch.dest.clone(), source })?;
+    if let (Some(packed), Some(sha1)) = (&fetch.packed, &sha1)
+        && unpacked(http::get_bytes(client, packed).await?, sha1.clone(), fetch.dest.clone()).await
+    {
+        return Ok(());
     }
-    Ok(())
+    http::download(client, &fetch.url, &fetch.dest, sha1.as_deref()).await
+}
+
+/// Puts the content of an LZMA file in `dest`. False when it is not what
+/// `sha1` says: the plain file is then downloaded.
+async fn unpacked(packed: Vec<u8>, sha1: String, dest: PathBuf) -> bool {
+    let unpack = move || {
+        let mut bytes = Vec::new();
+        lzma_rs::lzma_decompress(&mut packed.as_slice(), &mut bytes).is_ok()
+            && http::sha1_bytes(&bytes).eq_ignore_ascii_case(&sha1)
+            && reuse::put(&bytes, &dest).is_ok()
+    };
+    tokio::task::spawn_blocking(unpack).await.unwrap_or(false)
 }
 
 #[cfg(unix)]
@@ -183,7 +256,8 @@ fn unsafe_path(relative: &str) -> InstallError {
     InstallError::UnsafePath(relative.to_string())
 }
 
-/// Downloads whatever is missing for `version` and says where everything is.
+/// Gets whatever is missing for `version`, from other launchers on this
+/// machine or from the network, and says where everything is.
 pub async fn install_game(
     client: &reqwest::Client,
     dirs: &Dirs,
@@ -196,6 +270,9 @@ pub async fn install_game(
         move |source| InstallError::Io { path, source }
     };
 
+    let others = Others::on_this_machine();
+    let downloads = Downloads::new(client, LABEL, progress);
+
     // Game jar and libraries.
     let client_jar = dirs.versions().join(version.id.as_str()).join(format!("{}.jar", version.id));
     let mut fetches = vec![Fetch {
@@ -204,6 +281,8 @@ pub async fn install_game(
         sha1: Some(version.downloads.client.sha1.to_string()),
         size: Some(version.downloads.client.size as u64),
         executable: false,
+        packed: None,
+        copies: others.client(version.id.as_str()),
     }];
     let mut classpath = Vec::new();
     for artifact in RuleContext::default().collect_artifacts(&version.libraries) {
@@ -215,16 +294,36 @@ pub async fn install_game(
             sha1: artifact.sha1.map(|sha1| sha1.to_string()),
             size: artifact.size.map(u64::from),
             executable: false,
+            packed: None,
+            copies: others.library(&artifact.path),
         });
     }
     classpath.push(client_jar);
-    fetch_all(client, "Baixando o jogo", fetches, progress).await?;
 
-    // Assets.
+    let java = async {
+        match java_override {
+            Some(java) if java.is_file() => Ok(java.to_path_buf()),
+            Some(java) => Err(InstallError::JavaNotFound(java.to_path_buf())),
+            None => {
+                let component = version.java_version.as_ref().map_or("jre-legacy", |java| java.component.as_str());
+                install_java(&downloads, dirs, &others, component).await
+            },
+        }
+    };
+    let ((), (), java) = tokio::try_join!(downloads.run(fetches), install_assets(&downloads, dirs, &others, version), java)?;
+
+    let natives_dir = dirs.root.join("natives").join(version.id.as_str());
+    std::fs::create_dir_all(&natives_dir).map_err(io_error(&natives_dir))?;
+
+    Ok(GameFiles { java, classpath, assets_root: dirs.assets(), asset_index: version.asset_index.id.to_string(), natives_dir })
+}
+
+/// The game's sounds and textures.
+async fn install_assets(downloads: &Downloads<'_>, dirs: &Dirs, others: &Others, version: &MinecraftVersion) -> Result<(), InstallError> {
     let assets_root = dirs.assets();
     let index_path = assets_root.join("indexes").join(format!("{}.json", version.asset_index.id));
-    http::download(client, &version.asset_index.url, &index_path, Some(&version.asset_index.sha1)).await?;
-    let index_text = std::fs::read_to_string(&index_path).map_err(io_error(&index_path))?;
+    http::download(downloads.client, &version.asset_index.url, &index_path, Some(&version.asset_index.sha1)).await?;
+    let index_text = std::fs::read_to_string(&index_path).map_err(|source| InstallError::Io { path: index_path.clone(), source })?;
     let index: AssetsIndex = serde_json::from_str(&index_text)
         .map_err(|source| DownloadError::Json { url: version.asset_index.url.to_string(), source })?;
 
@@ -242,35 +341,18 @@ pub async fn install_game(
                 sha1: Some(hash.to_string()),
                 size: Some(object.size as u64),
                 executable: false,
+                packed: None,
+                copies: others.asset(hash),
             });
         }
     }
-    fetch_all(client, "Baixando sons e texturas", fetches, progress).await?;
-
-    // Java.
-    let java = match java_override {
-        Some(java) if java.is_file() => java.to_path_buf(),
-        Some(java) => return Err(InstallError::JavaNotFound(java.to_path_buf())),
-        None => {
-            let component = version.java_version.as_ref().map_or("jre-legacy", |java| java.component.as_str());
-            install_java(client, dirs, component, progress).await?
-        },
-    };
-
-    let natives_dir = dirs.root.join("natives").join(version.id.as_str());
-    std::fs::create_dir_all(&natives_dir).map_err(io_error(&natives_dir))?;
-
-    Ok(GameFiles { java, classpath, assets_root, asset_index: version.asset_index.id.to_string(), natives_dir })
+    downloads.run(fetches).await
 }
 
 /// Installs the Java runtime Mojang ships for `component` and returns its
 /// `java` executable.
-async fn install_java(
-    client: &reqwest::Client,
-    dirs: &Dirs,
-    component: &str,
-    progress: &Progress,
-) -> Result<PathBuf, InstallError> {
+async fn install_java(downloads: &Downloads<'_>, dirs: &Dirs, others: &Others, component: &str) -> Result<PathBuf, InstallError> {
+    let client = downloads.client;
     let platform = runtime_platform();
     let no_java = || InstallError::NoJava { component: component.to_string(), platform };
 
@@ -309,17 +391,19 @@ async fn install_java(
         let dest = safe_join(&root, &relative).ok_or_else(|| unsafe_path(&relative))?;
         match file {
             JavaRuntimeComponentFile::Directory => std::fs::create_dir_all(&dest).map_err(io_error(&dest))?,
-            JavaRuntimeComponentFile::File { executable, downloads } => fetches.push(Fetch {
-                url: downloads.raw.url.to_string(),
+            JavaRuntimeComponentFile::File { executable, downloads: file } => fetches.push(Fetch {
+                url: file.raw.url.to_string(),
                 dest,
-                sha1: Some(downloads.raw.sha1.to_string()),
-                size: Some(downloads.raw.size as u64),
+                sha1: Some(file.raw.sha1.to_string()),
+                size: Some(file.raw.size as u64),
                 executable: *executable,
+                packed: file.lzma.as_ref().map(|packed| packed.url.to_string()),
+                copies: others.java(component, platform, &relative),
             }),
             JavaRuntimeComponentFile::Link { target } => links.push((dest, target.clone())),
         }
     }
-    fetch_all(client, "Baixando o Java", fetches, progress).await?;
+    downloads.run(fetches).await?;
 
     for (link_path, target) in links {
         make_link(&link_path, &target).map_err(io_error(&link_path))?;
@@ -386,7 +470,7 @@ mod tests {
     }
 
     fn fetch(url: &str, dest: PathBuf, size: Option<u64>) -> Fetch {
-        Fetch { url: url.to_string(), dest, sha1: Some("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d".into()), size, executable: false }
+        Fetch { url: url.to_string(), dest, sha1: Some("aaf4c61ddcc5e8a2dabede0f3b482cd9aea9434d".into()), size, executable: false, packed: None, copies: Vec::new() }
     }
 
     #[tokio::test]
@@ -396,9 +480,56 @@ mod tests {
         std::fs::write(&dest, b"hello").unwrap();
         let (url, hits) = serve(ok(b"hello")).await;
 
-        fetch_all(&http::client(), "teste", vec![fetch(&url, dest, Some(5))], &no_progress()).await.unwrap();
+        Downloads::new(&http::client(), "teste", &no_progress()).run(vec![fetch(&url, dest, Some(5))]).await.unwrap();
 
         assert_eq!(hits.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_file_another_launcher_has_is_not_downloaded() {
+        let temp = tempfile::tempdir().unwrap();
+        let theirs = temp.path().join("theirs");
+        std::fs::write(&theirs, b"hello").unwrap();
+        let dest = temp.path().join("ours").join("hello.txt");
+        let (url, hits) = serve(ok(b"hello")).await;
+
+        let fetch = Fetch { copies: vec![temp.path().join("missing"), theirs], ..fetch(&url, dest.clone(), Some(5)) };
+        Downloads::new(&http::client(), "teste", &no_progress()).run(vec![fetch]).await.unwrap();
+
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+    }
+
+    #[tokio::test]
+    async fn a_packed_file_is_unpacked_and_a_bad_one_gives_way_to_the_plain_one() {
+        let mut packed = Vec::new();
+        lzma_rs::lzma_compress(&mut b"hello".as_slice(), &mut packed).unwrap();
+        for (body, plain) in [(packed.as_slice(), 0), (b"not lzma".as_slice(), 1)] {
+            let temp = tempfile::tempdir().unwrap();
+            let dest = temp.path().join("hello.txt");
+            let (packed_url, _) = serve(ok(body)).await;
+            let (url, hits) = serve(ok(b"hello")).await;
+
+            let fetch = Fetch { packed: Some(packed_url), ..fetch(&url, dest.clone(), Some(5)) };
+            Downloads::new(&http::client(), "teste", &no_progress()).run(vec![fetch]).await.unwrap();
+
+            assert_eq!(hits.load(Ordering::SeqCst), plain);
+            assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_server_in_trouble_is_asked_again_and_a_missing_file_is_not() {
+        let temp = tempfile::tempdir().unwrap();
+        for (answer, asked) in [(&b"HTTP/1.1 503 Busy\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"[..], 2), (http::test_server::NOT_FOUND, 1)] {
+            let (url, hits) = serve(answer.to_vec()).await;
+            let (client, progress) = (http::client(), no_progress());
+            let downloads = Downloads::new(&client, "teste", &progress);
+            let run = downloads.run(vec![fetch(&url, temp.path().join("x"), Some(5))]);
+            // Long enough for the second try, not for all of them.
+            let _ = tokio::time::timeout(Duration::from_millis(1500), run).await;
+            assert_eq!(hits.load(Ordering::SeqCst), asked);
+        }
     }
 
     #[tokio::test]
@@ -408,7 +539,7 @@ mod tests {
         std::fs::write(&dest, b"hel").unwrap();
         let (url, hits) = serve(ok(b"hello")).await;
 
-        fetch_all(&http::client(), "teste", vec![fetch(&url, dest.clone(), Some(5))], &no_progress()).await.unwrap();
+        Downloads::new(&http::client(), "teste", &no_progress()).run(vec![fetch(&url, dest.clone(), Some(5))]).await.unwrap();
 
         assert_eq!(hits.load(Ordering::SeqCst), 1);
         assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
@@ -425,7 +556,7 @@ mod tests {
         let progress: Progress = Arc::new(move |update| sink.lock().unwrap().push(update));
 
         let fetches = vec![fetch(&url, present, Some(5)), fetch(&url, temp.path().join("missing.txt"), Some(5))];
-        fetch_all(&http::client(), "teste", fetches, &progress).await.unwrap();
+        Downloads::new(&http::client(), "teste", &progress).run(fetches).await.unwrap();
 
         assert_eq!(
             *updates.lock().unwrap(),
@@ -443,7 +574,7 @@ mod tests {
         let mut fetch = fetch(&url, dest.clone(), None);
         fetch.sha1 = None;
 
-        let result = fetch_all(&http::client(), "teste", vec![fetch], &no_progress()).await;
+        let result = Downloads::new(&http::client(), "teste", &no_progress()).run(vec![fetch]).await;
 
         assert!(matches!(result, Err(InstallError::Download(DownloadError::HashMismatch { .. }))), "{result:?}");
         assert!(!dest.exists());

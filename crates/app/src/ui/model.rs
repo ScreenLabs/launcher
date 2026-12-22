@@ -11,15 +11,15 @@ use launcher::{
     config::Config,
     games::{GameId, GameInfo},
     instances::{Instance, Listed, World},
-    mods::{Extras, Kind, Lock},
-    ping::PingResult,
+    local::LocalFile,
+    mods::{Extras, Kind, Lock, Source},
     update::Outcome,
     versions::Offered,
 };
 use schema::modrinth::ModrinthHit;
 use uuid::Uuid;
 
-/// Lines kept per log (each game's and the launcher's); older lines fall off the top.
+/// Lines kept of each game's log; older lines fall off the top.
 pub const MAX_LOG_LINES: usize = 4000;
 
 /// What one game printed. It outlives the game: a closed game's log stays
@@ -27,17 +27,12 @@ pub const MAX_LOG_LINES: usize = 4000;
 pub struct GameLog {
     pub id: GameId,
     pub account: Uuid,
+    /// The instance it is of, by the name of its folder.
+    pub instance: String,
     /// "<account name> · <instance name and Minecraft version>".
     pub title: String,
     pub open: bool,
     pub lines: VecDeque<String>,
-}
-
-/// Which log the Logs screen shows.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LogView {
-    Launcher,
-    Game(GameId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,13 +40,6 @@ pub struct Progress {
     pub label: String,
     pub done: u64,
     pub total: u64,
-}
-
-#[derive(Clone, Debug)]
-pub enum ServerStatus {
-    Checking,
-    Online(PingResult),
-    Offline,
 }
 
 /// The worlds and screenshots of one instance, as the backend last listed them.
@@ -64,6 +52,7 @@ pub struct Worlds {
 
 #[derive(Default)]
 pub struct Search {
+    pub source: Source,
     /// What is being searched for: mods, resource packs or shaders.
     pub kind: Kind,
     /// The query whose results are on screen or on their way.
@@ -90,10 +79,9 @@ pub struct Model {
     pub preparing: bool,
     pub games: Vec<GameInfo>,
     pub progress: Option<Progress>,
-    pub server: ServerStatus,
     pub lock: Option<Lock>,
-    /// What the launcher itself logged, errors included.
-    pub launcher_log: VecDeque<String>,
+    /// The player's own files in the selected instance.
+    pub files: Vec<LocalFile>,
     pub game_logs: Vec<GameLog>,
     pub error: Option<String>,
     /// Set while the Microsoft page is open and the launcher waits for it.
@@ -116,9 +104,8 @@ impl Default for Model {
             preparing: false,
             games: Vec::new(),
             progress: None,
-            server: ServerStatus::Checking,
             lock: None,
-            launcher_log: VecDeque::new(),
+            files: Vec::new(),
             game_logs: Vec::new(),
             error: None,
             login_url: None,
@@ -156,21 +143,20 @@ impl Model {
                 }
             },
             Event::Games(list) => self.set_games(list),
-            Event::Log { game: None, line } => push_line(&mut self.launcher_log, line),
-            Event::Log { game: Some(id), line } => {
+            Event::Log { game, line } => {
                 // A line of a game this window does not know is dropped.
-                if let Some(log) = self.game_logs.iter_mut().find(|log| log.id == id) {
+                if let Some(log) = self.game_logs.iter_mut().find(|log| Some(log.id) == game) {
                     push_line(&mut log.lines, line);
                 }
             },
             Event::Error(message) => {
-                push_line(&mut self.launcher_log, format!("[launcher/ERROR] {message}"));
                 self.error = Some(message);
                 self.search.waiting = false;
             },
-            Event::Server(Some(ping)) => self.server = ServerStatus::Online(ping),
-            Event::Server(None) => self.server = ServerStatus::Offline,
+            // The screens that show these keep them.
+            Event::Recent { .. } | Event::Skins(_) | Event::Wardrobe { .. } => {},
             Event::Mods(lock) => self.lock = lock,
+            Event::Files(files) => self.files = files,
             // The window keeps the pack itself; nothing here depends on it.
             Event::Pack(_) => {},
             Event::Instances { list, selected } => {
@@ -180,8 +166,9 @@ impl Model {
             Event::Versions(versions) => self.versions = versions,
             Event::Worlds { instance, worlds, screenshots } => self.worlds = Some(Worlds { instance, worlds, screenshots }),
             Event::Update(outcome) => self.update = Some(outcome),
-            Event::SearchResults { kind, query, offset, result } => {
-                if self.search.kind != kind || self.search.submitted.as_deref() != Some(&query) {
+            Event::SearchResults { source, kind, query, offset, result } => {
+                if self.search.source != source
+                    || self.search.kind != kind || self.search.submitted.as_deref() != Some(&query) {
                     return;
                 }
                 self.search.waiting = false;
@@ -194,35 +181,27 @@ impl Model {
         }
     }
 
-    /// The lines of `view`; a game this window no longer keeps shows the launcher's.
-    pub fn log(&self, view: LogView) -> &VecDeque<String> {
-        match view {
-            LogView::Game(id) => self.game_logs.iter().find(|log| log.id == id).map_or(&self.launcher_log, |log| &log.lines),
-            LogView::Launcher => &self.launcher_log,
+    /// The logs kept of the games of `instance`, oldest first, and what the selector calls each.
+    pub fn logs_of(&self, instance: &str) -> Vec<(GameId, String)> {
+        let own = self.game_logs.iter().filter(|log| log.instance == instance);
+        own.map(|log| (log.id, if log.open { log.title.clone() } else { format!("{} · fechado", log.title) })).collect()
+    }
+
+    /// Which of the logs of `instance` to show: the one that was picked, while
+    /// it is of that instance, or the last game opened in it.
+    pub fn log_of(&self, instance: &str, picked: Option<GameId>) -> Option<&GameLog> {
+        let mut own = self.game_logs.iter().filter(|log| log.instance == instance);
+        let last = own.clone().next_back();
+        own.find(|log| Some(log.id) == picked).or(last)
+    }
+
+    pub fn clear_log(&mut self, id: GameId) {
+        if let Some(log) = self.game_logs.iter_mut().find(|log| log.id == id) {
+            log.lines.clear();
         }
     }
 
-    pub fn log_mut(&mut self, view: LogView) -> &mut VecDeque<String> {
-        match view {
-            LogView::Game(id) => match self.game_logs.iter().position(|log| log.id == id) {
-                Some(index) => &mut self.game_logs[index].lines,
-                None => &mut self.launcher_log,
-            },
-            LogView::Launcher => &mut self.launcher_log,
-        }
-    }
-
-    /// What the Logs selector offers: the launcher, then every game kept.
-    pub fn log_views(&self) -> Vec<(LogView, String)> {
-        let games = self.game_logs.iter().map(|log| {
-            let label = if log.open { log.title.clone() } else { format!("{} · fechado", log.title) };
-            (LogView::Game(log.id), label)
-        });
-        std::iter::once((LogView::Launcher, "Launcher".to_string())).chain(games).collect()
-    }
-
-    /// The selected instance. `None` for the moment a new install takes to
-    /// get its first one.
+    /// The selected instance. `None` while the player has none.
     pub fn current(&self) -> Option<&Instance> {
         let selected = self.selected.as_ref()?;
         self.instances.iter().map(|listed| &listed.instance).find(|instance| &instance.id == selected)
@@ -270,6 +249,7 @@ impl Model {
             self.game_logs.push(GameLog {
                 id: game.id,
                 account: game.account.uuid,
+                instance: game.instance.clone(),
                 title: format!("{} · {}", game.account.name, instance_label(&game.instance_name, &game.mc_version)),
                 open: true,
                 lines: VecDeque::new(),
@@ -282,8 +262,8 @@ impl Model {
     }
 
     /// Starts a new search; results of any earlier query are no longer wanted.
-    pub fn begin_search(&mut self, kind: Kind, query: &str) {
-        self.search = Search { kind, submitted: Some(query.to_string()), waiting: true, hits: Vec::new(), total: 0 };
+    pub fn begin_search(&mut self, source: Source, kind: Kind, query: &str) {
+        self.search = Search { source, kind, submitted: Some(query.to_string()), waiting: true, hits: Vec::new(), total: 0 };
     }
 
     /// Asks for the page after the hits already on screen.
@@ -336,6 +316,7 @@ mod tests {
             project_type: ModrinthProjectType::Mod,
             downloads: 0,
             icon_url: None,
+            page_only: None,
             project_id: id.into(),
             author: "alguém".into(),
             display_categories: None,
@@ -344,6 +325,7 @@ mod tests {
 
     fn results(query: &str, offset: usize, ids: &[&str], total: usize) -> Event {
         Event::SearchResults {
+            source: Source::Modrinth,
             kind: Kind::Mod,
             query: query.into(),
             offset,
@@ -400,36 +382,9 @@ mod tests {
 
         assert_eq!(lines(&model.game_logs[0].lines), ["a"]);
         assert_eq!(lines(&model.game_logs[1].lines), ["b"]);
-        assert_eq!(lines(&model.launcher_log), ["c"]);
         assert_eq!(model.game_logs[0].title, "Miguel · Minecraft 1.21.11");
         assert_eq!(model.game_logs[1].account, alt().uuid);
         assert!(model.game_logs.iter().all(|log| log.open));
-    }
-
-    #[test]
-    fn the_log_screen_lists_the_launcher_and_every_game() {
-        let mut model = Model::default();
-        model.apply(Event::Games(vec![game(1, miguel())]));
-        model.apply(Event::Games(vec![]));
-        model.apply(Event::Games(vec![game(2, alt())]));
-        model.apply(log(Some(2), "b"));
-        model.apply(log(None, "c"));
-
-        assert_eq!(
-            model.log_views(),
-            [
-                (LogView::Launcher, "Launcher".to_string()),
-                (LogView::Game(1), "Miguel · Minecraft 1.21.11 · fechado".to_string()),
-                (LogView::Game(2), "Alt_01 · Minecraft 1.21.11".to_string()),
-            ]
-        );
-        assert_eq!(lines(model.log(LogView::Game(2))), ["b"]);
-        assert_eq!(lines(model.log(LogView::Game(99))), ["c"]);
-        model.log_mut(LogView::Game(2)).clear();
-        assert!(model.log(LogView::Game(2)).is_empty());
-        assert_eq!(lines(&model.launcher_log), ["c"]);
-        model.log_mut(LogView::Game(99)).clear();
-        assert!(model.launcher_log.is_empty());
     }
 
     #[test]
@@ -479,7 +434,6 @@ mod tests {
         let mut model = Model::default();
         model.apply(log(Some(7), "x"));
         assert!(model.game_logs.is_empty());
-        assert!(model.launcher_log.is_empty());
     }
 
     #[test]
@@ -527,8 +481,8 @@ mod tests {
     #[test]
     fn results_of_an_older_search_are_dropped() {
         let mut model = Model::default();
-        model.begin_search(Kind::Mod, "sod");
-        model.begin_search(Kind::Mod, "sodium");
+        model.begin_search(Source::Modrinth, Kind::Mod, "sod");
+        model.begin_search(Source::Modrinth, Kind::Mod, "sodium");
         model.apply(results("sod", 0, &["errado"], 1));
         assert!(model.search.waiting);
         assert!(model.search.hits.is_empty());
@@ -542,7 +496,7 @@ mod tests {
     #[test]
     fn results_of_another_kind_are_dropped() {
         let mut model = Model::default();
-        model.begin_search(Kind::Shader, "bsl");
+        model.begin_search(Source::Modrinth, Kind::Shader, "bsl");
         model.apply(results("bsl", 0, &["um mod"], 1));
         assert!(model.search.waiting);
         assert!(model.search.hits.is_empty());
@@ -551,12 +505,12 @@ mod tests {
     #[test]
     fn a_new_search_clears_the_old_hits_and_a_next_page_adds_to_them() {
         let mut model = Model::default();
-        model.begin_search(Kind::Mod, "mapa");
+        model.begin_search(Source::Modrinth, Kind::Mod, "mapa");
         model.apply(results("mapa", 0, &["a", "b"], 3));
         model.apply(results("mapa", 2, &["c"], 3));
         assert_eq!(ids(&model), ["a", "b", "c"]);
 
-        model.begin_search(Kind::Mod, "luz");
+        model.begin_search(Source::Modrinth, Kind::Mod, "luz");
         assert!(model.search.hits.is_empty());
         assert!(model.search.waiting);
     }
@@ -564,7 +518,7 @@ mod tests {
     #[test]
     fn an_error_stays_until_the_next_attempt() {
         let mut model = Model::default();
-        model.begin_search(Kind::Mod, "mapa");
+        model.begin_search(Source::Modrinth, Kind::Mod, "mapa");
         model.apply(Event::Error("sem internet".into()));
         assert_eq!(model.error.as_deref(), Some("sem internet"));
         assert!(!model.search.waiting, "a search that failed is not still loading");
@@ -574,16 +528,6 @@ mod tests {
 
         model.apply(Event::Busy(true));
         assert_eq!(model.error, None);
-    }
-
-    #[test]
-    fn an_error_is_also_kept_in_the_launcher_log() {
-        let mut model = Model::default();
-        model.apply(Event::Games(vec![game(1, miguel())]));
-        model.apply(log(None, "linha do launcher"));
-        model.apply(Event::Error("não consegui baixar o Java".into()));
-        assert_eq!(lines(&model.launcher_log), ["linha do launcher", "[launcher/ERROR] não consegui baixar o Java"]);
-        assert!(model.game_logs[0].lines.is_empty());
     }
 
     #[test]
@@ -651,17 +595,6 @@ mod tests {
         assert!(model.update.is_some());
     }
 
-    #[test]
-    fn server_answer_becomes_online_or_offline() {
-        let mut model = Model::default();
-        assert!(matches!(model.server, ServerStatus::Checking));
-        model.apply(Event::Server(None));
-        assert!(matches!(model.server, ServerStatus::Offline));
-        let ping = PingResult { online: 195, max: 2026, latency_ms: 4, motd: String::new(), description: Default::default(), icon: None, version: String::new() };
-        model.apply(Event::Server(Some(ping)));
-        assert!(matches!(model.server, ServerStatus::Online(PingResult { online: 195, .. })));
-    }
-
     fn listed(id: &str, name: &str, minecraft: &str) -> Listed {
         Listed { instance: Instance::new(id.into(), name.into(), minecraft.into()), mods: None, worlds: 0 }
     }
@@ -695,10 +628,10 @@ mod tests {
     #[test]
     fn versions_and_worlds_are_kept_as_they_come() {
         let mut model = Model::default();
-        model.apply(Event::Versions(vec![Offered { minecraft: "26.4".into(), in_pack: true }]));
+        model.apply(Event::Versions(vec![Offered { minecraft: "26.4".into(), in_pack: true, snapshot: false }]));
         assert_eq!(model.versions.len(), 1);
 
-        let world = World { name: "Mundo".into(), modified: None };
+        let world = World { name: "Mundo".into(), ..Default::default() };
         model.apply(Event::Worlds { instance: "a".into(), worlds: vec![world.clone()], screenshots: 3 });
         assert_eq!(model.worlds, Some(Worlds { instance: "a".into(), worlds: vec![world], screenshots: 3 }));
     }

@@ -1,29 +1,34 @@
-//! Mods, resource packs and shaders in separate tabs: what the pack installs,
-//! what the player added, and the Modrinth search for each of the three.
+//! Mods, resource packs and shaders in separate tabs: everything that is in
+//! the instance, whoever put it there, and the search on Modrinth and CurseForge.
 
-use eframe::egui::{self, Align, Layout};
+use std::path::PathBuf;
+
+use eframe::egui::{self, Align, Color32, Layout, Stroke};
 use launcher::{
     backend::Command,
-    mods::{IRIS_PROJECT, Kind, Lock, LockEntry},
+    mods::{IRIS_PROJECT, Kind, Lock, LockEntry, Source, pack_key, same_title},
     pack::PackModSource,
 };
 use schema::modrinth::ModrinthHit;
 
-use super::{App, model::Search, picture, progress, segmented, tag};
+use super::{App, instances::danger_button, model::Search, picture, play, progress, segmented_where, tag};
 use crate::theme;
 
 /// The side of the picture on a row of the installed list, and on a search hit.
-const INSTALLED_ICON: f32 = 28.0;
+const INSTALLED_ICON: f32 = 40.0;
 const HIT_ICON: f32 = 40.0;
+const ROW_HEIGHT: f32 = 48.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Installed,
-    Modrinth,
+    Browse(Source),
 }
 
 /// How each kind is called on this screen.
 struct Words {
+    one: &'static str,
+    many: &'static str,
     /// "Nenhuma textura ainda."
     none_yet: &'static str,
     search_hint: &'static str,
@@ -38,40 +43,65 @@ struct Words {
 fn words(kind: Kind) -> Words {
     match kind {
         Kind::Mod => Words {
-            none_yet: "Nenhum mod ainda.",
+            one: "mod",
+            many: "mods",
+            none_yet: "Nenhum mod ainda. Procure um ou arraste o arquivo para cá.",
             search_hint: "Buscar mod, tipo \"sodium\" ou \"minimapa\"…",
             search_rule: "Só aparecem mods de Fabric que têm versão para o Minecraft",
             have: "já está no jogo",
             turn_on: None,
         },
         Kind::Resourcepack => Words {
-            none_yet: "Nenhuma textura ainda. Procure uma em Buscar no Modrinth.",
+            one: "textura",
+            many: "texturas",
+            none_yet: "Nenhuma textura ainda. Procure uma ou arraste o arquivo para cá.",
             search_hint: "Buscar textura, tipo \"faithful\" ou \"32x\"…",
             search_rule: "Só aparecem texturas que têm versão para o Minecraft",
             have: "já está na sua lista",
-            turn_on: Some("O launcher baixa a textura para a pasta do jogo. Para usar, ative no jogo em Opções › Pacotes de recursos."),
+            turn_on: Some("Para usar, ative no jogo em Opções › Pacotes de recursos."),
         },
         Kind::Shader => Words {
-            none_yet: "Nenhum shader ainda. Procure um em Buscar no Modrinth.",
+            one: "shader",
+            many: "shaders",
+            none_yet: "Nenhum shader ainda. Procure um ou arraste o arquivo para cá.",
             search_hint: "Buscar shader, tipo \"complementary\" ou \"bsl\"…",
-            search_rule: "Só aparecem shaders feitos para o Iris que têm versão para o Minecraft",
+            search_rule: "Só aparecem shaders que têm versão para o Minecraft",
             have: "já está na sua lista",
-            turn_on: Some(
-                "O launcher baixa o shader e instala o Iris, o mod que desenha shaders. Para usar, escolha no jogo em Opções › Configurações de vídeo › Pacotes de shaders.",
-            ),
+            turn_on: Some("Para usar, escolha no jogo em Opções › Configurações de vídeo › Pacotes de shaders."),
         },
     }
 }
 
-/// What [`view_switch`] offers for `kind`.
-pub fn views(kind: Kind) -> [(View, &'static str); 2] {
+/// Where files of the player's own come in, beside the sites.
+const IMPORT: &str = "Importar";
+
+/// What [`view_switch`] offers for `kind`; `None` is [`IMPORT`], which opens
+/// the system's window instead of a view. A published build without the
+/// CurseForge key does not offer it.
+pub fn views(app: &App, kind: Kind) -> Vec<(Option<View>, &'static str)> {
     let installed = if kind == Kind::Resourcepack { "Instaladas" } else { "Instalados" };
-    [(View::Installed, installed), (View::Modrinth, "Buscar no Modrinth")]
+    let mut views = vec![(Some(View::Installed), installed), (Some(View::Browse(Source::Modrinth)), "Modrinth")];
+    if app.curseforge || cfg!(debug_assertions) {
+        views.push((Some(View::Browse(Source::CurseForge)), "CurseForge"));
+    }
+    views.push((None, IMPORT));
+    views
 }
 
-/// The choice between what is installed and the Modrinth search.
+/// The choice between what is installed, each search and a file of the player's.
 pub fn view_switch(app: &mut App, ui: &mut egui::Ui, kind: Kind) {
-    segmented(ui, &mut app.mods_view, &views(kind));
+    let views = views(app, kind);
+    let can_import = app.model.idle() && app.model.current().is_some();
+    let mut chosen = Some(app.mods_view);
+    segmented_where(ui, &mut chosen, &views, |view| view.is_some() || can_import);
+    match chosen {
+        Some(view) => app.mods_view = view,
+        None => {
+            // What comes in shows up in the installed list.
+            app.mods_view = View::Installed;
+            app.pick_files(kind);
+        },
+    }
 }
 
 /// Everything under the title: what is installed of `kind` in the selected
@@ -82,6 +112,12 @@ pub fn content(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
         app.search_text.clear();
         app.model.search = Search { kind, ..Search::default() };
     }
+    // The other site gets the same words.
+    if let View::Browse(source) = app.mods_view
+        && app.model.search.source != source
+    {
+        app.model.search = Search { source, kind, ..Search::default() };
+    }
 
     if app.model.preparing {
         progress(ui, &app.model);
@@ -89,23 +125,15 @@ pub fn content(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
     egui::ScrollArea::vertical().id_salt(kind).auto_shrink(false).show(ui, |ui| {
         match app.mods_view {
             View::Installed => installed(app, ui, kind, &mut asked),
-            View::Modrinth => search(app, ui, kind, &mut asked),
+            View::Browse(Source::CurseForge) if !app.curseforge => {
+                let missing = "A busca no CurseForge precisa da chave da API deles. Defina SCREEN_CURSEFORGE_KEY e abra o launcher de novo.";
+                ui.add(egui::Label::new(theme::muted(missing, 14.0)).wrap());
+            },
+            View::Browse(source) => search(app, ui, source, kind, &mut asked),
         }
         ui.add_space(14.0);
     });
     asked
-}
-
-/// One item: its picture, name and a detail on the left, whatever fits the case on the right.
-fn row(ui: &mut egui::Ui, first: bool, icon: Option<&egui::TextureHandle>, title: &str, detail: &str, right: impl FnOnce(&mut egui::Ui)) {
-    if !first {
-        ui.separator();
-    }
-    ui.horizontal(|ui| {
-        ui.set_min_height(30.0);
-        picture(ui, INSTALLED_ICON, icon, title);
-        name_line(ui, title, detail, right);
-    });
 }
 
 /// The rest of a line: a name and a detail on the left, `right` at the far
@@ -121,41 +149,185 @@ pub fn name_line(ui: &mut egui::Ui, title: &str, detail: &str, right: impl FnOnc
     });
 }
 
-/// What the player added of `kind`, one row each with its "Remover".
-/// Returns the project to remove, if that was asked.
-fn extras(ui: &mut egui::Ui, first: &mut bool, app: &App, kind: Kind) -> Option<String> {
-    let idle = app.model.idle();
-    let lock = app.model.lock.as_ref();
-    let of_kind = |entries: &'_ [LockEntry], project: &str| entries.iter().find(|entry| entry.kind == kind && entry.project_id == project).cloned();
-    let yours = format!("já existe um arquivo seu com esse nome em {}/, fiquei com o seu", kind.folder());
-    let mut remove = None;
+/// Something in the instance, as its row shows it.
+struct Row {
+    item: Item,
+    title: String,
+    detail: String,
+    on: bool,
+}
 
-    for extra in app.model.extras().of(kind) {
-        let entry = lock.and_then(|lock| of_kind(&lock.entries, extra));
-        let conflict = lock.and_then(|lock| of_kind(&lock.conflicts, extra));
-        let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
-        let (title, detail) = match (&entry, &conflict) {
-            (Some(entry), _) => (entry.title.as_str(), entry.version_number.as_str()),
-            (None, Some(conflict)) => (conflict.title.as_str(), yours.as_str()),
-            (None, None) if skipped => (extra.as_str(), "sem versão para este Minecraft"),
-            (None, None) => (extra.as_str(), "entra na próxima vez que você jogar"),
+enum Item {
+    /// Installed by the launcher. `remove`: the project to take out, when
+    /// nothing else in the instance needs it.
+    Project { icon: String, key: String, remove: Option<String> },
+    /// The player's own file.
+    File { filename: String },
+}
+
+/// What was clicked on a row.
+enum Click {
+    Toggle(bool),
+    Delete,
+}
+
+/// Everything of `kind` in the selected instance, in name order.
+fn rows(app: &App, kind: Kind) -> Vec<Row> {
+    let lock = app.model.lock.as_ref();
+    let extras = app.model.extras();
+    let mut rows = Vec::new();
+
+    for entry in lock.into_iter().flat_map(|lock| lock.of(kind)) {
+        let added = extras.of(kind).contains(&entry.project_id);
+        let of_the_pack = entry.from_pack && !entry.needed;
+        let why = match () {
+            () if added || of_the_pack => None,
+            () if entry.project_id == IRIS_PROJECT && !extras.shaders.is_empty() => Some("usado pelos shaders"),
+            () => Some("usado por outro mod"),
         };
-        row(ui, *first, app.icon_of(extra), title, detail, |ui| {
-            if ui.add_enabled(idle, egui::Button::new("Remover")).clicked() {
-                remove = Some(extra.clone());
-            }
+        rows.push(Row {
+            title: entry.title.clone(),
+            detail: joined(&entry.version_number, why),
+            on: !entry.disabled,
+            item: item(entry, added || of_the_pack),
         });
-        *first = false;
     }
-    remove
+
+    let conflicts = lock.into_iter().flat_map(|lock| &lock.conflicts).filter(|entry| entry.kind == kind);
+    for entry in conflicts {
+        let detail = format!("já existe um arquivo seu com esse nome em {}/, fiquei com o seu", kind.folder());
+        rows.push(Row { title: entry.title.clone(), detail, on: false, item: item(entry, true) });
+    }
+
+    // Asked for and not installed.
+    for extra in extras.of(kind) {
+        if lock.is_some_and(|lock| lock.entries.iter().chain(&lock.conflicts).any(|entry| entry.project_id == *extra)) {
+            continue;
+        }
+        let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
+        let detail = if skipped { "sem versão para este Minecraft" } else { "entra na próxima vez que você jogar" };
+        rows.push(waiting(extra, extra, extra, detail, !skipped && !extras.disabled.contains(extra)));
+    }
+    if lock.is_none() && kind == Kind::Mod {
+        let version = app.mc_version();
+        for wanted in app.pack.mods_for(&version) {
+            let key = pack_key(wanted);
+            if extras.removed.contains(&key) {
+                continue;
+            }
+            let icon = match &wanted.source {
+                PackModSource::Modrinth { modrinth, .. } => modrinth,
+                PackModSource::Url { .. } => &key,
+            };
+            rows.push(waiting(icon, &key, wanted.label(), "baixa na primeira vez que você jogar", !extras.disabled.contains(&key)));
+        }
+    }
+
+    for file in app.model.files.iter().filter(|file| file.kind == kind) {
+        rows.push(Row {
+            title: file.title.clone(),
+            detail: joined(&file.version, Some(&file.filename)),
+            on: !file.disabled,
+            item: Item::File { filename: file.filename.clone() },
+        });
+    }
+    rows.sort_by_cached_key(|row| row.title.to_lowercase());
+    rows
+}
+
+fn item(entry: &LockEntry, removable: bool) -> Item {
+    // What the pack hosts has the version in its id; its key does not.
+    let key = entry.key();
+    Item::Project { icon: entry.project_id.clone(), remove: removable.then(|| key.clone()), key }
+}
+
+fn waiting(icon: &str, key: &str, title: &str, detail: &str, on: bool) -> Row {
+    let item = Item::Project { icon: icon.into(), key: key.into(), remove: Some(key.into()) };
+    Row { item, title: title.into(), detail: detail.into(), on }
+}
+
+fn joined(version: &str, note: Option<&str>) -> String {
+    [Some(version), note].into_iter().flatten().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" · ")
+}
+
+/// One item: its picture, the name over a quiet line, a switch and a bin.
+/// `asking`: it is a file of the player's, about to be deleted for good.
+fn row(ui: &mut egui::Ui, idle: bool, icon: Option<&egui::TextureHandle>, row: &Row, asking: bool) -> Option<Click> {
+    let mut click = None;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::hover());
+
+    let mut right = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(Layout::right_to_left(Align::Center)));
+    if asking {
+        if right.add_enabled(idle, danger_button("Excluir")).clicked() {
+            click = Some(Click::Delete);
+        }
+    } else {
+        if let Item::Project { remove: Some(_), .. } | Item::File { .. } = row.item
+            && bin(&mut right, idle, &format!("Excluir {}", row.title))
+        {
+            click = Some(Click::Delete);
+        }
+        let mut on = row.on;
+        right.add_enabled_ui(idle, |ui| play::toggle(ui, &mut on, &format!("Usar {}", row.title)));
+        if on != row.on {
+            click = Some(Click::Toggle(on));
+        }
+    }
+
+    let room = rect.with_max_x(right.min_rect().left() - 10.0);
+    let mut left = ui.new_child(egui::UiBuilder::new().max_rect(room).layout(Layout::left_to_right(Align::Center)));
+    if !row.on {
+        left.set_opacity(0.45);
+    }
+    picture(&mut left, INSTALLED_ICON, icon, &row.title);
+    let text = left.available_rect_before_wrap();
+    let text = text.with_min_y(rect.top() + 4.0).with_max_y(rect.bottom());
+    let mut text = left.new_child(egui::UiBuilder::new().max_rect(text).layout(Layout::top_down(Align::Min)));
+    text.spacing_mut().item_spacing.y = 1.0;
+    text.add(egui::Label::new(theme::bold(&row.title, 14.5)).truncate());
+    let detail = if asking { "Apagar este arquivo? Não dá para desfazer." } else { &row.detail };
+    text.add(egui::Label::new(theme::muted(detail, 12.5)).truncate());
+    click
+}
+
+/// A bin that turns red under the pointer.
+pub(super) fn bin(ui: &mut egui::Ui, enabled: bool, label: &str) -> bool {
+    let sense = if enabled { egui::Sense::click() } else { egui::Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(32.0), sense);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    let hovered = enabled && response.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, 9.0, theme::faded(theme::BAD, 30));
+    }
+    let color = match (enabled, hovered) {
+        (true, true) => theme::BAD,
+        (true, false) => theme::MUTED,
+        (false, _) => theme::faded(theme::MUTED, 90),
+    };
+    paint_bin(ui.painter(), rect.center(), color);
+    response.on_hover_text("Excluir").clicked()
+}
+
+fn paint_bin(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    let at = |x: f32, y: f32| center + egui::vec2(x, y);
+    painter.line_segment([at(-6.5, -4.5), at(6.5, -4.5)], stroke);
+    painter.add(egui::Shape::line(vec![at(-2.5, -4.5), at(-2.5, -7.0), at(2.5, -7.0), at(2.5, -4.5)], stroke));
+    painter.add(egui::Shape::line(vec![at(-5.0, -4.5), at(-4.2, 7.0), at(4.2, 7.0), at(5.0, -4.5)], stroke));
+    for x in [-1.6, 1.6] {
+        painter.line_segment([at(x, -1.5), at(x, 4.0)], stroke);
+    }
 }
 
 fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>) {
     let idle = app.model.idle();
     let words = words(kind);
+    let rows = rows(app, kind);
+    let instance = app.model.current().map(|instance| instance.id.clone());
 
     ui.horizontal(|ui| {
-        ui.label(theme::bold(format!("No Minecraft {}", app.mc_version()), 18.0));
+        let name = if rows.len() == 1 { words.one } else { words.many };
+        ui.label(theme::muted(format!("{} {name}", rows.len()), 14.0));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let update = ui.add_enabled(idle, egui::Button::new("Buscar atualizações")).on_hover_text("Procura versões mais novas dos mods, das texturas e dos shaders.");
             if update.clicked() {
@@ -164,22 +336,62 @@ fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Comma
         });
     });
 
-    let mut remove = None;
+    let mut clicked = None;
     theme::card().show(ui, |ui| {
         ui.set_width(ui.available_width());
-        let mut first = true;
-        if kind == Kind::Mod {
-            pack_mods(ui, &mut first, app);
+        for (index, shown) in rows.iter().enumerate() {
+            if index > 0 {
+                ui.separator();
+            }
+            let (icon, asking) = match &shown.item {
+                Item::Project { icon, .. } => (app.icon_of(icon), false),
+                Item::File { filename } => (app.file_icons.get(&(kind, filename.clone())), app.deleting_file.as_ref() == Some(&(kind, filename.clone()))),
+            };
+            if let Some(click) = row(ui, idle, icon, shown, asking) {
+                clicked = Some((shown, click, asking));
+            }
         }
-        remove = extras(ui, &mut first, app, kind);
-        if kind == Kind::Mod {
-            needed_mods(ui, &mut first, app);
-        }
-        if first {
+        if rows.is_empty() {
             ui.label(theme::muted(words.none_yet, 14.0));
         }
     });
 
+    match clicked {
+        None => {
+            // A click anywhere else, or Esc, is a no.
+            if ui.input(|input| input.pointer.any_click() || input.key_pressed(egui::Key::Escape)) {
+                app.deleting_file = None;
+            }
+        },
+        Some((Row { item: Item::File { filename }, on, .. }, click, asking)) => {
+            app.deleting_file = None;
+            let filename = filename.clone();
+            match click {
+                Click::Toggle(enabled) => asked.push(Command::SetFileEnabled { kind, filename, enabled }),
+                Click::Delete if asking => asked.push(Command::DeleteFile { kind, filename, disabled: !on }),
+                Click::Delete => app.deleting_file = Some((kind, filename)),
+            }
+        },
+        Some((Row { item: Item::Project { key, remove, .. }, .. }, click, _)) => {
+            app.deleting_file = None;
+            match (click, remove) {
+                (Click::Toggle(enabled), _) => asked.push(Command::SetEnabled { project: key.clone(), enabled }),
+                (Click::Delete, Some(project)) => asked.push(Command::Remove { kind, project: project.clone() }),
+                (Click::Delete, None) => {},
+            }
+        },
+    }
+
+    let removed = if kind == Kind::Mod && app.covered() { app.model.extras().removed.len() } else { 0 };
+    if removed > 0 {
+        ui.horizontal(|ui| {
+            let said = if removed == 1 { "Você excluiu 1 mod que vem com a instância.".to_string() } else { format!("Você excluiu {removed} mods que vêm com a instância.") };
+            ui.label(theme::muted(said, 13.0));
+            if ui.add_enabled(idle, egui::Button::new(theme::text("Trazer de volta", 13.0)).frame(false)).clicked() {
+                asked.push(Command::RestoreMods);
+            }
+        });
+    }
     if let Some(turn_on) = words.turn_on {
         ui.add_space(4.0);
         ui.add(egui::Label::new(theme::muted(turn_on, 13.0)).wrap());
@@ -193,8 +405,13 @@ fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Comma
         ui.add(egui::Label::new(theme::text(warning, 13.0).color(theme::BAD)).wrap());
     }
 
-    if let Some(project) = remove {
-        asked.push(Command::Remove { kind, project });
+    let dropped: Vec<PathBuf> = ui.input(|input| input.raw.dropped_files.iter().map(|file| file.path().to_owned()).collect());
+    if let Some(instance) = instance
+        && !dropped.is_empty()
+        && idle
+        && !ui.ctx().memory(|memory| memory.top_modal_layer().is_some())
+    {
+        asked.push(Command::AddFiles { instance, kind, paths: dropped });
     }
 }
 
@@ -204,46 +421,16 @@ fn iris_is_missing(lock: Option<&Lock>, shaders: &[String]) -> bool {
     !shaders.is_empty() && lock.is_some_and(|lock| lock.skipped.iter().any(|skipped| skipped == IRIS_PROJECT))
 }
 
-/// The mods that come with the pack: nothing to remove here.
-fn pack_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
-    let yours = "já existe um arquivo seu com esse nome em mods/, fiquei com o seu";
-    let Some(lock) = app.model.lock.as_ref() else {
-        let version = app.mc_version();
-        for wanted in app.pack.mods_for(&version) {
-            let icon = match &wanted.source {
-                PackModSource::Modrinth { modrinth, .. } => app.icon_of(modrinth),
-                PackModSource::Url { .. } => Some(&app.art.mark),
-            };
-            row(ui, *first, icon, wanted.label(), "baixa na primeira vez que você jogar", |ui| tag(ui, "do pack", theme::PRIMARY));
-            *first = false;
-        }
-        return;
-    };
-    for entry in lock.of(Kind::Mod).filter(|entry| entry.from_pack) {
-        row(ui, *first, app.icon_of(&entry.project_id), &entry.title, &entry.version_number, |ui| tag(ui, "do pack", theme::PRIMARY));
-        *first = false;
-    }
-    for entry in lock.conflicts.iter().filter(|entry| entry.from_pack) {
-        row(ui, *first, app.icon_of(&entry.project_id), &entry.title, yours, |ui| tag(ui, "do pack", theme::PRIMARY));
-        *first = false;
-    }
+/// The same project, or the same mod from the other site.
+fn has(app: &App, kind: Kind, hit: &ModrinthHit) -> bool {
+    let title = hit.title.as_deref().unwrap_or_default();
+    let is_it = |entry: &LockEntry| *entry.project_id == *hit.project_id || entry.kind == kind && same_title(&entry.title, title);
+    app.model.extras().of(kind).iter().any(|extra| **extra == *hit.project_id)
+        || app.model.lock.as_ref().is_some_and(|lock| lock.entries.iter().chain(&lock.conflicts).any(is_it))
+        || app.model.files.iter().any(|file| file.kind == kind && same_title(&file.title, title))
 }
 
-/// Mods nobody asked for by name: what another mod needs, and Iris for the shaders.
-fn needed_mods(ui: &mut egui::Ui, first: &mut bool, app: &App) {
-    let Some(lock) = app.model.lock.as_ref() else {
-        return;
-    };
-    let extras = app.model.extras();
-    for entry in lock.of(Kind::Mod).filter(|entry| !entry.from_pack && !extras.mods.contains(&entry.project_id)) {
-        let for_shaders = entry.project_id == IRIS_PROJECT && !extras.shaders.is_empty();
-        let why = if for_shaders { "necessário para os shaders" } else { "necessário para outro mod" };
-        row(ui, *first, app.icon_of(&entry.project_id), &entry.title, &entry.version_number, |ui| tag(ui, why, theme::MUTED));
-        *first = false;
-    }
-}
-
-fn search(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>) {
+fn search(app: &mut App, ui: &mut egui::Ui, source: Source, kind: Kind, asked: &mut Vec<Command>) {
     let idle = app.model.idle();
     let words = words(kind);
     let mut submit = false;
@@ -279,11 +466,17 @@ fn search(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>
             ui.set_width(ui.available_width());
             for (index, hit) in found.hits.iter().enumerate() {
                 let id = hit.project_id.to_string();
-                let have = app.model.extras().of(kind).contains(&id)
-                    || app.model.lock.as_ref().is_some_and(|lock| lock.entries.iter().chain(&lock.conflicts).any(|entry| entry.project_id == id));
+                let have = has(app, kind, hit);
                 hit_row(ui, index == 0, app.icon_of(&id), hit, |ui| {
                     if have {
                         tag(ui, words.have, theme::GOOD);
+                    } else if let Some(page) = hit.page_only.as_deref() {
+                        let open = ui.button("Abrir site").on_hover_text("O autor só deixa baixar pelo site. Baixe lá e use Importar.");
+                        if open.clicked()
+                            && let Err(error) = open::that(page)
+                        {
+                            log::warn!("não consegui abrir o navegador: {error}");
+                        }
                     } else if ui.add_enabled(idle, egui::Button::new("Adicionar")).clicked() {
                         add = Some(id.clone());
                     }
@@ -299,11 +492,11 @@ fn search(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>
 
     if submit {
         let query = app.search_text.trim().to_string();
-        app.model.begin_search(kind, &query);
-        asked.push(Command::Search { kind, query, offset: 0 });
+        app.model.begin_search(source, kind, &query);
+        asked.push(Command::Search { source, kind, query, offset: 0 });
     }
     if more && let Some((query, offset)) = app.model.next_page() {
-        asked.push(Command::Search { kind, query, offset });
+        asked.push(Command::Search { source, kind, query, offset });
     }
     if let Some(project) = add {
         asked.push(Command::Add { kind, project });
@@ -334,8 +527,9 @@ fn hit_row(ui: &mut egui::Ui, first: bool, icon: Option<&egui::TextureHandle>, h
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use eframe::egui::accesskit::Role;
     use egui_kittest::{Harness, kittest::Queryable};
-    use launcher::{backend::Event, icons::IconRequest};
+    use launcher::{backend::Event, icons::IconRequest, local::LocalFile};
     use schema::modrinth::{ModrinthHit, ModrinthProjectType, ModrinthSearchResult};
 
     use super::*;
@@ -355,6 +549,7 @@ mod tests {
             url: "http://127.0.0.1:9/never".into(),
             from_pack: false,
             kind,
+            ..LockEntry::default()
         }
     }
 
@@ -386,6 +581,7 @@ mod tests {
             project_type: kind,
             downloads: 0,
             icon_url: None,
+            page_only: None,
             project_id: project.into(),
             author: "alguém".into(),
             display_categories: None,
@@ -396,25 +592,28 @@ mod tests {
     fn the_content_screens_say_which_instance_they_show() {
         let (mut harness, _) = content(|app| with_instances(app, &[instance("criativo", "Criativo", "1.20.1")]));
         text(&harness, "Criativo");
-        text(&harness, "No Minecraft 1.20.1");
+        text(&harness, "Fabric 1.20.1");
 
         app(&mut harness).instances_view = Inside(Content(Kind::Shader));
         harness.run_steps(2);
         text(&harness, "Criativo");
+        text(&harness, "0 shaders");
 
         let (harness, _) = content(|_| {});
         text(&harness, "Rede Screen");
-        text(&harness, "No Minecraft 1.21.11");
+        text(&harness, "Fabric 1.21.11");
     }
 
     #[test]
     fn an_instance_outside_the_pack_lists_no_pack_mods() {
         let (harness, _) = content(|app| with_instances(app, &[instance("criativo", "Criativo", "1.20.1")]));
-        assert_eq!(count(&harness, "do pack"), 0);
-        text(&harness, "Nenhum mod ainda.");
+        text(&harness, "0 mods");
+        text(&harness, "Nenhum mod ainda. Procure um ou arraste o arquivo para cá.");
 
         let (harness, _) = content(|_| {});
-        assert!(count(&harness, "do pack") > 0, "the network's instance gets them");
+        text(&harness, "3 mods");
+        text(&harness, "simple-voice-chat");
+        assert_eq!(count(&harness, "do pack"), 0, "nobody needs to know whose they are");
     }
 
     #[test]
@@ -429,7 +628,7 @@ mod tests {
         app(&mut harness).model.selected = Some("criativo".into());
         harness.run_steps(2);
         text(&harness, "m1");
-        button(&harness, "Remover");
+        button(&harness, "Excluir m1");
     }
 
     #[test]
@@ -443,18 +642,20 @@ mod tests {
         harness.run_steps(2);
         button(&harness, "Abrir").click();
         harness.run_steps(2);
-        assert!(count(&harness, "do pack") > 0, "the pack's mods open the screen");
+        button(&harness, "Mods").click();
+        harness.run_steps(2);
+        text(&harness, "simple-voice-chat");
         assert_eq!(count(&harness, "Opções › Pacotes de recursos"), 0);
 
         button(&harness, "Texturas").click();
         harness.run_steps(2);
         assert!(app(&mut harness).instances_view == Inside(Content(Kind::Resourcepack)));
-        text(&harness, "Nenhuma textura ainda. Procure uma em Buscar no Modrinth.");
+        text(&harness, "Nenhuma textura ainda. Procure uma ou arraste o arquivo para cá.");
         assert!(harness.query_by_label_contains("Opções › Pacotes de recursos").is_some());
 
         button(&harness, "Shaders").click();
         harness.run_steps(2);
-        text(&harness, "Nenhum shader ainda. Procure um em Buscar no Modrinth.");
+        text(&harness, "Nenhum shader ainda. Procure um ou arraste o arquivo para cá.");
         assert!(harness.query_by_label_contains("Pacotes de shaders").is_some());
     }
 
@@ -471,7 +672,7 @@ mod tests {
         assert_eq!(count(&harness, "Minimapa"), 0);
         assert!(asked.borrow().is_empty(), "the installed list asks for nothing by itself");
 
-        harness.get_all_by_label("Remover").next().expect("a button").click();
+        button(&harness, "Excluir Faithful 64x").click();
         harness.run_steps(2);
         assert!(matches!(&asked.borrow()[..], [Command::Remove { kind: Kind::Resourcepack, project }] if project == "r1"));
 
@@ -488,7 +689,9 @@ mod tests {
             current(app).extra_shaders = vec!["s1".into()];
             app.model.preparing = true;
         });
-        assert!(!is_enabled(&button(&harness, "Remover")));
+        assert!(!is_enabled(&button(&harness, "Excluir s1")));
+        assert!(!is_enabled(&harness.get_by_role_and_label(Role::Switch, "Usar s1")));
+        assert!(!is_enabled(&button(&harness, "Importar")));
         assert!(!is_enabled(&button(&harness, "Buscar atualizações")));
     }
 
@@ -499,13 +702,13 @@ mod tests {
             current(app).extra_shaders = vec!["s1".into()];
             app.model.lock = Some(iris());
         });
-        assert_eq!(count(&harness, "necessário para os shaders"), 1);
-        assert_eq!(count(&harness, "necessário para outro mod"), 1);
+        text(&harness, "1.0 · usado pelos shaders");
+        text(&harness, "1.0 · usado por outro mod");
+        assert_eq!(harness.query_all_by_label_contains("Excluir").count(), 0, "they would only come back");
 
         // Without shaders it is just a mod another mod brought in.
         let (harness, _) = content(|app| app.model.lock = Some(iris()));
-        assert_eq!(count(&harness, "necessário para os shaders"), 0);
-        assert_eq!(count(&harness, "necessário para outro mod"), 2);
+        assert_eq!(count(&harness, "1.0 · usado por outro mod"), 2);
     }
 
     #[test]
@@ -530,13 +733,13 @@ mod tests {
     fn the_search_asks_for_the_kind_on_screen_and_adds_to_its_list() {
         let (mut harness, asked) = content(|app| {
             app.instances_view = Inside(Content(Kind::Shader));
-            app.mods_view = View::Modrinth;
+            app.mods_view = View::Browse(Source::Modrinth);
         });
         assert!(
-            matches!(&asked.borrow()[..], [Command::Search { kind: Kind::Shader, query, offset: 0 }] if query.is_empty()),
+            matches!(&asked.borrow()[..], [Command::Search { source: Source::Modrinth, kind: Kind::Shader, query, offset: 0 }] if query.is_empty()),
             "the screen opens on the most downloaded shaders, asked for once"
         );
-        assert!(harness.query_by_label_contains("Só aparecem shaders feitos para o Iris").is_some());
+        assert!(harness.query_by_label_contains("Só aparecem shaders que têm versão").is_some());
         asked.borrow_mut().clear();
 
         let hits = [hit("s1", "Complementary", ModrinthProjectType::Shader), hit("s2", "BSL", ModrinthProjectType::Shader)];
@@ -544,9 +747,9 @@ mod tests {
         let app = app(&mut harness);
         current(app).extra_shaders = vec!["s2".into()];
         // A late answer about mods is not what this screen is showing.
-        app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result: result.clone() });
+        app.model.apply(Event::SearchResults { source: Source::Modrinth, kind: Kind::Mod, query: String::new(), offset: 0, result: result.clone() });
         assert!(app.model.search.hits.is_empty());
-        app.model.apply(Event::SearchResults { kind: Kind::Shader, query: String::new(), offset: 0, result });
+        app.model.apply(Event::SearchResults { source: Source::Modrinth, kind: Kind::Shader, query: String::new(), offset: 0, result });
         harness.run_steps(2);
 
         text(&harness, "Complementary");
@@ -559,16 +762,16 @@ mod tests {
     #[test]
     fn changing_kind_starts_the_search_over() {
         let (mut harness, asked) = content(|app| {
-            app.mods_view = View::Modrinth;
+            app.mods_view = View::Browse(Source::Modrinth);
             app.search_text = "sodium".into();
-            app.model.begin_search(Kind::Mod, "sodium");
+            app.model.begin_search(Source::Modrinth, Kind::Mod, "sodium");
         });
         assert!(asked.borrow().is_empty(), "a search already on its way is not asked for again");
 
         app(&mut harness).instances_view = Inside(Content(Kind::Resourcepack));
         harness.run_steps(2);
         assert!(app(&mut harness).search_text.is_empty());
-        assert!(matches!(&asked.borrow()[..], [Command::Search { kind: Kind::Resourcepack, query, offset: 0 }] if query.is_empty()));
+        assert!(matches!(&asked.borrow()[..], [Command::Search { source: Source::Modrinth, kind: Kind::Resourcepack, query, offset: 0 }] if query.is_empty()));
     }
 
     fn asked(requests: &[IconRequest]) -> Vec<(&str, Option<&str>)> {
@@ -638,15 +841,15 @@ mod tests {
     #[test]
     fn an_icon_arriving_does_not_move_the_list() {
         // `edge` is a line that starts at the card's outer left edge. The card's margin is 20
-        // and the spacing 10, so a name after a 40 px icon starts 70 px in, after a 28 px one 58.
-        for (view, title, edge, room) in [(View::Modrinth, "Complementary", "Só aparecem mods", 62.0), (View::Installed, "Minimapa", "No Minecraft 1.21.11", 50.0)] {
+        // and the spacing 10, so a name after a 40 px icon starts 70 px in, whichever the list.
+        for (view, title, edge, room) in [(View::Browse(Source::Modrinth), "Complementary", "Só aparecem mods", 62.0), (View::Installed, "Minimapa", "1 mod", 62.0)] {
             let (mut harness, _) = content(|app| {
                 app.mods_view = view;
                 current(app).extra_mods = vec!["m1".into()];
                 app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar")]));
-                app.model.begin_search(Kind::Mod, "");
+                app.model.begin_search(Source::Modrinth, Kind::Mod, "");
                 let result = ModrinthSearchResult { hits: [hit("s1", "Complementary", ModrinthProjectType::Mod)].into(), offset: 0, limit: 20, total_hits: 1 };
-                app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result });
+                app.model.apply(Event::SearchResults { source: Source::Modrinth, kind: Kind::Mod, query: String::new(), offset: 0, result });
             });
             let before = text(&harness, title).rect();
             let edge = harness.query_by_label_contains(edge).expect("the line over the card").rect().left();
@@ -664,12 +867,12 @@ mod tests {
     #[test]
     fn a_search_hit_has_its_text_beside_the_icon_and_its_button_inside_the_card() {
         let (harness, _) = content(|app| {
-            app.mods_view = View::Modrinth;
-            app.model.begin_search(Kind::Mod, "");
+            app.mods_view = View::Browse(Source::Modrinth);
+            app.model.begin_search(Source::Modrinth, Kind::Mod, "");
             let mut long = hit("s1", "Complementary", ModrinthProjectType::Mod);
             long.description = Some("uma descrição comprida ".repeat(20).into());
             let result = ModrinthSearchResult { hits: [long, hit("s2", "BSL", ModrinthProjectType::Mod)].into(), offset: 0, limit: 20, total_hits: 2 };
-            app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result });
+            app.model.apply(Event::SearchResults { source: Source::Modrinth, kind: Kind::Mod, query: String::new(), offset: 0, result });
         });
         let title = text(&harness, "Complementary").rect();
         let description = harness.query_by_label_contains("uma descrição comprida").expect("the description").rect();
@@ -708,13 +911,13 @@ mod tests {
     #[test]
     fn a_long_name_is_cut_and_leaves_the_add_buttons_in_the_card() {
         let harness = smallest_window(|app| {
-            app.mods_view = View::Modrinth;
-            app.model.begin_search(Kind::Mod, "");
+            app.mods_view = View::Browse(Source::Modrinth);
+            app.model.begin_search(Source::Modrinth, Kind::Mod, "");
             // As long as Modrinth lets a title and a user name be.
             let mut long = hit("s1", &"T".repeat(64), ModrinthProjectType::Mod);
             long.author = "a".repeat(39).into();
             let result = ModrinthSearchResult { hits: [long, hit("s2", "Sodium", ModrinthProjectType::Mod)].into(), offset: 0, limit: 20, total_hits: 2 };
-            app.model.apply(Event::SearchResults { kind: Kind::Mod, query: String::new(), offset: 0, result });
+            app.model.apply(Event::SearchResults { source: Source::Modrinth, kind: Kind::Mod, query: String::new(), offset: 0, result });
         });
         let buttons: Vec<egui::Rect> = harness.get_all_by_label("Adicionar").map(|node| node.rect()).collect();
         assert_eq!(buttons.len(), 2);
@@ -735,7 +938,7 @@ mod tests {
             app.model.lock = Some(installed);
         });
         let detail = harness.query_by_label_contains("já existe um arquivo seu").expect("the conflict").rect();
-        let buttons: Vec<egui::Rect> = harness.get_all_by_label("Remover").map(|node| node.rect()).collect();
+        let buttons: Vec<egui::Rect> = harness.get_all_by_label_contains("Excluir").map(|node| node.rect()).collect();
         assert_eq!(buttons.len(), 2);
         for button in &buttons {
             assert!(button.right() <= CARD_RIGHT, "the button ends at {}", button.right());
@@ -744,16 +947,96 @@ mod tests {
     }
 
     #[test]
-    fn the_name_and_the_button_of_a_row_sit_on_one_line() {
+    fn a_row_has_the_version_under_the_name_and_its_controls_in_the_middle() {
         let (harness, _) = content(|app| {
             current(app).extra_mods = vec!["m1".into()];
             app.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar")]));
         });
-        let name = text(&harness, "Minimapa").rect();
-        let version = text(&harness, "1.0").rect();
-        let remove = button(&harness, "Remover").rect();
-        assert!((name.center().y - remove.center().y).abs() <= 1.0, "{name:?} {remove:?}");
-        assert!((version.left() - name.right() - 10.0).abs() <= 1.0, "the detail follows the name: {name:?} {version:?}");
-        assert!(remove.left() > version.right());
+        let (name, version) = (text(&harness, "Minimapa").rect(), text(&harness, "1.0").rect());
+        let (switch, bin) = (harness.get_by_role_and_label(Role::Switch, "Usar Minimapa").rect(), button(&harness, "Excluir Minimapa").rect());
+        assert_eq!(version.left(), name.left());
+        assert!(version.top() >= name.bottom());
+        assert!((switch.center().y - bin.center().y).abs() <= 1.0, "{switch:?} {bin:?}");
+        assert!((name.top()..version.bottom()).contains(&bin.center().y));
+        assert!(version.right() < switch.left() && switch.right() <= bin.left());
+    }
+
+    #[test]
+    fn a_mod_of_the_pack_can_be_turned_off_and_deleted_like_any_other() {
+        let (mut harness, asked) = content(|app| {
+            let pack = LockEntry { from_pack: true, ..entry(Kind::Mod, "v1", "Simple Voice Chat", "voz.jar") };
+            app.model.lock = Some(lock(vec![pack]));
+        });
+        harness.get_by_role_and_label(Role::Switch, "Usar Simple Voice Chat").click();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::SetEnabled { project, enabled: false }] if project == "v1"), "{:?}", asked.borrow());
+        asked.borrow_mut().clear();
+
+        button(&harness, "Excluir Simple Voice Chat").click();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::Remove { kind: Kind::Mod, project }] if project == "v1"));
+        asked.borrow_mut().clear();
+
+        let app = app(&mut harness);
+        current(app).removed_mods = vec!["v1".into()];
+        app.model.lock = Some(lock(vec![]));
+        harness.run_steps(2);
+        button(&harness, "Trazer de volta").click();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::RestoreMods]));
+    }
+
+    fn own(filename: &str, title: &str, disabled: bool) -> LocalFile {
+        LocalFile { kind: Kind::Mod, filename: filename.into(), title: title.into(), version: "2.0".into(), disabled, icon: None }
+    }
+
+    #[test]
+    fn a_file_of_the_players_is_deleted_only_after_a_second_click() {
+        let (mut harness, asked) = content(|app| app.model.files = vec![own("mapa.jar", "Mapa", false), own("zoom.jar", "Zoom", true)]);
+        text(&harness, "2.0 · mapa.jar");
+        harness.get_by_role_and_label(Role::Switch, "Usar Zoom").click();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::SetFileEnabled { kind: Kind::Mod, filename, enabled: true }] if filename == "zoom.jar"));
+        asked.borrow_mut().clear();
+
+        button(&harness, "Excluir Mapa").click();
+        harness.run_steps(2);
+        text(&harness, "Apagar este arquivo? Não dá para desfazer.");
+        assert!(asked.borrow().is_empty());
+        text(&harness, "Zoom").click();
+        harness.run_steps(2);
+        assert_eq!(count(&harness, "Excluir"), 0, "a click elsewhere is a no");
+
+        button(&harness, "Excluir Mapa").click();
+        harness.run_steps(2);
+        button(&harness, "Excluir").click();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::DeleteFile { kind: Kind::Mod, filename, disabled: false }] if filename == "mapa.jar"));
+    }
+
+    #[test]
+    fn curseforge_is_searched_with_the_same_words_when_there_is_a_key() {
+        let (mut harness, asked) = content(|app| {
+            app.curseforge = false;
+            app.mods_view = View::Browse(Source::CurseForge);
+        });
+        assert!(harness.query_by_label_contains("precisa da chave").is_some());
+        assert!(asked.borrow().is_empty());
+
+        let shown = app(&mut harness);
+        shown.curseforge = true;
+        shown.search_text = "mapa".into();
+        harness.run_steps(2);
+        assert!(matches!(&asked.borrow()[..], [Command::Search { source: Source::CurseForge, kind: Kind::Mod, query, offset: 0 }] if query == "mapa"));
+
+        let mut held = hit("curseforge:1", "Preso", ModrinthProjectType::Mod);
+        held.page_only = Some("https://www.curseforge.com/x".into());
+        let hits = [held, hit("curseforge:2", "Sodium", ModrinthProjectType::Mod), hit("curseforge:3", "Livre", ModrinthProjectType::Mod)];
+        let shown = app(&mut harness);
+        shown.model.lock = Some(lock(vec![entry(Kind::Mod, "m1", "Sodium", "sodium.jar")]));
+        let result = ModrinthSearchResult { hits: hits.into(), offset: 0, limit: 20, total_hits: 3 };
+        shown.model.apply(Event::SearchResults { source: Source::CurseForge, kind: Kind::Mod, query: "mapa".into(), offset: 0, result });
+        harness.run_steps(2);
+        assert_eq!((count(&harness, "Abrir site"), count(&harness, "já está no jogo"), count(&harness, "Adicionar")), (1, 1, 1));
     }
 }

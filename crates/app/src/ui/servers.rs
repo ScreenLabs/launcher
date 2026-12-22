@@ -1,4 +1,4 @@
-mod motd;
+pub(super) mod motd;
 
 use std::cell::OnceCell;
 
@@ -11,26 +11,47 @@ use launcher::{
 };
 use uuid::Uuid;
 
-use super::{App, Tab, picture, play};
+use super::{App, picture, play};
 use crate::theme;
 
 #[derive(Default)]
 pub(super) struct List {
     request: Uuid,
-    query: String,
-    loading: bool,
-    failed: bool,
-    rows: Vec<Row>,
+    pub query: String,
+    pub loading: bool,
+    pub failed: bool,
+    pub rows: Vec<Row>,
     dialog: Option<Edit>,
     font: OnceCell<motd::Font>,
 }
 
-struct Row {
-    name: String,
-    address: String,
-    icon: Option<egui::TextureHandle>,
-    checking: bool,
-    status: Option<PingResult>,
+pub(super) struct Row {
+    pub name: String,
+    pub address: String,
+    pub icon: Option<egui::TextureHandle>,
+    pub checking: bool,
+    pub status: Option<PingResult>,
+}
+
+impl Row {
+    pub fn new(name: String, address: String) -> Row {
+        Row { name, address, icon: None, checking: true, status: None }
+    }
+
+    /// Takes the answer of a ping. `picture` names the server's picture.
+    pub fn answer(&mut self, ctx: &egui::Context, picture: String, status: &Option<PingResult>) {
+        self.checking = false;
+        self.status = status.clone();
+        if let Some(pixels) = self.status.as_mut().and_then(|status| status.icon.take()) {
+            let image = egui::ColorImage::from_rgba_unmultiplied([launcher::icons::SIDE; 2], &pixels);
+            self.icon = Some(ctx.load_texture(picture, image, egui::TextureOptions::NEAREST));
+        }
+    }
+
+    /// `query` in lower case, against the name and the address.
+    pub fn matches(&self, query: &str) -> bool {
+        self.name.to_lowercase().contains(query) || self.address.to_lowercase().contains(query)
+    }
 }
 
 impl List {
@@ -43,6 +64,17 @@ impl List {
         Command::LoadServers { instance: instance.id.clone(), request: self.request }
     }
 
+    /// Asks for `edit`, on the list as it is on screen.
+    pub fn edit(&mut self, instance: &Instance, edit: Edit) -> Command {
+        let expected = self.rows.iter().map(|row| (row.name.clone(), row.address.clone())).collect();
+        self.request = Uuid::new_v4();
+        self.loading = true;
+        if matches!(edit, Edit::Save { .. }) {
+            self.query.clear();
+        }
+        Command::EditServers { instance: instance.id.clone(), request: self.request, expected, edit }
+    }
+
     pub fn apply(&mut self, ctx: &egui::Context, event: &Event) {
         match event {
             Event::Servers { request, entries } if *request == self.request => {
@@ -51,37 +83,45 @@ impl List {
                 self.rows = entries
                     .iter()
                     .flatten()
-                    .map(|(name, address)| Row {
-                        name: name.clone(),
-                        address: address.clone(),
-                        icon: None,
-                        checking: true,
-                        status: None,
-                    })
+                    .map(|(name, address)| Row::new(name.clone(), address.clone()))
                     .collect();
             },
             Event::ServerPing { request, index, status } if *request == self.request => {
                 let Some(row) = self.rows.get_mut(*index) else { return };
-                row.checking = false;
-                row.status = status.clone();
-                if let Some(pixels) = row.status.as_mut().and_then(|s| s.icon.take()) {
-                    let image = egui::ColorImage::from_rgba_unmultiplied([launcher::icons::SIDE; 2], &pixels);
-                    row.icon = Some(ctx.load_texture(format!("server-{index}"), image, egui::TextureOptions::NEAREST));
-                }
+                row.answer(ctx, format!("server-{index}"), status);
             },
             _ => {},
         }
     }
 }
 
+fn busy(app: &App, instance: &Instance) -> bool {
+    app.model.preparing || app.model.games.iter().any(|game| game.instance == instance.id)
+}
+
+/// True when the list can be changed: read, and with no game that would write over it.
+pub(super) fn writable(app: &App, instance: &Instance) -> bool {
+    !busy(app, instance) && !app.servers.loading && !app.servers.failed
+}
+
+pub(super) fn ping_color(ping: u64) -> egui::Color32 {
+    if ping < 100 {
+        theme::GOOD
+    } else if ping < 200 {
+        theme::PRIMARY
+    } else {
+        theme::BAD
+    }
+}
+
 pub(super) fn show(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked: &mut Vec<Command>) {
-    let busy = app.model.preparing || app.model.games.iter().any(|game| game.instance == instance.id);
+    let (busy, writable) = (busy(app, instance), writable(app, instance));
     let account = match play::play_command(app) {
         Some(Command::Play { account, .. }) => Some(account),
         _ => None,
     };
     let list = &mut app.servers;
-    let writable = !busy && !list.loading && !list.failed;
+    let mut joined = false;
     let mut change = None;
     ui.horizontal(|ui| {
         let button_size = egui::vec2(108.0, 32.0);
@@ -111,7 +151,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked:
         egui::ScrollArea::vertical().id_salt(("servers", &instance.id)).auto_shrink(false).show(ui, |ui| {
             let mut found = false;
             for (index, row) in list.rows.iter().enumerate() {
-                if !row.name.to_lowercase().contains(&query) && !row.address.to_lowercase().contains(&query) {
+                if !row.matches(&query) {
                     continue;
                 }
                 found = true;
@@ -124,7 +164,7 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked:
                     Some(Action::Join) => {
                         if let Some(account) = account {
                             asked.push(Command::Join { account, instance: instance.id.clone(), address: row.address.clone() });
-                            app.tab = Tab::Play;
+                            joined = true;
                         }
                     },
                     Some(Action::Modify(edit @ Edit::Move { .. })) => change = Some(edit),
@@ -146,13 +186,10 @@ pub(super) fn show(app: &mut App, ui: &mut egui::Ui, instance: &Instance, asked:
         }
     }
     if let Some(edit) = change {
-        let expected = list.rows.iter().map(|row| (row.name.clone(), row.address.clone())).collect();
-        list.request = Uuid::new_v4();
-        list.loading = true;
-        if matches!(edit, Edit::Save { .. }) {
-            list.query.clear();
-        }
-        asked.push(Command::EditServers { instance: instance.id.clone(), request: list.request, expected, edit });
+        asked.push(list.edit(instance, edit));
+    }
+    if joined {
+        super::instances::show_log(app);
     }
 }
 
@@ -205,13 +242,7 @@ fn server_row(
                     };
                     if let Some(status) = &row.status {
                         let ping = status.latency_ms;
-                        let color = if ping < 100 {
-                            theme::GOOD
-                        } else if ping < 200 {
-                            theme::PRIMARY
-                        } else {
-                            theme::BAD
-                        };
+                        let color = ping_color(ping);
                         let stats = format!("{}/{}  ·  {ping} ms", status.online, status.max);
                         let size = ui.painter().layout_no_wrap(stats.clone(), egui::FontId::proportional(13.0), color).size();
                         room -= size.x + ui.spacing().item_spacing.x;
@@ -234,7 +265,7 @@ fn server_row(
                 let button_size = egui::vec2(controls, 32.0);
                 if ui
                     .add_enabled(ready, theme::primary_button("Entrar").min_size(button_size))
-                    .on_disabled_hover_text("Confira a conta e os jogos abertos na aba Jogar.")
+                    .on_disabled_hover_text("Confira a conta e os jogos abertos no Início.")
                     .clicked()
                 {
                     action = Some(Action::Join);

@@ -18,6 +18,7 @@ use image::{RgbaImage, imageops};
 use serde::Deserialize;
 
 use crate::{
+    curseforge::{self, CurseForge},
     dirs::Dirs,
     http::{self, DownloadError, part_path, sha1_bytes},
 };
@@ -124,7 +125,15 @@ pub async fn load(
         })
         .collect();
 
-    let unknown: Vec<usize> = wanted.iter().enumerate().filter(|(_, wanted)| wanted.url.is_none()).map(|(index, _)| index).collect();
+    let theirs: Vec<u64> = wanted.iter().filter(|wanted| wanted.url.is_none()).filter_map(|wanted| curseforge::id(&wanted.project)).collect();
+    if let Some(curseforge) = CurseForge::configured().filter(|_| !theirs.is_empty()) {
+        let mut pictures = curseforge.pictures(client, &theirs).await;
+        for wanted in wanted.iter_mut().filter(|wanted| wanted.url.is_none()) {
+            wanted.url = pictures.remove(&wanted.project);
+        }
+    }
+
+    let unknown: Vec<usize> = wanted.iter().enumerate().filter(|(_, wanted)| wanted.url.is_none() && curseforge::id(&wanted.project).is_none()).map(|(index, _)| index).collect();
     for question in unknown.chunks(PROJECTS_PER_QUESTION) {
         let asked: Vec<&str> = question.iter().map(|&index| wanted[index].project.as_str()).collect();
         let answer = match projects(client, modrinth, &asked).await {
@@ -141,7 +150,8 @@ pub async fn load(
     }
 
     let downloads = wanted.into_iter().filter_map(|wanted| {
-        let url = wanted.url.filter(|url| wanted.kept_url.as_ref() != Some(url) && url.starts_with(&modrinth.cdn))?;
+        let known = |url: &str| url.starts_with(&modrinth.cdn) || url.starts_with(curseforge::PICTURES);
+        let url = wanted.url.filter(|url| wanted.kept_url.as_ref() != Some(url) && known(url))?;
         Some((wanted.project, url))
     });
     futures_util::stream::iter(downloads)
@@ -454,7 +464,7 @@ mod tests {
         let client = http::client();
         let mut requests = vec![request("simple-voice-chat", None)];
         for (kind, query) in [(Kind::Mod, "sodium"), (Kind::Resourcepack, "faithful"), (Kind::Shader, "complementary")] {
-            let hits = mods::search(&client, kind, query, "1.21.11", 0).await.unwrap().hits;
+            let hits = mods::search(&client, mods::Source::Modrinth, kind, query, "1.21.11", 0).await.unwrap().hits;
             let hit = hits.first().expect("a hit");
             println!("{kind:?}: {} -> {:?}", hit.project_id, hit.icon_url);
             requests.push(request(&hit.project_id, hit.icon_url.as_deref()));

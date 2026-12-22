@@ -6,6 +6,40 @@ use launcher::dirs::Dirs;
 use schema::text_component::{FlatTextComponent, TextComponentStyle};
 use zip::ZipArchive;
 
+/// The message in the launcher's own letters, with the server's colours:
+/// its first two lines, without the spaces that centre them in the game.
+pub(in crate::ui) fn lines(description: &FlatTextComponent, size: f32) -> Vec<egui::text::LayoutJob> {
+    let mut found = Vec::new();
+    let mut start = 0;
+    for line in description.content.split('\n').take(2) {
+        let text = line.trim();
+        let from = start + (line.len() - line.trim_start().len());
+        start += line.len() + 1;
+        if text.is_empty() {
+            continue;
+        }
+        let mut job = egui::text::LayoutJob::default();
+        for (offset, c) in text.char_indices().take(256) {
+            let style = description.runs.iter().find(|run| run.range.contains(&(from + offset))).map(|run| &run.style);
+            let color = style.and_then(|style| style.colour).map_or(crate::theme::MUTED, |colour| {
+                let [_, r, g, b] = colour.to_be_bytes();
+                Color32::from_rgb(r, g, b)
+            });
+            let format = egui::TextFormat { font_id: egui::FontId::proportional(size), color, ..Default::default() };
+            // Letters of the same colour are one piece.
+            match job.sections.last_mut().filter(|last| last.format == format) {
+                Some(last) => {
+                    job.text.push(c);
+                    last.byte_range.end = job.text.len().into();
+                },
+                None => job.append(c.encode_utf8(&mut [0; 4]), 0.0, format),
+            }
+        }
+        found.push(job);
+    }
+    found
+}
+
 #[derive(Default)]
 pub(super) struct Font {
     pages: Vec<egui::TextureHandle>,

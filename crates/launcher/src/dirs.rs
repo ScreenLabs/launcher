@@ -78,6 +78,16 @@ impl Dirs {
         self.root.join("heads")
     }
 
+    /// The servers the player went into last.
+    pub fn recent_file(&self) -> PathBuf {
+        self.root.join("recent.json")
+    }
+
+    /// The skins the player has: the ones added and the ones already worn.
+    pub fn skins(&self) -> PathBuf {
+        self.root.join("skins")
+    }
+
     /// The icons of Modrinth projects, kept for a start without network.
     pub fn icons(&self) -> PathBuf {
         self.root.join("icons")

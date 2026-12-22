@@ -44,11 +44,20 @@ fn user_type(kind: AccountKind) -> &'static str {
     }
 }
 
+/// Where the game goes by itself as soon as it opens, on the versions that
+/// have Quick Play (1.20 on).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QuickPlay {
+    /// The address of a server.
+    Server(String),
+    /// A world, by its folder in `saves/`.
+    World(String),
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct LaunchOptions {
     pub memory_mb: u32,
-    /// Server to join as soon as the game opens.
-    pub quick_play: Option<String>,
+    pub quick_play: Option<QuickPlay>,
 }
 
 /// Everything after the `java` executable: JVM options, main class, game
@@ -61,7 +70,10 @@ pub fn build_args(
     options: &LaunchOptions,
 ) -> Vec<OsString> {
     let context = ArgumentContext {
-        rules: RuleContext { quick_play_multiplayer: options.quick_play.is_some() },
+        rules: RuleContext {
+            quick_play_multiplayer: matches!(options.quick_play, Some(QuickPlay::Server(_))),
+            quick_play_singleplayer: matches!(options.quick_play, Some(QuickPlay::World(_))),
+        },
         version,
         files,
         game_dir,
@@ -145,7 +157,14 @@ impl ArgumentContext<'_> {
             "assets_index_name" => OsStr::new(&self.files.asset_index),
             "user_type" => OsStr::new(user_type(self.session.kind)),
             "user_properties" => OsStr::new("{}"),
-            "quickPlayMultiplayer" => OsStr::new(self.options.quick_play.as_deref().unwrap_or_default()),
+            "quickPlayMultiplayer" => match &self.options.quick_play {
+                Some(QuickPlay::Server(address)) => OsStr::new(address),
+                _ => OsStr::new(""),
+            },
+            "quickPlaySingleplayer" => match &self.options.quick_play {
+                Some(QuickPlay::World(folder)) => OsStr::new(folder),
+                _ => OsStr::new(""),
+            },
             // Only used for telemetry.
             "clientid" | "auth_xuid" => OsStr::new(""),
             unknown => {
@@ -220,8 +239,12 @@ mod tests {
         assert_eq!(user_type(AccountKind::Offline), "legacy");
     }
 
-    fn args(root: &Path, game_dir: &Path, quick_play: Option<&str>) -> Vec<OsString> {
-        let options = LaunchOptions { memory_mb: 4096, quick_play: quick_play.map(str::to_string) };
+    fn args(root: &Path, game_dir: &Path, server: Option<&str>) -> Vec<OsString> {
+        args_into(root, game_dir, server.map(|address| QuickPlay::Server(address.into())))
+    }
+
+    fn args_into(root: &Path, game_dir: &Path, quick_play: Option<QuickPlay>) -> Vec<OsString> {
+        let options = LaunchOptions { memory_mb: 4096, quick_play };
         build_args(&merged_fixture(), &files(root), game_dir, &session(), &options)
     }
 
@@ -262,10 +285,15 @@ mod tests {
     }
 
     #[test]
-    fn quick_play_adds_multiplayer_arg() {
+    fn quick_play_adds_the_argument_of_where_it_goes() {
         let root = PathBuf::from("root");
         let with = args(&root, &root.join("game"), Some("redescreen.com"));
         assert_eq!(after(&with, "--quickPlayMultiplayer").unwrap(), "redescreen.com");
+        assert!(after(&with, "--quickPlaySingleplayer").is_none());
+
+        let world = args_into(&root, &root.join("game"), Some(QuickPlay::World("Mundo do João (1)".into())));
+        assert_eq!(after(&world, "--quickPlaySingleplayer").unwrap(), "Mundo do João (1)");
+        assert!(after(&world, "--quickPlayMultiplayer").is_none());
 
         let without = args(&root, &root.join("game"), None);
         assert!(!without.iter().any(|arg| arg.to_string_lossy().starts_with("--quickPlay")));

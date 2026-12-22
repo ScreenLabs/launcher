@@ -22,6 +22,18 @@ pub enum DownloadError {
     Json { url: String, source: serde_json::Error },
 }
 
+impl DownloadError {
+    /// Whether asking again may work: the network or the server had a bad
+    /// moment. A file that does not exist or a full disk stay as they are.
+    pub(crate) fn may_pass(&self) -> bool {
+        match self {
+            Self::Request { .. } | Self::HashMismatch { .. } => true,
+            Self::Status { status, .. } => status.is_server_error() || matches!(status.as_u16(), 408 | 429),
+            Self::Io { .. } | Self::Json { .. } => false,
+        }
+    }
+}
+
 /// What [`client`] makes, for code outside this crate to name.
 pub use reqwest::Client;
 
@@ -97,6 +109,16 @@ async fn fetch_to(client: &reqwest::Client, url: &str, part: &Path, sha1: Option
         }
     }
     Ok(())
+}
+
+/// The body of `url`, whole in memory: for something of a few megabytes.
+pub(crate) async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, DownloadError> {
+    let request_error = |source| DownloadError::Request { url: url.to_string(), source };
+    let response = client.get(url).send().await.map_err(request_error)?;
+    if !response.status().is_success() {
+        return Err(DownloadError::Status { url: url.to_string(), status: response.status() });
+    }
+    Ok(response.bytes().await.map_err(request_error)?.to_vec())
 }
 
 /// Downloads a small text resource, such as a `.sha1` file next to a jar.

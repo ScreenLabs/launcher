@@ -1,5 +1,5 @@
-//! The accounts: the menu behind the pill at the top right, the Settings
-//! card, and the nick field that creates an offline account.
+//! The accounts: the menu behind the pill at the top right, and the nick
+//! field that creates an offline account.
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, RectAlign, Sense, UiBuilder};
 use launcher::{
@@ -8,7 +8,7 @@ use launcher::{
 };
 use uuid::Uuid;
 
-use super::{App, Icon, Tab, model::Model, pill_frame, settings, tag};
+use super::{App, Icon, model::Model, pill_frame};
 use crate::theme;
 
 const MENU_WIDTH: f32 = 250.0;
@@ -61,10 +61,6 @@ fn menu_items(app: &mut App, ui: &mut egui::Ui) {
     }
     if ui.button("+ Conta offline").clicked() {
         app.open_offline_modal();
-        ui.close();
-    }
-    if ui.button("Gerenciar contas").clicked() {
-        app.tab = Tab::Settings;
         ui.close();
     }
 }
@@ -121,58 +117,6 @@ fn check_mark(ui: &mut egui::Ui, selected: bool) {
     let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(14.0), Sense::hover());
     if selected {
         Icon::Check.paint(ui.painter(), rect, theme::PRIMARY);
-    }
-}
-
-/// The "Contas" card of the Settings screen.
-pub fn settings_card(app: &mut App, ui: &mut egui::Ui) {
-    let rows = rows(&app.model);
-    let login_url = app.model.login_url.clone();
-    let preparing = app.model.preparing;
-    let mut remove = None;
-    let mut login = false;
-    let mut offline = false;
-    settings::section(ui, "Contas", "A conta marcada é a que o botão Jogar usa.", |_| {}, |ui| {
-        ui.add_space(4.0);
-        if rows.is_empty() {
-            ui.label(theme::muted("Nenhuma conta ainda.", 13.5));
-        }
-        for row in &rows {
-            ui.horizontal(|ui| {
-                check_mark(ui, row.selected);
-                ui.label(theme::bold(&row.name, 14.5));
-                if let Some(kind) = row.tag {
-                    tag(ui, kind.text(), kind.color());
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    // While a game is being prepared the backend refuses to
-                    // remove its account, and the window can't tell which one it is.
-                    let why = if preparing { "Espere o jogo terminar de abrir" } else { "Feche o jogo dessa conta primeiro" };
-                    let button =
-                        ui.add_enabled(!row.playing && !preparing, egui::Button::new("Remover")).on_disabled_hover_text(why);
-                    if button.clicked() {
-                        remove = Some(row.uuid);
-                    }
-                });
-            });
-        }
-        ui.separator();
-        if app.microsoft_login {
-            login = ui.button("Adicionar conta Microsoft").clicked();
-            if let Some(url) = &login_url {
-                ui.horizontal(|ui| login_link(ui, url));
-            }
-        }
-        offline = ui.button("Adicionar conta offline").clicked();
-    });
-    if offline {
-        app.open_offline_modal();
-    }
-    if let Some(uuid) = remove {
-        app.backend.send(Command::RemoveAccount(uuid));
-    }
-    if login {
-        app.backend.send(Command::Login);
     }
 }
 
@@ -367,6 +311,7 @@ mod tests {
     use launcher::accounts::Account;
 
     use super::*;
+    use crate::ui::Tab;
     use crate::ui::testing::{
         TestApp, app, button, click_at, count, cursor, game, harness, is_enabled, microsoft, nick_field, offline, press_at, release_at,
         step_until, text, window, with_accounts,
@@ -447,7 +392,6 @@ mod tests {
         assert_eq!(count(&harness, "entre de novo"), 1);
         button(&harness, "+ Conta Microsoft");
         button(&harness, "+ Conta offline");
-        button(&harness, "Gerenciar contas");
     }
 
     #[test]
@@ -459,29 +403,30 @@ mod tests {
         harness.run_steps(2);
         assert_eq!(count(&harness, "+ Conta Microsoft"), 0);
         button(&harness, "+ Conta offline");
-        button(&harness, "Gerenciar contas");
     }
 
     #[test]
     fn menu_with_no_account() {
         let mut harness = harness(menu_items, |_| {});
         harness.run_steps(2);
-        assert_eq!(harness.query_all_by_role(Role::Button).count(), 3);
+        assert_eq!(harness.query_all_by_role(Role::Button).count(), 2);
         button(&harness, "+ Conta Microsoft");
     }
 
     #[test]
-    fn the_pill_opens_the_menu() {
+    fn a_click_on_a_menu_items_text_counts() {
         let mut harness = harness(window, |_| {});
         harness.run_steps(2);
-        assert_eq!(count(&harness, "Gerenciar contas"), 0);
+        assert_eq!(count(&harness, "+ Conta offline"), 0);
         button(&harness, "Sem conta").click();
         harness.run_steps(2);
-        button(&harness, "Gerenciar contas").click();
+        // The items fill the menu's width: their text is at the left, not in the middle.
+        let rect = button(&harness, "+ Conta offline").rect();
+        click_at(&harness, egui::pos2(rect.left() + 20.0, rect.center().y));
         harness.run_steps(3);
-        assert!(app(&mut harness).tab == Tab::Settings);
-        assert_eq!(count(&harness, "Gerenciar contas"), 0, "the menu closed");
-        assert_eq!(count(&harness, "Contas"), 1);
+        assert!(app(&mut harness).offline_modal);
+        assert!(app(&mut harness).tab == Tab::Play, "the nick window opens where the player is");
+        assert_eq!(count(&harness, "+ Conta offline"), 0, "the menu closed");
     }
 
     /// How many nick fields are on screen and still empty.
@@ -582,42 +527,6 @@ mod tests {
     }
 
     #[test]
-    fn gerenciar_contas_opens_settings_without_the_nick_window() {
-        let mut harness = harness(window, |_| {});
-        harness.run_steps(2);
-        button(&harness, "Sem conta").click();
-        harness.run_steps(2);
-        button(&harness, "Gerenciar contas").click();
-        harness.run_steps(3);
-        assert!(app(&mut harness).tab == Tab::Settings);
-        assert!(!app(&mut harness).offline_modal);
-        assert_eq!(nick_fields(&harness), 0);
-    }
-
-    #[test]
-    fn settings_offer_the_login_link_while_the_page_is_open() {
-        let mut harness = harness(window, |app| {
-            app.tab = Tab::Settings;
-            with_accounts(app, &[offline("Alt_01")]);
-            app.model.login_url = Some("https://login.example/abc".into());
-        });
-        harness.run_steps(2);
-        button(&harness, "Adicionar conta Microsoft");
-        assert!(is_enabled(&button(&harness, "Copiar o link")));
-        assert_eq!(count(&harness, "Abri a página da Microsoft no navegador. É só terminar por lá!"), 1);
-    }
-
-    #[test]
-    fn settings_without_the_login_page_have_no_link() {
-        let mut harness = harness(window, |app| {
-            app.tab = Tab::Settings;
-            with_accounts(app, &[offline("Alt_01")]);
-        });
-        harness.run_steps(2);
-        assert_eq!(count(&harness, "Copiar o link"), 0);
-    }
-
-    #[test]
     fn picking_an_account_in_the_menu_selects_it() {
         let mut harness = harness(window, |app| {
             app.backend.send(Command::AddOffline("Alt_01".into()));
@@ -635,7 +544,7 @@ mod tests {
         let saved = app(&mut harness).saved_accounts();
         assert_eq!(saved.selected().map(|account| account.name.as_str()), Some("Alt_01"));
         harness.run_steps(3);
-        assert_eq!(count(&harness, "Gerenciar contas"), 0, "the menu closed");
+        assert_eq!(count(&harness, "+ Conta offline"), 0, "the menu closed");
     }
 
     /// Alt_01 and Alt_02 on the real backend, Alt_02 selected, and the menu open.
@@ -648,7 +557,7 @@ mod tests {
         harness.run_steps(2);
         button(&harness, "Alt_02").click();
         harness.run_steps(2);
-        assert_eq!(count(&harness, "Gerenciar contas"), 1, "the menu is open");
+        assert_eq!(count(&harness, "+ Conta offline"), 1, "the menu is open");
         harness
     }
 
@@ -662,7 +571,7 @@ mod tests {
         let saved = app(harness).saved_accounts();
         assert_eq!(saved.selected().map(|account| account.name.as_str()), Some("Alt_01"));
         harness.run_steps(3);
-        assert_eq!(count(harness, "Gerenciar contas"), 0, "the menu closed");
+        assert_eq!(count(harness, "+ Conta offline"), 0, "the menu closed");
     }
 
     #[test]
@@ -696,134 +605,8 @@ mod tests {
             assert_eq!(cursor(&harness), CursorIcon::PointingHand, "{name}: holding the button does not start selecting the text");
             release_at(&harness, pos);
             harness.run_steps(2);
-            assert_eq!(count(&harness, "Gerenciar contas"), 1, "{name}: the menu opened");
+            assert_eq!(count(&harness, "+ Conta offline"), 1, "{name}: the menu opened");
         }
-    }
-
-    #[test]
-    fn a_click_on_a_menu_items_text_counts() {
-        for item in ["+ Conta offline", "Gerenciar contas"] {
-            let mut harness = harness(window, |_| {});
-            harness.run_steps(2);
-            button(&harness, "Sem conta").click();
-            harness.run_steps(2);
-            // The items fill the menu's width: their text is at the left, not in the middle.
-            let rect = button(&harness, item).rect();
-            click_at(&harness, egui::pos2(rect.left() + 20.0, rect.center().y));
-            harness.run_steps(3);
-            // One opens the nick window where the player is, the other leads to Settings.
-            let offline = item == "+ Conta offline";
-            assert_eq!(app(&mut harness).offline_modal, offline, "{item}");
-            assert!(app(&mut harness).tab == if offline { Tab::Play } else { Tab::Settings }, "{item}");
-            assert_eq!(count(&harness, "Gerenciar contas"), 0, "{item}: the menu closed");
-        }
-    }
-
-    #[test]
-    fn settings_with_no_account() {
-        let mut harness = harness(window, |app| app.tab = Tab::Settings);
-        harness.run_steps(2);
-        assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
-        assert_eq!(count(&harness, "A conta marcada é a que o botão Jogar usa."), 1);
-        button(&harness, "Adicionar conta Microsoft");
-        // The nick is typed in its own window, not here.
-        assert!(is_enabled(&button(&harness, "Adicionar conta offline")));
-        assert_eq!(nick_fields(&harness), 0);
-        assert_eq!(count(&harness, "Remover"), 0);
-    }
-
-    #[test]
-    fn settings_with_no_account_and_no_microsoft_login() {
-        let mut harness = harness(window, |app| {
-            app.tab = Tab::Settings;
-            app.microsoft_login = false;
-        });
-        harness.run_steps(2);
-        assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
-        assert_eq!(count(&harness, "Adicionar conta Microsoft"), 0);
-        button(&harness, "Adicionar conta offline");
-    }
-
-    #[test]
-    fn settings_with_three_accounts() {
-        let mut harness = harness(window, |app| {
-            app.tab = Tab::Settings;
-            three_accounts(app);
-        });
-        harness.run_steps(2);
-        assert_eq!(count(&harness, "Nenhuma conta ainda."), 0);
-        assert_eq!(count(&harness, "offline"), 1);
-        assert_eq!(count(&harness, "entre de novo"), 1);
-        // The selected one is also in the pill.
-        for (name, times) in [("Alt_01", 2), ("Jogador", 1), ("Outro", 1)] {
-            assert_eq!(harness.query_all_by_role_and_label(Role::Label, name).count(), times, "{name}");
-        }
-        let removable: Vec<bool> = harness.query_all_by_role_and_label(Role::Button, "Remover").map(|node| is_enabled(&node)).collect();
-        assert_eq!(removable, [true, true, false], "the account with a game open can't be removed");
-        button(&harness, "Adicionar conta Microsoft");
-    }
-
-    #[test]
-    fn no_account_can_be_removed_while_a_game_opens() {
-        let mut harness = harness(window, |app| {
-            app.tab = Tab::Settings;
-            three_accounts(app);
-            app.model.preparing = true;
-        });
-        harness.run_steps(2);
-        let removable: Vec<bool> = harness.query_all_by_role_and_label(Role::Button, "Remover").map(|node| is_enabled(&node)).collect();
-        assert_eq!(removable, [false, false, false]);
-
-        let first = harness.query_all_by_role_and_label(Role::Button, "Remover").next().expect("a first row");
-        first.scroll_to_me();
-        harness.run_steps(3);
-        harness.query_all_by_role_and_label(Role::Button, "Remover").next().expect("a first row").hover();
-        // egui waits a moment before it shows a tooltip.
-        for _ in 0..40 {
-            harness.step();
-            std::thread::sleep(std::time::Duration::from_millis(25));
-        }
-        assert_eq!(count(&harness, "Espere o jogo terminar de abrir"), 1);
-    }
-
-    #[test]
-    fn settings_with_three_accounts_and_no_microsoft_login() {
-        let mut harness = harness(window, |app| {
-            app.tab = Tab::Settings;
-            app.microsoft_login = false;
-            three_accounts(app);
-        });
-        harness.run_steps(2);
-        assert_eq!(count(&harness, "Remover"), 3);
-        assert_eq!(count(&harness, "Adicionar conta Microsoft"), 0);
-    }
-
-    #[test]
-    fn adding_and_removing_an_offline_account_in_settings() {
-        let mut harness = harness(window, |app| app.tab = Tab::Settings);
-        harness.run_steps(2);
-        // The card is at the foot of the screen, under the fold.
-        button(&harness, "Adicionar conta offline").scroll_to_me();
-        harness.run_steps(3);
-        button(&harness, "Adicionar conta offline").click();
-        harness.run_steps(3);
-        assert!(app(&mut harness).tab == Tab::Settings);
-        assert!(nick_field(&harness).is_focused(), "the window opened over Settings, ready to type in");
-        nick_field(&harness).type_text("Alt_01");
-        harness.run_steps(2);
-        button(&harness, "Adicionar").click();
-        step_until(&mut harness, |app| app.model.accounts.accounts.len() == 1);
-        let saved = app(&mut harness).saved_accounts();
-        assert_eq!(saved.selected(), Some(&offline("Alt_01")));
-        assert_eq!(app(&mut harness).modal_nick, "");
-        assert!(!app(&mut harness).offline_modal);
-
-        harness.run_steps(2);
-        button(&harness, "Remover").click();
-        step_until(&mut harness, |app| app.model.accounts.accounts.is_empty());
-        assert_eq!(app(&mut harness).saved_accounts().accounts, []);
-        harness.run_steps(2);
-        assert_eq!(count(&harness, "Nenhuma conta ainda."), 1);
     }
 
     #[test]

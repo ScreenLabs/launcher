@@ -18,4 +18,9 @@ public interface ButtonHost {
      * aceso o tempo todo para quem usa o mouse.
      */
     boolean lit(AbstractWidget widget);
+
+    /** Desenha um botão. Uma tela do Péricles já se protege inteira; uma tela do jogo precisa proteger o botão. */
+    default void painting(Runnable paint) {
+        paint.run();
+    }
 }

@@ -298,8 +298,8 @@ Péricles. Ele troca o menu principal por uma vista do portal do Screen em
 tela cheia e traz recursos para usar durante o jogo. Por dentro o id continua
 `screen`, e os jars, `screen-<versão>.jar`.
 
-- **Jogar no Screen** conecta direto no servidor, com o pack de texturas do
-  servidor já aceito.
+- **Jogar no Screen** entra no servidor como quem clica nele na lista, com o pack
+  de texturas do servidor já aceito.
 - A contagem de jogadores dentro do botão de jogar é atualizada a cada 30 s.
 - Um jogador, Multijogador, Opções e Sair abrem as telas normais do jogo. O
   aviso de copyright da Mojang continua no rodapé e abre os créditos.
@@ -317,19 +317,24 @@ dentro do jar. O mod inclui as fontes, o logo e a imagem do portal.
 ### Recursos do Péricles
 
 O slime mora no menu, ao lado da skin: pisca, pula no clique e fala. A linha
-**Péricles, o mod** (ou Shift direito, durante o jogo) abre o painel que liga, desliga
-e ajusta o resto, em qualquer mundo ou servidor:
+**Péricles, o mod** abre o painel que liga, desliga e ajusta o resto, em qualquer
+mundo ou servidor. Durante o jogo ele abre pelo botão de mesmo nome no menu do Esc
+ou com Shift direito:
 
 | Recurso | Como usar | Começa |
 |---|---|---|
-| HUD | FPS, ping, coordenadas, armadura (com a durabilidade da ferramenta na mão), efeitos e teclas; **Arrumar** abre um editor para arrastar cada peça | desligado |
+| HUD | FPS, ping, coordenadas, armadura (com a durabilidade da ferramenta na mão), efeitos e teclas; **Editar** abre o editor, para arrastar cada peça e mudar as cores dela | desligado |
 | Zoom | segure C; a roda do mouse vai de 2x a 10x, a força aparece embaixo da mira e o mouse fica mais lento junto | ligado, 4x |
 | Aviso de chat | destaca o seu nick e toca um som quando alguém cita você; a sua própria mensagem e os avisos do jogo não contam | ligado |
 | Atalhos do Screen | segure o botão do meio do mouse no Screen, aponte e solte; soltar no meio ou Esc não manda nada. Um toque rápido continua escolhendo o bloco. **Editar** monta a roda | ligado |
 
 ![O painel do Péricles aberto dentro do jogo](docs/capturas/pericles-painel.png)
 
+![O botão do Péricles no menu do Esc](docs/capturas/pericles-esc.png)
+
 ![O HUD na tela](docs/capturas/pericles-hud.png)
+
+![As cores de uma peça no editor do HUD](docs/capturas/pericles-cores.png)
 
 ![A roda de atalhos do Screen](docs/capturas/pericles-roda.png)
 
@@ -338,6 +343,13 @@ e ajusta o resto, em qualquer mundo ou servidor:
 - A tecla do zoom e a dos atalhos são trocadas com um clique nelas, no painel,
   e aceitam botões do mouse. Também estão em Opções, Controles, na categoria
   **Péricles**.
+- Cada peça do HUD tem duas cores, como os números e as letras das coordenadas.
+  **Mudar as cores**, no editor, mostra uma paleta e aceita um código como
+  `#FF9F1A`. O botão **RGB** troca a cor parada por todas elas, correndo devagar numa
+  onda. Avisos continuam em amarelo e vermelho: ping alto, item quase
+  quebrando e efeito acabando.
+- O botão do menu do Esc fica embaixo dos botões do jogo. Sem espaço ali, vai para
+  um canto livre.
 - O HUD some com F1, com o F3 aberto e fora de um mundo. As coordenadas também
   somem quando o servidor pede para escondê-las do F3.
 - As escolhas ficam em `config/pericles.json`, na pasta da instância. Campo
@@ -418,9 +430,9 @@ Use o **JDK 25** para rodar o Gradle. Cada comando compila e testa uma versão.
 
 | Minecraft | Java do jogo | Comando dentro de `mod/` | Saída |
 |---|---|---|---|
-| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.4.1.jar` |
-| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.4.1.jar` |
-| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.4.1.jar` |
+| 1.21.11 | 21 | `./gradlew build` | `build/libs/screen-0.5.0.jar` |
+| 26.4 | 25 | `./gradlew "-Pmodern=26.4" build` | `build/26.4/libs/screen-mc26.4-0.5.0.jar` |
+| 26.4.1 | 25 | `./gradlew "-Pmodern=26.4.1" build` | `build/26.4.1/libs/screen-mc26.4.1-0.5.0.jar` |
 
 No PowerShell, use `.\gradlew.bat` e mantenha as aspas em volta de `-Pmodern=...`.
 Troque `build` por `runClient` para abrir um cliente de desenvolvimento com o mod
@@ -494,6 +506,10 @@ a versão não sai: a release daquela versão já existe.
 O download é feito sem login, e o repositório é público.
 
 ### O que foi e o que não foi provado
+
+Na 0.5.0, um roteiro automático mudou as cores das peças pela paleta, por código e com
+RGB, desfez, voltou ao padrão, abriu o painel pelo menu do Esc e voltou para ele, nas três
+versões, em 1280x720 e 640x480.
 
 Na 0.4.1, a queda no fim da entrada foi provocada de propósito num mundo local
 da 1.21.11 e da 26.4.1, e a conexão caiu; com a correção, a entrada terminou nas

@@ -9,6 +9,7 @@ import com.redescreen.mod.core.Paint;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.Util;
 
@@ -95,6 +96,15 @@ public abstract class StyledScreen extends ClientApi.GameScreen implements Butto
         if (focused >= 0 && focused < children().size() && minecraft.getLastInputType().isKeyboard()) setInitialFocus(children().get(focused));
     }
 
+    /** Um clique que monta a tela de novo deixaria o foco no botão que saiu, e o Enter ainda o apertaria. */
+    @Override
+    public boolean mouseClicked(MouseButtonEvent event, boolean doubled) {
+        boolean taken = super.mouseClicked(event, doubled);
+        if (getFocused() != null && !children().contains(getFocused())) setFocused(null);
+
+        return taken;
+    }
+
     protected final void guarded(String where, Runnable action) {
         ScreenMod.guarded(feature, where, action);
     }
@@ -114,9 +124,10 @@ public abstract class StyledScreen extends ClientApi.GameScreen implements Butto
         textures.clear();
     }
 
+    /** Aberta pelo menu do Esc, a tela mantém o jogo pausado como ele estava. */
     @Override
     public boolean isPauseScreen() {
-        return false;
+        return parent != null && parent.isPauseScreen();
     }
 
     @Override

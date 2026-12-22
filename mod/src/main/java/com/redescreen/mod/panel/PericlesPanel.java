@@ -124,7 +124,7 @@ public final class PericlesPanel extends StyledScreen {
         wheelLine = line(3, Feature.SHORTCUTS, Keys.SHORTCUTS, "atalhos", "no Screen");
         enabled(Feature.SHORTCUTS, button(layout.edit(), "Editar", Chrome.Look.QUIET, null, this::edit));
 
-        enabled(Feature.HUD, button(layout.arrange(), "Arrumar", Chrome.Look.QUIET, Icon.MOVE, this::arrange));
+        enabled(Feature.HUD, button(layout.arrange(), "Editar", Chrome.Look.QUIET, Icon.PALETTE, this::arrange));
         addRenderableWidget(button(layout.keys(), "Controles", Chrome.Look.QUIET, Icon.KEYBOARD,
                 () -> ClientApi.open(minecraft, new KeyBindsScreen(this, minecraft.options))));
         addRenderableWidget(button(layout.done(), "Pronto", Chrome.Look.PLAY, null, this::onClose));
@@ -220,7 +220,7 @@ public final class PericlesPanel extends StyledScreen {
         if (after + width(Fonts.Face.SMALL, tip) <= title.right())
             text(graphics, Fonts.Face.SMALL, tip, after, title.y() + (title.h() + 10) / 2 - 7, Paint.MUTED);
 
-        card(graphics, 0, Feature.HUD, Icon.HUD, "HUD na tela", null, "Escolha o que aparece no jogo");
+        card(graphics, 0, Feature.HUD, Icon.HUD, "HUD na tela", null, "Escolha as peças, o lugar e as cores");
         card(graphics, 1, Feature.ZOOM, Icon.ZOOM, "Zoom", zoomLine, "");
         card(graphics, 2, Feature.MENTION, Icon.BELL, "Aviso de chat", null, "Quando citarem o seu nick");
         card(graphics, 3, Feature.SHORTCUTS, Icon.COMPASS, "Atalhos do Screen", wheelLine, "");

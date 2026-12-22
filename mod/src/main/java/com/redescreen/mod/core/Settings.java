@@ -16,12 +16,14 @@ import java.util.Map;
  * à mão nunca derruba o jogo: cada campo ruim vira o padrão, e número fora da
  * faixa vira o limite mais perto.
  *
+ * @param looks     as cores que o jogador escolheu para cada peça do HUD
  * @param wheelSeen o jogador já usou a roda de atalhos, então não precisa mais da dica
  * @param wheel     os atalhos que o jogador montou, ou {@code null} para usar os do servidor
  */
 public record Settings(
         boolean hud,
         Map<HudItem, Spot> items,
+        Map<HudItem, Look> looks,
         boolean zoom,
         double zoomFactor,
         boolean mention,
@@ -39,7 +41,10 @@ public record Settings(
 
     private static final double DEFAULT_ZOOM = 4;
 
-    public static final Settings DEFAULT = new Settings(false, Map.of(), true, DEFAULT_ZOOM, true, true, true, false, null);
+    /** Como a cor que se mexe vai para o arquivo. */
+    private static final String RGB = "rgb";
+
+    public static final Settings DEFAULT = new Settings(false, Map.of(), Map.of(), true, DEFAULT_ZOOM, true, true, true, false, null);
 
     /** De onde se mede a distância de uma peça: da esquerda ou do topo, do meio, da direita ou de baixo. */
     public enum Side {
@@ -63,54 +68,101 @@ public record Settings(
         }
     }
 
-    /** Toda peça tem um lugar: a que faltar em {@code items} entra com o padrão. */
+    /** As cores de uma peça; {@code null} é a padrão, que muda junto com o mod, e {@link Rainbow#RGB} é a que se mexe. */
+    public record Look(Integer main, Integer detail) {
+
+        public static final Look PLAIN = new Look(null, null);
+
+        public Look {
+            main = clean(main);
+            detail = clean(detail);
+        }
+
+        private static Integer clean(Integer color) {
+            return color == null || color == Rainbow.RGB ? color : Integer.valueOf(Hex.opaque(color));
+        }
+
+        public Integer of(HudPart part) {
+            return part == HudPart.MAIN ? main : detail;
+        }
+
+        public Look with(HudPart part, Integer color) {
+            return part == HudPart.MAIN ? new Look(color, detail) : new Look(main, color);
+        }
+    }
+
+    /** Toda peça tem um lugar e uma cara: a que faltar entra com o padrão. */
     public Settings {
         Map<HudItem, Spot> all = new EnumMap<>(HudItem.class);
-        for (HudItem item : HudItem.values()) all.put(item, items.getOrDefault(item, item.start()));
+        Map<HudItem, Look> painted = new EnumMap<>(HudItem.class);
+        for (HudItem item : HudItem.values()) {
+            all.put(item, items.getOrDefault(item, item.start()));
+            painted.put(item, looks.getOrDefault(item, Look.PLAIN));
+        }
 
         items = Collections.unmodifiableMap(all);
+        looks = Collections.unmodifiableMap(painted);
         zoomFactor = clamp(zoomFactor, MIN_ZOOM, MAX_ZOOM, DEFAULT_ZOOM);
         wheel = wheel == null || wheel.isEmpty() ? null : List.copyOf(wheel);
     }
 
     public Settings withHud(boolean hud) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withItem(HudItem item, Spot spot) {
         Map<HudItem, Spot> changed = new EnumMap<>(items);
         changed.put(item, spot);
 
-        return new Settings(hud, changed, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, changed, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+    }
+
+    public Settings withLook(HudItem item, Look look) {
+        Map<HudItem, Look> changed = new EnumMap<>(looks);
+        changed.put(item, look);
+
+        return new Settings(hud, items, changed, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+    }
+
+    /** O lugar e as cores das peças como em {@code other}; o resto fica. */
+    public Settings withPiecesOf(Settings other) {
+        return new Settings(hud, other.items, other.looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+    }
+
+    /** A cor escolhida, que pode ser {@link Rainbow#RGB}, ou, sem escolha, a padrão da peça. */
+    public int color(HudItem item, HudPart part) {
+        Integer chosen = looks.get(item).of(part);
+
+        return chosen == null ? item.color(part) : chosen;
     }
 
     public Settings withZoom(boolean zoom) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withZoomFactor(double zoomFactor) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withMention(boolean mention) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withMentionSound(boolean mentionSound) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withShortcuts(boolean shortcuts) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withWheelSeen(boolean wheelSeen) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     /** {@code null} volta para os atalhos do servidor. */
     public Settings withWheel(List<Shortcut> wheel) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+        return new Settings(hud, items, looks, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public List<Shortcut> wheelOr(List<Shortcut> server) {
@@ -134,6 +186,7 @@ public record Settings(
         JsonObject mention = child(root, "mention");
 
         Map<HudItem, Spot> items = new EnumMap<>(HudItem.class);
+        Map<HudItem, Look> looks = new EnumMap<>(HudItem.class);
         for (HudItem item : HudItem.values()) {
             JsonObject place = child(places, item.id());
             Spot start = item.start();
@@ -143,11 +196,13 @@ public record Settings(
                     (int) number(place, "dx", start.dx),
                     side(place, "v", start.v),
                     (int) number(place, "dy", start.dy)));
+            looks.put(item, new Look(color(place, HudPart.MAIN), color(place, HudPart.DETAIL)));
         }
 
         return new Settings(
                 flag(hud, "on", DEFAULT.hud),
                 items,
+                looks,
                 flag(zoom, "on", DEFAULT.zoom),
                 number(zoom, "factor", DEFAULT_ZOOM),
                 flag(mention, "on", DEFAULT.mention),
@@ -166,6 +221,10 @@ public record Settings(
             place.addProperty("dx", spot.dx);
             place.addProperty("v", spot.v.id());
             place.addProperty("dy", spot.dy);
+            for (HudPart part : HudPart.values()) {
+                Integer color = looks.get(item).of(part);
+                if (color != null) place.addProperty(part.id(), color == Rainbow.RGB ? RGB : Hex.text(color));
+            }
             places.add(item.id(), place);
         });
 
@@ -220,6 +279,13 @@ public record Settings(
         if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) return fallback;
 
         return value.getAsBoolean();
+    }
+
+    private static Integer color(JsonObject parent, HudPart part) {
+        JsonElement value = parent.get(part.id());
+        if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) return null;
+
+        return RGB.equalsIgnoreCase(value.getAsString()) ? Integer.valueOf(Rainbow.RGB) : Hex.parse(value.getAsString());
     }
 
     private static Side side(JsonObject parent, String name, Side fallback) {

@@ -23,6 +23,33 @@ class SettingsTest {
     }
 
     @Test
+    void the_colors_of_a_piece_are_saved_apart_from_its_place() {
+        Settings painted = Settings.DEFAULT.withLook(HudItem.COORDS, Settings.Look.PLAIN.with(HudPart.MAIN, 0x00FF7A).with(HudPart.DETAIL, 0xFF102030));
+        assertEquals(0xFF00FF7A, painted.looks().get(HudItem.COORDS).of(HudPart.MAIN));
+        assertEquals(Settings.Look.PLAIN, painted.looks().get(HudItem.FPS));
+        assertEquals(painted, Settings.parse(painted.toJson()));
+        assertEquals(painted.looks(), painted.withItem(HudItem.COORDS, HudItem.COORDS.start().withOn(false)).withZoom(false).withHud(true).looks());
+        assertEquals(Settings.DEFAULT, painted.withLook(HudItem.COORDS, Settings.Look.PLAIN));
+    }
+
+    @Test
+    void the_moving_colors_are_saved_by_name() {
+        Settings painted = Settings.DEFAULT.withLook(HudItem.KEYS, Settings.Look.PLAIN.with(HudPart.DETAIL, Rainbow.RGB));
+        assertEquals(Rainbow.RGB, painted.color(HudItem.KEYS, HudPart.DETAIL));
+        assertTrue(painted.toJson().contains("\"detail\": \"rgb\""), painted.toJson());
+        assertEquals(painted, Settings.parse(painted.toJson()));
+        assertEquals(painted, Settings.parse(painted.toJson().replace("\"rgb\"", "\"RGB\"")));
+    }
+
+    @Test
+    void a_color_that_cannot_be_read_is_the_default_one() {
+        Settings read = Settings.parse("{\"hud\":{\"items\":{\"fps\":{\"color\":\"azul\",\"detail\":\"#0af\"},\"ping\":{\"color\":7,\"detail\":[]}}}}");
+        assertEquals(new Settings.Look(null, 0xFF00AAFF), read.looks().get(HudItem.FPS));
+        assertEquals(Settings.Look.PLAIN, read.looks().get(HudItem.PING));
+        assertFalse(Settings.DEFAULT.toJson().contains("color"), "sem escolha, nada vai para o arquivo");
+    }
+
+    @Test
     void broken_files_are_the_default() {
         for (String broken : new String[] { null, "", "{", "[]", "null", "{\"hud\":3,\"zoom\":[]}" })
             assertEquals(Settings.DEFAULT, Settings.parse(broken), broken);

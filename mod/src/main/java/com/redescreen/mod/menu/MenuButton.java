@@ -64,6 +64,10 @@ public final class MenuButton extends ClientApi.GameButton {
 
     @Override
     protected void paintButton(Frame graphics) {
+        host.painting(() -> paint(graphics));
+    }
+
+    private void paint(Frame graphics) {
         boolean lit = active && host.lit(this);
         int fade = active ? 0xFF000000 : 0x73000000;
 

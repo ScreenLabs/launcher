@@ -8,7 +8,6 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
     },
 };
 
@@ -27,21 +26,28 @@ use crate::{
     games::{GameId, GameInfo, Games},
     http,
     icons::{self, IconRequest, Modrinth},
-    install::{self, InstallError, Progress, ProgressUpdate},
+    install::{self, Progress, ProgressUpdate},
     instances::{self, Instance, InstanceError, Listed, World},
-    launch::{self, LaunchOptions, Session},
-    meta::{self, MetaError},
-    mods::{self, Kind, Lock, ModsError},
+    launch::{self, LaunchOptions, QuickPlay, Session},
+    loader::{self, Loader, LoaderError},
+    local::{self, LocalFile},
+    mods::{self, Kind, Lock, ModsError, Source},
     pack::{Pack, Published},
     ping::{self, PingResult},
+    recent::{self, Place, Recent},
     servers::{self, ServerListChange},
+    share::{self, Part},
     skins::{self, Mojang},
     update::{self, Outcome},
     versions::{self, Offered, Sources},
+    wardrobe::{self, Change, Services, Skin, Wardrobe, WardrobeError},
 };
 
+/// How many places the first screen shows.
+const RECENT: usize = 6;
+
 /// What a command that needs an instance says before there is one.
-const NO_INSTANCE: &str = "Ainda não há instância. Espere o launcher terminar de abrir.";
+const NO_INSTANCE: &str = "Nenhuma instância ainda. Crie uma para continuar.";
 
 #[derive(Clone, Debug)]
 pub enum Command {
@@ -53,50 +59,84 @@ pub enum Command {
     /// Find the head of that account's skin; answers with [`Event::Head`],
     /// first with the one kept from last time, then with a newer one if any.
     LoadHead(Uuid),
+    /// Ask what that Microsoft account wears and has; answers with
+    /// [`Event::Skins`] and [`Event::Wardrobe`].
+    LoadWardrobe(Uuid),
+    /// Change what that account wears, on Mojang's side. Same answers.
+    Wear { account: Uuid, change: Change },
+    /// Put skin files in the player's collection; answers with [`Event::Skins`].
+    AddSkins(Vec<PathBuf>),
+    /// Take a skin out of it. Same answer.
+    RemoveSkin(String),
     /// Find the icons of those Modrinth projects; answers with one
     /// [`Event::Icon`] per icon found, first the one kept from last time,
     /// then a newer one if any.
     LoadIcons(Vec<IconRequest>),
     /// Prepare everything and start a game for `account` in the selected
-    /// instance; `connect` joins the server right away, when the pack is
-    /// for that instance's version.
-    Play { account: Uuid, connect: bool },
+    /// instance, at the main menu.
+    Play { account: Uuid },
     /// Close that game. A game that is not open is nothing to do.
     Kill(GameId),
     /// Show what is installed in the selected instance, without touching the network.
     LoadMods,
     /// Look for newer builds of every mod and install them.
     RefreshMods,
-    Search { kind: Kind, query: String, offset: usize },
-    /// Put a Modrinth project of that kind in the selected instance, and install it.
+    Search { source: Source, kind: Kind, query: String, offset: usize },
+    /// Put a project of that kind in the selected instance, and install it.
     Add { kind: Kind, project: String },
+    /// Take a project out of the selected instance, one of the pack included.
     Remove { kind: Kind, project: String },
-    Ping,
+    /// Turn something the launcher installed on or off, by its [`mods::LockEntry::key`].
+    SetEnabled { project: String, enabled: bool },
+    /// Put back every mod of the pack the player removed.
+    RestoreMods,
+    /// Copy files of the player's into that instance.
+    AddFiles { instance: String, kind: Kind, paths: Vec<PathBuf> },
+    /// Turn a file of the player's own on or off, or delete it.
+    SetFileEnabled { kind: Kind, filename: String, enabled: bool },
+    DeleteFile { kind: Kind, filename: String, disabled: bool },
     /// Everything but the selected instance, which only the commands below change.
     SaveConfig(Config),
     /// Read the published pack again; answers with [`Event::Pack`] if it
-    /// changed. Either way the network is left with an instance: one is
-    /// made, and selected, when the pack is for no version of those there.
+    /// changed. The instances stay as they are.
     RefreshPack,
     /// Read the instances from disk again; answers with [`Event::Instances`].
     LoadInstances,
     /// Work on that instance, by the name of its folder.
     SelectInstance(String),
     /// A new instance for that Minecraft version, selected right away.
-    CreateInstance { name: String, minecraft: String },
+    CreateInstance { name: String, minecraft: String, loader: Loader },
+    /// Get the files of that Minecraft version in the background, so its
+    /// first game opens sooner. Says nothing: a game being opened takes over.
+    PreloadGame { minecraft: String, loader: Loader },
     RenameInstance { id: String, name: String },
     /// Memory for that instance's game; `None` goes back to the one in the settings.
     SetInstanceMemory { id: String, memory_mb: Option<u32> },
+    /// Java options for that instance's game, as typed.
+    SetInstanceFlags { id: String, jvm_args: String },
+    /// Open that instance with another loader, with the mods made for it.
+    SetInstanceLoader { id: String, loader: Loader },
     /// Delete that instance's folder, worlds and all.
     DeleteInstance(String),
+    /// Write the chosen parts of that instance to a file; answers with
+    /// [`Event::Exported`].
+    ExportInstance { id: String, parts: Vec<Part>, to: PathBuf },
+    /// Bring in an instance someone exported, selected right away; answers
+    /// with [`Event::Imported`].
+    ImportInstance(PathBuf),
     /// Ask which Minecraft versions an instance can be made for; answers
     /// with [`Event::Versions`].
     LoadVersions,
     /// List that instance's worlds; answers with [`Event::Worlds`].
     LoadWorlds(String),
     LoadServers { instance: String, request: Uuid },
+    /// Find where the player was last, in every instance; answers with
+    /// [`Event::Recent`] and one [`Event::ServerPing`] per server in it.
+    LoadRecent { request: Uuid },
     EditServers { instance: String, request: Uuid, expected: Vec<(String, String)>, edit: servers::Edit },
     Join { account: Uuid, instance: String, address: String },
+    /// Open the game straight into a world: `folder` is its folder in `saves/`.
+    PlayWorld { account: Uuid, instance: String, folder: String },
     /// Look for a newer launcher and put it where `exe`, the running
     /// executable, is. Answers with [`Event::Update`] when there is one.
     CheckUpdate { exe: PathBuf },
@@ -109,6 +149,11 @@ pub enum Event {
     Accounts { list: Accounts, expired: Vec<Uuid> },
     /// The head of an account's skin: 8 by 8 pixels, RGBA. `None`: it has none.
     Head { account: Uuid, pixels: Option<Vec<u8>> },
+    /// The player's collection of skins, sent whole whenever it changes.
+    Skins(Vec<Skin>),
+    /// What an account wears and has. `None`: Mojang did not say, and an
+    /// [`Event::Error`] says why.
+    Wardrobe { account: Uuid, found: Option<Wardrobe> },
     /// A project's icon: 64 by 64 pixels, RGBA. A project without one sends nothing.
     Icon { project: String, pixels: Vec<u8> },
     /// `Some`: the Microsoft page the player has to open to log in.
@@ -125,16 +170,23 @@ pub enum Event {
     /// launcher itself. Game lines come without the account token.
     Log { game: Option<GameId>, line: String },
     Error(String),
-    Server(Option<PingResult>),
     Servers { request: Uuid, entries: Option<Vec<(String, String)>> },
+    /// The latest first.
+    Recent { request: Uuid, places: Vec<Recent> },
     ServerPing { request: Uuid, index: usize, status: Option<PingResult> },
     Mods(Option<Lock>),
-    SearchResults { kind: Kind, query: String, offset: usize, result: ModrinthSearchResult },
+    /// The player's own files in the selected instance. Sent before the
+    /// [`Event::Mods`] they go with, and only when they changed.
+    Files(Vec<LocalFile>),
+    SearchResults { source: Source, kind: Kind, query: String, offset: usize, result: ModrinthSearchResult },
     /// The pack in effect changed: a newer one was published.
     Pack(Pack),
     /// Every instance as it is on disk, sent whole whenever one changes, and
     /// the one the launcher works on.
     Instances { list: Vec<Listed>, selected: Option<String> },
+    Exported { instance: String, to: PathBuf },
+    /// The instance that came in, by the name of its folder.
+    Imported(String),
     /// The Minecraft versions an instance can be made for.
     Versions(Vec<Offered>),
     Worlds { instance: String, worlds: Vec<World>, screenshots: usize },
@@ -147,9 +199,7 @@ pub enum LaunchError {
     #[error(transparent)]
     Account(#[from] AccountError),
     #[error(transparent)]
-    Meta(#[from] MetaError),
-    #[error(transparent)]
-    Install(#[from] InstallError),
+    Loader(#[from] LoaderError),
     #[error(transparent)]
     Mods(#[from] ModsError),
     #[error("{NO_INSTANCE}")]
@@ -164,6 +214,7 @@ pub struct Launched {
     pub child: tokio::process::Child,
     /// The instance the game runs in.
     pub instance: Instance,
+    pub loader_version: Option<String>,
     pub lock: Lock,
 }
 
@@ -189,6 +240,8 @@ pub struct Prepared {
     pub instance: Instance,
     pub version: schema::version::MinecraftVersion,
     pub files: install::GameFiles,
+    /// The version of Forge or NeoForge it got.
+    pub loader_version: Option<String>,
     /// The instance's game folder.
     pub folder: PathBuf,
     pub lock: Lock,
@@ -209,15 +262,22 @@ pub async fn prepare(
     progress: &Progress,
 ) -> Result<Prepared, LaunchError> {
     progress(ProgressUpdate { label: "Conferindo a versão", done: 0, total: 0 });
-    let version = meta::resolve_version(client, dirs, &instance.minecraft).await?;
-    let files = install::install_game(client, dirs, &version, config.java_path.as_deref(), progress).await?;
+    let kept = instance.loader_version.as_deref();
+    let ready = loader::prepare(client, dirs, &instance.minecraft, instance.loader, kept, config.java_path.as_deref(), progress).await?;
 
     let lock = prepare_instance(client, dirs, pack, instance, options_from, frozen, progress).await?;
-    Ok(Prepared { instance: instance.clone(), version, files, folder: dirs.instance(&instance.id), lock })
+    Ok(Prepared {
+        instance: instance.clone(),
+        version: ready.version,
+        files: ready.files,
+        loader_version: ready.loader_version,
+        folder: dirs.instance(&instance.id),
+        lock,
+    })
 }
 
 /// The instance's game folder: options, mods and the server list. The pack
-/// only goes into an instance of a version it lists: any other gets what
+/// only goes into a Fabric instance of a version it lists: any other gets what
 /// the player put there and its server list is left alone. With `frozen` a
 /// game is open in this instance and using the folder: on Windows its mod
 /// jars are locked, so nothing is resolved, downloaded, swapped or removed,
@@ -246,7 +306,7 @@ pub(crate) async fn prepare_instance(
 
     let lock = mods::sync(client, &folder, pack, instance.extras(), &instance.minecraft, false, progress).await?;
 
-    if pack.covers(&instance.minecraft) && instance.removed_server.as_ref() != Some(&pack.server.address) {
+    if instance.gets_pack(pack) && instance.removed_server.as_ref() != Some(&pack.server.address) {
         let servers_dat = folder.join("servers.dat");
         match servers::ensure_server(&servers_dat, &pack.server.name, &pack.server.address) {
             Ok(ServerListChange::SkippedUnreadable) => log::warn!("servers.dat ilegível; a lista de servidores ficou como estava"),
@@ -258,11 +318,18 @@ pub(crate) async fn prepare_instance(
 }
 
 /// How the game of `instance` is started: with its own memory when it has
-/// one, and joining the server only when the pack is for its version.
-pub fn launch_options(pack: &Pack, config: &Config, instance: &Instance, connect: bool) -> LaunchOptions {
+/// one, and at the main menu: it only goes into a server or a world when the
+/// player asks for that one.
+pub fn launch_options(config: &Config, instance: &Instance) -> LaunchOptions {
+    // Checked when typed: only a file changed by hand gets here wrong.
+    let jvm_args = launch::split_flags(&instance.jvm_args).unwrap_or_else(|error| {
+        log::warn!("as flags de {} ficaram de fora: {error}", instance.name);
+        Vec::new()
+    });
     LaunchOptions {
+        jvm_args,
         memory_mb: instance.memory_mb.unwrap_or(config.memory_mb),
-        quick_play: (connect && pack.covers(&instance.minecraft)).then(|| pack.server.address.clone()),
+        quick_play: None,
     }
 }
 
@@ -275,7 +342,7 @@ pub fn start(
     let args = launch::build_args(&prepared.version, &prepared.files, &prepared.folder, session, &options);
     let java = prepared.files.java;
     let child = launch::spawn(&java, args, &prepared.folder).map_err(|source| LaunchError::Spawn { java, source })?;
-    Ok(Launched { child, instance: prepared.instance, lock: prepared.lock })
+    Ok(Launched { child, instance: prepared.instance, loader_version: prepared.loader_version, lock: prepared.lock })
 }
 
 /// The whole road from "the player pressed play" to a running game.
@@ -364,15 +431,15 @@ struct Shared {
     dirs: Dirs,
     pack: Mutex<Pack>,
     published: Option<Published>,
-    /// Whether the published pack was asked for since the launcher opened,
-    /// whatever came of it. Until then the network's instance is not made:
-    /// the pack in effect may be about to change version.
-    pack_read: AtomicBool,
     config: Mutex<Config>,
     /// Held by whatever creates, changes or deletes an instance, so two of
     /// them never work from the same list. The instances themselves are not
     /// kept here: the list is what is on disk.
     instance_changes: Mutex<()>,
+    /// The preload going on, when there is one. Changed with `games` held.
+    preload: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    /// The files last sent with [`Event::Files`].
+    files: Mutex<Vec<LocalFile>>,
     accounts: Mutex<Accounts>,
     /// Accounts whose Microsoft session no longer works; cleared by logging in again.
     expired: Mutex<HashSet<Uuid>>,
@@ -387,8 +454,7 @@ struct Shared {
 
 impl Shared {
     /// What is on disk, with the game folders of older launchers turned
-    /// into instances. The network's own instance waits for the pack to be
-    /// read (see [`Shared::refresh_pack`]).
+    /// into instances. A new install has none until the player makes one.
     fn new(
         dirs: Dirs,
         pack: Pack,
@@ -412,9 +478,10 @@ impl Shared {
             dirs,
             pack: Mutex::new(pack),
             published,
-            pack_read: AtomicBool::new(false),
             config: Mutex::new(config),
             instance_changes: Mutex::new(()),
+            preload: Mutex::new(None),
+            files: Mutex::new(Vec::new()),
             accounts: Mutex::new(accounts),
             expired: Mutex::new(HashSet::new()),
             games: Mutex::new(Games::default()),
@@ -455,28 +522,12 @@ impl Shared {
         instances::selected(&list, self.config().selected_instance.as_deref()).cloned()
     }
 
-    /// The instance a command from the window is for. With every folder
-    /// gone (removed by hand with the launcher open) the network gets its
-    /// instance again first, so "there is none yet" is only ever said while
-    /// the launcher is still opening.
-    fn current_or_restored(&self) -> Option<Instance> {
-        self.current().or_else(|| {
-            if !self.pack_read.load(Ordering::Relaxed) {
-                return None;
-            }
-            self.ensure_network();
-            self.current()
-        })
-    }
-
     /// The instance a preparation works on, read once the pack was: the one
-    /// selected when the player asked (`asked`), not one opened since; the
-    /// network's when reading the pack had it `made`; and the one the
-    /// launcher works on now when the one asked for is gone.
-    fn target(&self, asked: Option<String>, made: Option<String>) -> Option<Instance> {
+    /// selected when the player asked (`asked`), not one opened since; and
+    /// the one the launcher works on now when the one asked for is gone.
+    fn target(&self, asked: Option<String>) -> Option<Instance> {
         let list = instances::list(&self.dirs);
-        let wanted = made.or(asked);
-        let found = list.iter().find(|instance| Some(&instance.id) == wanted.as_ref());
+        let found = list.iter().find(|instance| Some(&instance.id) == asked.as_ref());
         found.or_else(|| instances::selected(&list, self.config().selected_instance.as_deref())).cloned()
     }
 
@@ -489,8 +540,53 @@ impl Shared {
         let config = self.config.lock().unwrap();
         let selected = instances::selected(&list, config.selected_instance.as_deref());
         if selected.is_some_and(|selected| selected.id == instance) {
-            self.emit(Event::Mods(Some(lock)));
+            self.emit_installed(Some(instance), Some(lock));
         }
+    }
+
+    fn emit_installed(&self, instance: Option<&str>, lock: Option<Lock>) {
+        let files = instance.map(|instance| local::list(&self.dirs.instance(instance), lock.as_ref())).unwrap_or_default();
+        let mut sent = self.files.lock().unwrap();
+        if *sent != files {
+            sent.clone_from(&files);
+            self.emit(Event::Files(files));
+        }
+        self.emit(Event::Mods(lock));
+    }
+
+    /// Reads what is in the selected instance again and sends it.
+    fn load_installed(&self) {
+        let instance = self.current().map(|instance| instance.id);
+        let lock = instance.as_ref().and_then(|instance| Lock::load(&self.dirs.instance(instance)));
+        self.emit_installed(instance.as_deref(), lock);
+    }
+
+    /// Changes files of an instance (the selected one when `asked` is
+    /// `None`), unless a game or a preparation is using them, and tells the
+    /// window what is there now, whether it worked or not.
+    fn change_files(&self, asked: Option<String>, change: impl FnOnce(&Path) -> Result<(), String>) -> Option<String> {
+        let Some(id) = asked.or_else(|| self.current().map(|instance| instance.id)) else {
+            self.error(NO_INSTANCE);
+            return None;
+        };
+        let changed = {
+            // Held to the end, so nothing opens in the folder meanwhile.
+            let games = self.games.lock().unwrap();
+            if games.is_preparing() || games.running_in(&id) {
+                Err("Aguarde a preparação ou feche o jogo desta instância.".to_string())
+            } else if instances::load(&self.dirs, &id).is_none() {
+                Err(InstanceError::Missing.to_string())
+            } else {
+                change(&self.dirs.instance(&id))
+            }
+        };
+        let worked = changed.is_ok();
+        self.load_installed();
+        self.emit_instances();
+        if let Err(message) = changed {
+            self.error(message);
+        }
+        worked.then_some(id)
     }
 
     /// Sends the instances as they are on disk right now.
@@ -507,8 +603,7 @@ impl Shared {
     fn select(&self, id: Option<String>) {
         self.save_config(|config| config.selected_instance = id);
         self.emit_instances();
-        let lock = self.current().and_then(|instance| Lock::load(&self.dirs.instance(&instance.id)));
-        self.emit(Event::Mods(lock));
+        self.load_installed();
     }
 
     /// Changes one instance's file and tells the window. False, with the
@@ -536,61 +631,40 @@ impl Shared {
         }
     }
 
-    /// Puts a Modrinth project in the selected instance's list of that
-    /// kind, or takes it out. Answers with the instance it changed; `None`
+    /// Puts a project in the selected instance's list of that kind, or takes
+    /// it out; one of the pack's is written down as not wanted. Answers with the instance it changed; `None`
     /// when there is none to change.
     fn set_extra(&self, kind: Kind, project: &str, wanted: bool) -> Option<String> {
-        let Some(instance) = self.current_or_restored() else {
+        let Some(instance) = self.current() else {
             self.error(NO_INSTANCE);
             return None;
         };
+        let lock = Lock::load(&self.dirs.instance(&instance.id));
+        let names = [project.to_string()];
+        let entry = lock.as_ref().and_then(|lock| lock.entries.iter().chain(&lock.conflicts).find(|entry| entry.is_in(&names)));
+        let of_the_pack = entry.is_some_and(|entry| entry.from_pack && !entry.needed);
+        let is_it = |name: &String| name == project || entry.is_some_and(|entry| entry.is_in(std::slice::from_ref(name)));
         let changed = self.change_instance(&instance.id, |instance| {
             let extras = instance.extras_mut(kind);
+            let was_extra = extras.iter().any(|extra| extra == project);
             extras.retain(|extra| extra != project);
             if wanted {
                 extras.push(project.to_string());
+            }
+            // Added again, or gone: neither is a mod that is turned off.
+            instance.disabled.retain(|name| !is_it(name));
+            instance.removed_mods.retain(|name| !is_it(name));
+            if !wanted && kind == Kind::Mod && (of_the_pack || !was_extra) {
+                instance.removed_mods.push(project.to_string());
             }
         });
         changed.then_some(instance.id)
     }
 
-    /// Leaves the network with an instance to be played in: when the pack
-    /// in effect is for no version of the instances there, one is made for
-    /// its default version and selected. An older one stays as it is.
-    /// Answers with the one it made.
-    fn ensure_network(&self) -> Option<String> {
-        let pack = self.pack();
-        let made = {
-            let _changes = self.instance_changes.lock().unwrap();
-            let mut config = self.config();
-            instances::ensure_network(&self.dirs, &mut config, &pack)
-        };
-        match made {
-            Ok(None) => None,
-            Ok(Some(instance)) => {
-                log::info!("criei a instância {} ({}) para a rede", instance.name, instance.minecraft);
-                self.select(Some(instance.id.clone()));
-                Some(instance.id)
-            },
-            Err(error) => {
-                self.error(format!("Não consegui criar a instância da rede: {error}"));
-                None
-            },
-        }
-    }
-
     /// Reads the published pack and, when it is not the one in effect, puts
-    /// it in effect and tells the interface. Whatever came of it, the pack
-    /// in effect is then the one the network's instance is checked against;
-    /// answers with that instance when it had to be made.
-    async fn refresh_pack(&self) -> Option<String> {
-        self.fetch_pack().await;
-        self.pack_read.store(true, Ordering::Relaxed);
-        self.ensure_network()
-    }
-
-    /// Without a published pack, or without reaching it, nothing changes.
-    async fn fetch_pack(&self) {
+    /// it in effect and tells the interface. Without a published pack, or
+    /// without reaching it, nothing changes.
+    async fn refresh_pack(&self) {
         let Some(published) = &self.published else {
             return;
         };
@@ -737,18 +811,46 @@ impl Shared {
                     tokio::spawn(self.load_head(account));
                 }
             },
+            Command::LoadWardrobe(account) => {
+                self.emit(Event::Skins(wardrobe::collection(&self.dirs)));
+                tokio::spawn(self.wardrobe(account, None));
+            },
+            Command::Wear { account, change } => {
+                tokio::spawn(self.wardrobe(account, Some(change)));
+            },
+            Command::AddSkins(paths) => {
+                match wardrobe::add(&self.dirs, &paths) {
+                    Ok(refused) if refused.is_empty() => {},
+                    Ok(refused) => self.error(format!("Não é uma skin (PNG de 64 × 64 ou 64 × 32): {}", refused.join(", "))),
+                    Err(error) => self.error(WardrobeError::Io(error)),
+                }
+                self.emit(Event::Skins(wardrobe::collection(&self.dirs)));
+            },
+            Command::RemoveSkin(id) => {
+                if let Err(error) = wardrobe::remove(&self.dirs, &id) {
+                    self.error(format!("Não consegui excluir a skin: {error}"));
+                }
+                self.emit(Event::Skins(wardrobe::collection(&self.dirs)));
+            },
             Command::LoadIcons(requests) => {
                 tokio::spawn(async move {
                     let found = |project: &str, pixels: Vec<u8>| self.emit(Event::Icon { project: project.to_string(), pixels });
                     icons::load(&self.client, &self.dirs, &Modrinth::official(), requests, &found).await;
                 });
             },
-            Command::Play { account, connect } => {
-                let asked = self.current_or_restored().map(|instance| instance.id);
-                tokio::spawn(self.play(account, connect, asked, None));
+            Command::Play { account } => {
+                let asked = self.current().map(|instance| instance.id);
+                tokio::spawn(self.play(account, asked, None));
             },
             Command::Join { account, instance, address } => {
-                tokio::spawn(self.play(account, false, Some(instance), Some(address)));
+                tokio::spawn(self.play(account, Some(instance), Some(QuickPlay::Server(address))));
+            },
+            Command::PlayWorld { account, instance, folder } => {
+                if instances::has_world(&self.dirs, &instance, &folder) {
+                    tokio::spawn(self.play(account, Some(instance), Some(QuickPlay::World(folder))));
+                } else {
+                    self.error(format!("Não achei o mundo “{folder}” nesta instância."));
+                }
             },
             Command::Kill(id) => {
                 let kill = self.kills.lock().unwrap().get(&id).cloned();
@@ -757,31 +859,70 @@ impl Shared {
                 }
             },
             Command::LoadMods => {
-                let lock = self.current_or_restored().and_then(|instance| Lock::load(&self.dirs.instance(&instance.id)));
-                self.emit(Event::Mods(lock));
+                self.load_installed();
             },
             Command::RefreshMods => {
-                let asked = self.current_or_restored().map(|instance| instance.id);
-                tokio::spawn(self.sync_mods(true, asked));
+                let asked = self.current().map(|instance| instance.id);
+                tokio::spawn(self.sync_mods(true, asked, None));
             },
             Command::Add { kind, project } => {
                 if let Some(changed) = self.set_extra(kind, &project, true) {
-                    tokio::spawn(self.sync_mods(false, Some(changed)));
+                    tokio::spawn(self.sync_mods(false, Some(changed), None));
                 }
             },
             Command::Remove { kind, project } => {
                 if let Some(changed) = self.set_extra(kind, &project, false) {
-                    tokio::spawn(self.sync_mods(false, Some(changed)));
+                    tokio::spawn(self.sync_mods(false, Some(changed), None));
                 }
             },
-            Command::Search { kind, query, offset } => {
-                let Some(instance) = self.current_or_restored() else {
+            Command::SetEnabled { project, enabled } => {
+                let mut names = vec![project.clone()];
+                let changed = self.change_files(None, |folder| {
+                    let lock = mods::set_enabled(folder, &project, enabled).map_err(|error| error.to_string())?;
+                    let entry = lock.as_ref().and_then(|lock| lock.entries.iter().find(|entry| entry.key() == project));
+                    names.extend(entry.and_then(|entry| entry.slug.clone()));
+                    Ok(())
+                });
+                if let Some(id) = changed {
+                    self.change_instance(&id, |instance| {
+                        instance.disabled.retain(|name| !names.contains(name));
+                        if !enabled {
+                            instance.disabled.push(project);
+                        }
+                    });
+                }
+            },
+            Command::RestoreMods => {
+                let Some(instance) = self.current() else {
+                    self.error(NO_INSTANCE);
+                    return;
+                };
+                if self.change_instance(&instance.id, |instance| instance.removed_mods.clear()) {
+                    tokio::spawn(self.sync_mods(false, Some(instance.id), None));
+                }
+            },
+            Command::AddFiles { instance, kind, paths } => {
+                let loader = instances::load(&self.dirs, &instance).map(|instance| instance.loader).unwrap_or_default();
+                self.change_files(Some(instance), |folder| {
+                    // One that does not serve does not keep the others out.
+                    let refused: Vec<String> = paths.iter().filter_map(|path| local::add(folder, kind, loader, path).err()).map(|error| error.to_string()).collect();
+                    if refused.is_empty() { Ok(()) } else { Err(refused.join("\n")) }
+                });
+            },
+            Command::SetFileEnabled { kind, filename, enabled } => {
+                self.change_files(None, |folder| local::set_enabled(folder, kind, &filename, enabled).map_err(|error| error.to_string()));
+            },
+            Command::DeleteFile { kind, filename, disabled } => {
+                self.change_files(None, |folder| local::delete(folder, kind, &filename, disabled).map_err(|error| error.to_string()));
+            },
+            Command::Search { source, kind, query, offset } => {
+                let Some(instance) = self.current() else {
                     self.error(NO_INSTANCE);
                     return;
                 };
                 tokio::spawn(async move {
-                    match mods::search(&self.client, kind, &query, &instance.minecraft, offset).await {
-                        Ok(result) => self.emit(Event::SearchResults { kind, query, offset, result }),
+                    match mods::search(&self.client, source, kind, &query, &instance.minecraft, instance.loader, offset).await {
+                        Ok(result) => self.emit(Event::SearchResults { source, kind, query, offset, result }),
                         Err(error) => self.error(error),
                     }
                 });
@@ -813,7 +954,6 @@ impl Shared {
                 self.handle(Command::LoadServers { instance, request });
             },
             Command::LoadServers { instance, request } => {
-                use futures_util::{StreamExt, stream};
                 tokio::spawn(async move {
                     let path = self.dirs.instance(&instance).join("servers.dat");
                     let entries = match path.try_exists() {
@@ -821,19 +961,20 @@ impl Shared {
                         _ => servers::list_servers(&path),
                     };
                     self.emit(Event::Servers { request, entries: entries.clone() });
-                    let shared = &self;
-                    stream::iter(entries.unwrap_or_default().into_iter().enumerate())
-                        .for_each_concurrent(6, |(index, (_, address))| async move {
-                            let status = ping::ping(&address).await.ok();
-                            shared.emit(Event::ServerPing { request, index, status });
-                        })
-                        .await;
+                    let addresses = entries.unwrap_or_default().into_iter().map(|(_, address)| address);
+                    self.ping_all(request, addresses.enumerate()).await;
                 });
             },
-            Command::Ping => {
+            Command::LoadRecent { request } => {
                 tokio::spawn(async move {
-                    let result = ping::ping(&self.pack().server.address).await;
-                    self.emit(Event::Server(result.ok()));
+                    let dirs = self.dirs.clone();
+                    let places = tokio::task::spawn_blocking(move || recent::list(&dirs, RECENT)).await.unwrap_or_default();
+                    self.emit(Event::Recent { request, places: places.clone() });
+                    let servers = places.into_iter().enumerate().filter_map(|(index, recent)| match recent.place {
+                        Place::Server { address } => Some((index, address)),
+                        Place::World { .. } => None,
+                    });
+                    self.ping_all(request, servers).await;
                 });
             },
             Command::SaveConfig(config) => self.save_config(|current| {
@@ -847,7 +988,6 @@ impl Shared {
                 });
             },
             Command::LoadInstances => {
-                self.current_or_restored();
                 self.emit_instances();
             },
             Command::SelectInstance(id) => match instances::load(&self.dirs, &id) {
@@ -858,7 +998,7 @@ impl Shared {
                     self.emit_instances();
                 },
             },
-            Command::CreateInstance { name, minecraft } => {
+            Command::CreateInstance { name, minecraft, loader } => {
                 let known = versions::kept(&self.dirs, &self.pack());
                 if !known.iter().any(|offered| offered.minecraft == minecraft) {
                     self.error(format!("O launcher não conhece a versão {minecraft} do Minecraft."));
@@ -866,13 +1006,14 @@ impl Shared {
                 }
                 let created = {
                     let _changes = self.instance_changes.lock().unwrap();
-                    instances::create(&self.dirs, &name, &minecraft)
+                    instances::create(&self.dirs, &name, &minecraft, loader)
                 };
                 match created {
                     Ok(instance) => self.select(Some(instance.id)),
                     Err(error) => self.error(error),
                 }
             },
+            Command::PreloadGame { minecraft, loader } => self.preload(minecraft, loader),
             Command::RenameInstance { id, name } => {
                 let renamed = {
                     let _changes = self.instance_changes.lock().unwrap();
@@ -887,8 +1028,23 @@ impl Shared {
                 let memory_mb = memory_mb.map(|memory| memory.clamp(*instances::MEMORY_MB.start(), *instances::MEMORY_MB.end()));
                 self.change_instance(&id, |instance| instance.memory_mb = memory_mb);
             },
+            Command::SetInstanceFlags { id, jvm_args } => match launch::split_flags(&jvm_args) {
+                Ok(_) => {
+                    self.change_instance(&id, |instance| instance.jvm_args = jvm_args.trim().to_string());
+                },
+                Err(error) => self.error(error),
+            },
+            Command::SetInstanceLoader { id, loader } => {
+                tokio::spawn(self.sync_mods(false, Some(id), Some(loader)));
+            },
             Command::DeleteInstance(id) => {
                 tokio::spawn(self.delete_instance(id));
+            },
+            Command::ExportInstance { id, parts, to } => {
+                tokio::spawn(self.export_instance(id, parts, to));
+            },
+            Command::ImportInstance(from) => {
+                tokio::spawn(self.import_instance(from));
             },
             Command::LoadVersions => {
                 tokio::spawn(async move {
@@ -897,9 +1053,12 @@ impl Shared {
                 });
             },
             Command::LoadWorlds(instance) => {
-                let worlds = instances::worlds(&self.dirs, &instance);
-                let screenshots = instances::screenshots(&self.dirs, &instance);
-                self.emit(Event::Worlds { instance, worlds, screenshots });
+                // It opens a file or two of each world.
+                tokio::task::spawn_blocking(move || {
+                    let worlds = instances::worlds(&self.dirs, &instance);
+                    let screenshots = instances::screenshots(&self.dirs, &instance);
+                    self.emit(Event::Worlds { instance, worlds, screenshots });
+                });
             },
             Command::CheckUpdate { exe } => {
                 let Some(base) = update::source() else {
@@ -915,6 +1074,17 @@ impl Shared {
                 });
             },
         }
+    }
+
+    /// Pings servers, a few at a time; each answer goes out as it comes.
+    async fn ping_all(&self, request: Uuid, servers: impl Iterator<Item = (usize, String)>) {
+        use futures_util::{StreamExt, stream};
+        stream::iter(servers)
+            .for_each_concurrent(6, |(index, address)| async move {
+                let status = ping::ping(&address).await.ok();
+                self.emit(Event::ServerPing { request, index, status });
+            })
+            .await;
     }
 
     /// Shows the head kept from last time, then asks Mojang whether the skin
@@ -941,24 +1111,63 @@ impl Shared {
         }
     }
 
-    /// Installs, removes or updates mods outside of a launch, in the
-    /// instance that was selected when the player `asked`.
-    async fn sync_mods(self: Arc<Self>, refresh: bool, asked: Option<String>) {
-        let begun = {
-            let mut games = self.games.lock().unwrap();
-            let begun = games.begin_mods();
-            if begun.is_ok() {
-                self.emit(Event::Busy(true));
-            }
-            begun
+    /// Asks what a Microsoft account wears, changing it first when there is a
+    /// `change`.
+    async fn wardrobe(self: Arc<Self>, uuid: Uuid, change: Option<Change>) {
+        let account = self.accounts.lock().unwrap().get(uuid).filter(|account| account.kind == crate::accounts::AccountKind::Microsoft).cloned();
+        let Some(account) = account else {
+            self.error("Só uma conta Microsoft tem skin e capa próprias.");
+            return self.emit(Event::Wardrobe { account: uuid, found: None });
         };
-        if let Err(refusal) = begun {
-            self.error(refusal);
+        let services = Services::official();
+        let asked = async {
+            let session = account::session(&self.client, &account).await?;
+            match change {
+                Some(change) => wardrobe::wear(&self.client, &services, &self.dirs, &session, change).await,
+                None => wardrobe::load(&self.client, &services, &self.dirs, &session).await,
+            }
+        };
+        let found = match asked.await {
+            Ok(found) => {
+                // The face beside the account's name is of this skin.
+                if let Some(head) = found.worn.as_deref().and_then(skins::head_from_skin) {
+                    if let Err(error) = skins::store(&self.dirs, uuid, &head) {
+                        log::debug!("não consegui guardar a cabeça de {}: {error}", account.name);
+                    }
+                    self.emit(Event::Head { account: uuid, pixels: Some(head) });
+                }
+                Some(found.wardrobe)
+            },
+            Err(error) => {
+                if let WardrobeError::Account(AccountError::SessionExpired) = &error {
+                    self.expired.lock().unwrap().insert(uuid);
+                    self.emit_accounts();
+                }
+                self.error(error);
+                None
+            },
+        };
+        self.emit(Event::Skins(wardrobe::collection(&self.dirs)));
+        self.emit(Event::Wardrobe { account: uuid, found });
+    }
+
+    /// Installs, removes or updates mods outside of a launch, in the
+    /// instance that was selected when the player `asked`; with `switch`,
+    /// after that instance changes to that loader.
+    async fn sync_mods(self: Arc<Self>, refresh: bool, asked: Option<String>, switch: Option<Loader>) {
+        if !self.begin(Games::begin_mods) {
             return;
         }
-        let made = self.refresh_pack().await;
+        if let Some(id) = &asked {
+            if let Some(loader) = switch {
+                self.switch_loader(id, loader);
+            } else if refresh && instances::load(&self.dirs, id).is_some_and(|instance| instance.loader_version.is_some()) {
+                self.change_instance(id, |instance| instance.loader_version = None);
+            }
+        }
+        self.refresh_pack().await;
         let pack = self.pack();
-        match self.target(asked, made) {
+        match self.target(asked) {
             None => self.error(NO_INSTANCE),
             Some(instance) => {
                 let folder = self.dirs.instance(&instance.id);
@@ -974,36 +1183,102 @@ impl Shared {
                 }
             },
         }
-        let mut games = self.games.lock().unwrap();
-        games.finish();
-        self.emit(Event::Busy(false));
+        self.finish();
     }
 
-    /// Deletes an instance's folder. Refused for the only instance the pack
-    /// is for (the network would be given a new, empty one right away) and
-    /// for one with a game open in it; and like any preparation it waits its
-    /// turn, so no game opens in the folder while it goes.
-    async fn delete_instance(self: Arc<Self>, id: String) {
-        let Some(instance) = instances::load(&self.dirs, &id) else {
-            self.error(InstanceError::Missing);
-            return;
-        };
-        let pack = self.pack();
-        let covered_elsewhere = instances::list(&self.dirs).iter().any(|other| other.id != id && pack.covers(&other.minecraft));
-        if pack.covers(&instance.minecraft) && !covered_elsewhere {
-            self.error("É a única instância da Rede Screen; o launcher precisa de uma.");
-            return;
+    /// Another loader for the instance. Its own version is chosen the next
+    /// time it opens, and the player's own mods that are not for it go off.
+    fn switch_loader(&self, id: &str, loader: Loader) {
+        let changed = self.change_instance(id, |instance| {
+            if instance.loader != loader {
+                (instance.loader, instance.loader_version) = (loader, None);
+            }
+        });
+        let folder = self.dirs.instance(id);
+        if changed && let Err(error) = local::fit(&folder, Lock::load(&folder).as_ref(), loader) {
+            self.error(error);
         }
+    }
+
+    /// Marks the launcher as busy when `begin` lets it, and says why when not.
+    fn begin(&self, begin: impl FnOnce(&mut Games) -> Result<(), crate::games::Refusal>) -> bool {
         let begun = {
             let mut games = self.games.lock().unwrap();
-            let begun = games.begin_delete(&instance);
+            let begun = begin(&mut games);
             if begun.is_ok() {
                 self.emit(Event::Busy(true));
             }
             begun
         };
-        if let Err(refusal) = begun {
+        if let Err(refusal) = &begun {
             self.error(refusal);
+        }
+        begun.is_ok()
+    }
+
+    fn finish(&self) {
+        let mut games = self.games.lock().unwrap();
+        games.finish();
+        self.emit(Event::Busy(false));
+    }
+
+    async fn export_instance(self: Arc<Self>, id: String, parts: Vec<Part>, to: PathBuf) {
+        let Some(instance) = instances::load(&self.dirs, &id) else {
+            self.error(InstanceError::Missing);
+            return;
+        };
+        if !self.begin(|games| games.begin_alone(&instance)) {
+            return;
+        }
+        let (shared, target) = (Arc::clone(&self), to.clone());
+        let progress = self.progress();
+        let written = tokio::task::spawn_blocking(move || share::export(&shared.dirs, &shared.pack(), &instance, &parts, &target, &progress)).await;
+        match written {
+            Ok(Ok(())) => self.emit(Event::Exported { instance: id, to }),
+            Ok(Err(error)) => self.error(format!("Não consegui exportar: {error}")),
+            Err(error) => self.error(format!("Não consegui exportar: {error}")),
+        }
+        self.finish();
+    }
+
+    async fn import_instance(self: Arc<Self>, from: PathBuf) {
+        if !self.begin(Games::begin_apart) {
+            return;
+        }
+        let shared = Arc::clone(&self);
+        let progress = self.progress();
+        let brought = tokio::task::spawn_blocking(move || {
+            let known = versions::kept(&shared.dirs, &shared.pack());
+            let known = |minecraft: &str| known.iter().any(|offered| offered.minecraft == minecraft);
+            share::import(&shared.dirs, &from, known, &shared.instance_changes, &progress)
+        })
+        .await;
+        let mut arrived = None;
+        match brought {
+            Ok(Ok(instance)) => {
+                self.select(Some(instance.id.clone()));
+                self.emit(Event::Imported(instance.id.clone()));
+                arrived = Some(instance.id);
+            },
+            Ok(Err(error)) => self.error(error),
+            Err(error) => self.error(format!("Não consegui importar: {error}")),
+        }
+        self.finish();
+        // With a game open the mods wait for the first time it is played.
+        if arrived.is_some() && self.games.lock().unwrap().open().is_empty() {
+            tokio::spawn(self.sync_mods(false, arrived, None));
+        }
+    }
+
+    /// Deletes an instance's folder, the last one included. Refused for one
+    /// with a game open in it; and like any preparation it waits its turn,
+    /// so no game opens in the folder while it goes.
+    async fn delete_instance(self: Arc<Self>, id: String) {
+        let Some(instance) = instances::load(&self.dirs, &id) else {
+            self.error(InstanceError::Missing);
+            return;
+        };
+        if !self.begin(|games| games.begin_alone(&instance)) {
             return;
         }
 
@@ -1026,16 +1301,51 @@ impl Shared {
             Err(error) => self.error(format!("Não consegui apagar a instância: {error}")),
         }
         // Whatever is left on disk is what the window gets; a selection
-        // that is gone moves to the first of the list.
-        let selected = self.current_or_restored().map(|instance| instance.id);
+        // that is gone moves to the first of the list, or to none.
+        let selected = self.current().map(|instance| instance.id);
         if selected != self.config().selected_instance {
             self.select(selected);
         } else {
             self.emit_instances();
         }
-        let mut games = self.games.lock().unwrap();
-        games.finish();
-        self.emit(Event::Busy(false));
+        self.finish();
+    }
+
+    /// Gets the files of `minecraft` before anyone asks to play it. Only the
+    /// files every instance shares, so mods can be added meanwhile. The last
+    /// one asked for takes the place of the one before.
+    fn preload(self: Arc<Self>, minecraft: String, loader: Loader) {
+        let games = self.games.lock().unwrap();
+        // A preparation going on may be writing the same files.
+        if games.is_preparing() {
+            return;
+        }
+        let before = self.preload.lock().unwrap().take();
+        if let Some(before) = &before {
+            before.abort();
+        }
+        let shared = Arc::clone(&self);
+        let task = tokio::spawn(async move {
+            if let Some(before) = before {
+                let _ = before.await;
+            }
+            let java = shared.config().java_path;
+            match loader::prepare(&shared.client, &shared.dirs, &minecraft, loader, None, java.as_deref(), &install::no_progress()).await {
+                Ok(_) => log::info!("arquivos do Minecraft {minecraft} prontos"),
+                Err(error) => log::warn!("não consegui adiantar os arquivos do Minecraft {minecraft}: {error}"),
+            }
+        });
+        *self.preload.lock().unwrap() = Some(task);
+    }
+
+    /// Stops the preload, if any: what it already got stays, and the game
+    /// being opened gets the rest.
+    async fn stop_preload(&self) {
+        let running = self.preload.lock().unwrap().take();
+        if let Some(running) = running {
+            running.abort();
+            let _ = running.await;
+        }
     }
 
     /// Opens a game for `account` and stays with it until it closes.
@@ -1043,7 +1353,7 @@ impl Shared {
     /// Once `begin_launch` said yes, every way out goes through `finish` (no
     /// game) or `opened` and later `closed` (a game), so the books never
     /// keep a preparation or a game that is not there.
-    async fn play(self: Arc<Self>, account: Uuid, connect: bool, asked: Option<String>, server: Option<String>) {
+    async fn play(self: Arc<Self>, account: Uuid, asked: Option<String>, into: Option<QuickPlay>) {
         // Looked up under the `games` lock, so the account can't be removed
         // between being found and being marked as in use.
         let begun = {
@@ -1068,28 +1378,25 @@ impl Shared {
             },
         };
 
+        self.stop_preload().await;
         // Every failure of the preparation comes out of this block.
         let launched = async {
-            let made = self.refresh_pack().await;
+            self.refresh_pack().await;
             let pack = self.pack();
             let config = self.config();
             self.emit(Event::Progress { label: "Conferindo a conta".into(), done: 0, total: 0 });
             let session = account::session(&self.client, &account).await?;
-            // After the pack was read: by then the network has its instance.
-            let instance = if server.is_some() {
+            let instance = if into.is_some() {
                 asked.as_deref().and_then(|id| instances::load(&self.dirs, id))
             } else {
-                self.target(asked, made)
+                self.target(asked)
             }.ok_or(LaunchError::NoInstance)?;
             let list = instances::list(&self.dirs);
             let options_from = instances::played_last(&list, &instance.id).map(|played| played.id.as_str());
             // Nothing else can open a game, nor delete an instance, while
             // this one prepares, so the answer holds until it is open.
             let frozen = self.games.lock().unwrap().running_in(&instance.id);
-            let mut options = launch_options(&pack, &config, &instance, connect);
-            if server.is_some() {
-                options.quick_play = server;
-            }
+            let options = LaunchOptions { quick_play: into, ..launch_options(&config, &instance) };
             let launched = prepare_and_launch(
                 &self.client,
                 &self.dirs,
@@ -1140,15 +1447,18 @@ impl Shared {
             self.emit_mods(&game.instance, launched.lock);
         }
         // The source of `options.txt` for an instance made after this.
-        self.change_instance(&game.instance, |instance| instance.last_played = Some(chrono::Utc::now()));
+        self.change_instance(&game.instance, |instance| {
+            instance.last_played = Some(chrono::Utc::now());
+            instance.loader_version = launched.loader_version;
+        });
 
         // Only now: the window drops lines of a game it does not know yet.
         let token: Arc<str> = token.into();
         if let Some(stdout) = launched.child.stdout.take() {
-            tokio::spawn(forward_output(Arc::clone(&self), game.id, stdout, Arc::clone(&token)));
+            tokio::spawn(forward_output(Arc::clone(&self), game.id, game.instance.clone(), stdout, Arc::clone(&token)));
         }
         if let Some(stderr) = launched.child.stderr.take() {
-            tokio::spawn(forward_output(Arc::clone(&self), game.id, stderr, token));
+            tokio::spawn(forward_output(Arc::clone(&self), game.id, game.instance.clone(), stderr, token));
         }
 
         let status = tokio::select! {
@@ -1176,7 +1486,7 @@ impl Shared {
 }
 
 /// Sends one game's output to the interface, one line per event.
-async fn forward_output(shared: Arc<Shared>, game: GameId, output: impl AsyncRead + Unpin, token: Arc<str>) {
+async fn forward_output(shared: Arc<Shared>, game: GameId, instance: String, output: impl AsyncRead + Unpin, token: Arc<str>) {
     let mut reader = BufReader::new(output);
     let mut line = Vec::new();
     loop {
@@ -1185,6 +1495,11 @@ async fn forward_output(shared: Arc<Shared>, game: GameId, output: impl AsyncRea
             Ok(0) | Err(_) => return,
             Ok(_) => {
                 let text = String::from_utf8_lossy(&line);
+                if let Some(address) = recent::server_in(&text)
+                    && let Err(error) = recent::joined(&shared.dirs, &instance, address)
+                {
+                    log::warn!("não consegui guardar o servidor visitado: {error}");
+                }
                 shared.emit(Event::Log { game: Some(game), line: launch::redact(text.trim_end(), &token) });
             },
         }
@@ -1298,6 +1613,7 @@ mod tests {
                 url: "https://cdn.modrinth.com/sodium.jar".into(),
                 from_pack: true,
                 kind: Kind::Mod,
+                ..mods::LockEntry::default()
             }],
             skipped: Vec::new(),
             conflicts: Vec::new(),
@@ -1320,7 +1636,7 @@ mod tests {
         let (_temp, dirs) = dirs();
         let (backend, next) = started(dirs);
 
-        backend.send(Command::Play { account: Uuid::from_u128(9), connect: false });
+        backend.send(Command::Play { account: Uuid::from_u128(9) });
 
         assert!(matches!(next(&backend), Event::Error(message) if message == "Não achei essa conta."));
     }
@@ -1518,13 +1834,12 @@ mod tests {
         list.iter().map(|listed| listed.instance.id.as_str()).collect()
     }
 
-    /// A backend that already read the pack: the network's instance is there
-    /// and selected, and nothing else is on its way.
+    /// A backend with one instance, "Rede Screen", there and selected, and
+    /// nothing else on its way.
     fn settled(dirs: Dirs) -> (Backend, impl Fn(&Backend) -> Event) {
-        let (backend, next) = started(dirs);
-        backend.send(Command::RefreshPack);
-        until(&backend, &next, mods_in);
-        (backend, next)
+        put(&dirs, "rede-screen", "Rede Screen", "1.21.11");
+        std::fs::write(dirs.config_file(), r#"{"selected_instance":"rede-screen"}"#).unwrap();
+        started(dirs)
     }
 
     /// Nothing more comes out of the backend, given time to say it.
@@ -1534,25 +1849,19 @@ mod tests {
     }
 
     #[test]
-    fn a_new_install_gets_its_instance_when_the_pack_was_read() {
+    fn a_new_install_has_no_instance_until_the_player_makes_one() {
         // Tests are development builds: no published pack unless asked for.
         let (_temp, dirs) = dirs();
         let (backend, next) = started(dirs.clone());
-        assert!(instances::list(&dirs).is_empty(), "not before the pack was read");
 
-        backend.send(Command::RefreshPack);
-
-        assert!(matches!(next(&backend), Event::Config(config) if config.selected_instance.as_deref() == Some("rede-screen")));
-        let (list, selected) = listed_in(next(&backend)).expect("the list");
-        assert_eq!((ids(&list), selected.as_deref()), (vec!["rede-screen"], Some("rede-screen")));
-        assert_eq!((list[0].instance.name.as_str(), list[0].instance.minecraft.as_str()), ("Rede Screen", "1.21.11"));
-        assert!(matches!(next(&backend), Event::Mods(None)));
-        assert_eq!(Config::load(&dirs).selected_instance.as_deref(), Some("rede-screen"));
-
-        // Reading the pack again makes no second one.
         backend.send(Command::RefreshPack);
         assert!(quiet(&backend));
-        assert_eq!(instances::list(&dirs).len(), 1);
+        assert!(instances::list(&dirs).is_empty());
+
+        backend.send(Command::CreateInstance { name: "Primeira".into(), minecraft: "1.21.11".into(), loader: Loader::Fabric });
+        assert!(matches!(next(&backend), Event::Config(config) if config.selected_instance.as_deref() == Some("primeira")));
+        let (list, selected) = listed_in(next(&backend)).expect("the list");
+        assert_eq!((ids(&list), selected.as_deref()), (vec!["primeira"], Some("primeira")));
     }
 
     #[test]
@@ -1591,7 +1900,7 @@ mod tests {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
 
-        backend.send(Command::CreateInstance { name: "  Teste ".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "  Teste ".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         assert!(matches!(next(&backend), Event::Config(config) if config.selected_instance.as_deref() == Some("teste")));
         let (list, selected) = listed_in(next(&backend)).unwrap();
         assert_eq!((ids(&list), selected.as_deref()), (vec!["rede-screen", "teste"], Some("teste")));
@@ -1606,7 +1915,7 @@ mod tests {
 
         backend.send(Command::RenameInstance { id: "teste".into(), name: "rede screen".into() });
         assert_eq!(error_in(next(&backend)).as_deref(), Some("Já existe uma instância com esse nome."));
-        backend.send(Command::CreateInstance { name: "Outro NOME".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "Outro NOME".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         assert_eq!(error_in(next(&backend)).as_deref(), Some("Já existe uma instância com esse nome."));
         assert_eq!(instances::list(&dirs).len(), 2);
     }
@@ -1616,7 +1925,7 @@ mod tests {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
 
-        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "9.9.9".into() });
+        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "9.9.9".into(), loader: Loader::Fabric });
 
         assert_eq!(error_in(next(&backend)).as_deref(), Some("O launcher não conhece a versão 9.9.9 do Minecraft."));
         assert_eq!(instances::list(&dirs).len(), 1);
@@ -1662,15 +1971,11 @@ mod tests {
     }
 
     #[test]
-    fn the_only_network_instance_is_not_deleted_and_another_is() {
+    fn every_instance_can_be_deleted_the_last_one_included() {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
 
-        backend.send(Command::DeleteInstance("rede-screen".into()));
-        assert_eq!(error_in(next(&backend)).as_deref(), Some("É a única instância da Rede Screen; o launcher precisa de uma."));
-        assert!(dirs.instance("rede-screen").join(instances::FILE).is_file());
-
-        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         until(&backend, &next, mods_in);
         std::fs::create_dir_all(dirs.instance("teste").join("saves").join("mundo")).unwrap();
 
@@ -1689,6 +1994,19 @@ mod tests {
             assert_eq!(error_in(next(&backend)).as_deref(), Some("Não achei essa instância."), "{crooked}");
         }
         assert!(dirs.config_file().is_file());
+
+        // The last one goes too, and reading the pack brings none back.
+        backend.send(Command::DeleteInstance("rede-screen".into()));
+        assert!(matches!(next(&backend), Event::Busy(true)));
+        assert!(matches!(next(&backend), Event::Config(config) if config.selected_instance.is_none()));
+        let (list, selected) = listed_in(next(&backend)).unwrap();
+        assert!(list.is_empty() && selected.is_none());
+        assert!(matches!(next(&backend), Event::Mods(None)));
+        assert!(matches!(next(&backend), Event::Busy(false)));
+        assert!(!dirs.instance("rede-screen").exists());
+        backend.send(Command::RefreshPack);
+        assert!(quiet(&backend));
+        assert!(instances::list(&dirs).is_empty());
     }
 
     #[test]
@@ -1717,7 +2035,7 @@ mod tests {
     fn a_selected_instance_that_vanished_falls_back() {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
-        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         until(&backend, &next, mods_in);
 
         // The player deletes the selected folder by hand.
@@ -1728,30 +2046,13 @@ mod tests {
         backend.send(Command::LoadMods);
         assert!(matches!(next(&backend), Event::Mods(None)), "answered for the one that is there");
 
-        // And then the only one left: the network gets its instance again,
-        // whatever the window asks for next.
+        // And then the only one left: none is made in its place.
         std::fs::remove_dir_all(dirs.instance("rede-screen")).unwrap();
         backend.send(Command::LoadMods);
-        let (list, selected) = until(&backend, &next, listed_in);
-        assert_eq!((ids(&list), selected.as_deref()), (vec!["rede-screen"], Some("rede-screen")));
-        until(&backend, &next, mods_in);
-
-        std::fs::remove_dir_all(dirs.instance("rede-screen")).unwrap();
+        assert!(matches!(next(&backend), Event::Mods(None)));
         backend.send(Command::LoadInstances);
-        let (list, selected) = until(&backend, &next, listed_in);
-        assert_eq!((ids(&list), selected.as_deref()), (vec!["rede-screen"], Some("rede-screen")));
-    }
-
-    #[test]
-    fn no_instance_is_made_before_the_pack_was_read() {
-        let (_temp, dirs) = dirs();
-        let (backend, next) = started(dirs.clone());
-
-        backend.send(Command::LoadInstances);
-
-        let (list, selected) = listed_in(next(&backend)).expect("the list");
+        let (list, selected) = listed_in(next(&backend)).unwrap();
         assert!(list.is_empty() && selected.is_none());
-        assert!(instances::list(&dirs).is_empty(), "the pack says what version the network's instance is of");
     }
 
     #[test]
@@ -1784,11 +2085,19 @@ mod tests {
     }
 
     #[test]
-    fn mods_without_an_instance_yet_are_an_error_the_player_can_read() {
+    fn a_world_that_is_gone_opens_nothing() {
+        let (_temp, dirs) = dirs();
+        let (backend, next) = settled(dirs);
+        backend.send(Command::PlayWorld { account: Uuid::from_u128(9), instance: "rede-screen".into(), folder: "Sumiu".into() });
+        assert_eq!(error_in(next(&backend)).as_deref(), Some("Não achei o mundo “Sumiu” nesta instância."));
+    }
+
+    #[test]
+    fn mods_without_an_instance_are_an_error_the_player_can_read() {
         let (_temp, dirs) = dirs();
         let (backend, next) = started(dirs);
-        backend.send(Command::Search { kind: Kind::Mod, query: "sodium".into(), offset: 0 });
-        assert_eq!(error_in(next(&backend)).as_deref(), Some("Ainda não há instância. Espere o launcher terminar de abrir."));
+        backend.send(Command::Search { source: Source::Modrinth, kind: Kind::Mod, query: "sodium".into(), offset: 0 });
+        assert_eq!(error_in(next(&backend)).as_deref(), Some("Nenhuma instância ainda. Crie uma para continuar."));
     }
 
     /// What the handlers share, with no thread behind it: its events come
@@ -1828,8 +2137,8 @@ mod tests {
         Instance::new(id.into(), name.into(), minecraft.into())
     }
 
-    /// Three instances with nothing to download: two outside the pack and
-    /// the network's, so reading the pack makes no other.
+    /// Three instances: two outside the pack, with nothing to download, and
+    /// one the pack covers.
     fn a_b_and_the_network(dirs: &Dirs, selected: &str) {
         put(dirs, "a", "A", "1.20.1");
         put(dirs, "b", "B", "1.20.1");
@@ -1842,12 +2151,12 @@ mod tests {
         let (_temp, dirs) = dirs();
         a_b_and_the_network(&dirs, "a");
         let (shared, events) = shared(dirs.clone(), None);
-        let asked = shared.current_or_restored().map(|instance| instance.id);
+        let asked = shared.current().map(|instance| instance.id);
         // The player opens B while the pack is being read.
         shared.select(Some("b".into()));
         drain(&events);
 
-        Arc::clone(&shared).sync_mods(false, asked).await;
+        Arc::clone(&shared).sync_mods(false, asked, None).await;
 
         assert!(Lock::load(&dirs.instance("a")).is_some(), "A was the one asked for");
         assert!(Lock::load(&dirs.instance("b")).is_none(), "B was only looked at");
@@ -1855,7 +2164,7 @@ mod tests {
         assert!(!sent.iter().any(|event| matches!(event, Event::Mods(_))), "the window is showing B: A's mods are not its");
         assert!(sent.iter().any(|event| matches!(event, Event::Instances { .. })), "A's row still gets its count");
 
-        Arc::clone(&shared).sync_mods(false, Some("b".into())).await;
+        Arc::clone(&shared).sync_mods(false, Some("b".into()), None).await;
         assert!(drain(&events).iter().any(|event| matches!(event, Event::Mods(Some(_)))), "B's mods are");
     }
 
@@ -1864,17 +2173,13 @@ mod tests {
         let (_temp, dirs) = dirs();
         a_b_and_the_network(&dirs, "a");
         let (shared, _events) = shared(dirs.clone(), None);
-        let target = |asked: &str, made: Option<&str>| {
-            shared.target(Some(asked.to_string()), made.map(str::to_string)).map(|instance| instance.id)
-        };
+        let target = |asked: &str| shared.target(Some(asked.to_string())).map(|instance| instance.id);
 
         shared.select(Some("b".into()));
-        assert_eq!(target("a", None).as_deref(), Some("a"), "not the one opened since");
-        // The network's instance made while reading the pack takes the place.
-        assert_eq!(target("a", Some("rede-screen")).as_deref(), Some("rede-screen"));
+        assert_eq!(target("a").as_deref(), Some("a"), "not the one opened since");
         // Gone since: the one the launcher works on now.
         std::fs::remove_dir_all(dirs.instance("a")).unwrap();
-        assert_eq!(target("a", None).as_deref(), Some("b"));
+        assert_eq!(target("a").as_deref(), Some("b"));
     }
 
     #[cfg(windows)]
@@ -1911,12 +2216,91 @@ mod tests {
         assert!(drain(&events).into_iter().filter_map(error_in).next().is_none());
     }
 
+    #[tokio::test]
+    async fn a_preload_gives_way_to_a_game_being_opened() {
+        let (_temp, dirs) = dirs();
+        let (shared, _events) = shared(dirs, None);
+        let going = tokio::spawn(std::future::pending());
+        let watch = going.abort_handle();
+        *shared.preload.lock().unwrap() = Some(going);
+
+        shared.stop_preload().await;
+        assert!(watch.is_finished() && shared.preload.lock().unwrap().is_none());
+
+        // And none starts while something is being prepared.
+        shared.games.lock().unwrap().begin_mods().unwrap();
+        Arc::clone(&shared).preload("1.21.11".into(), Loader::Fabric);
+        assert!(shared.preload.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_mod_of_the_pack_can_be_turned_off_removed_and_brought_back() {
+        let (_temp, dirs) = dirs();
+        a_b_and_the_network(&dirs, "rede-screen");
+        let folder = dirs.instance("rede-screen");
+        let (shared, events) = shared(dirs.clone(), None);
+        let kept = || instances::load(&dirs, "rede-screen").unwrap();
+
+        // Before the first download the pack's name for it is all there is.
+        Arc::clone(&shared).handle(Command::SetEnabled { project: "simple-voice-chat".into(), enabled: false });
+        assert_eq!(kept().disabled, ["simple-voice-chat"]);
+
+        let entry = mods::LockEntry {
+            project_id: "9eGKb6K1".into(),
+            slug: Some("simple-voice-chat".into()),
+            filename: "voz.jar".into(),
+            from_pack: true,
+            disabled: true,
+            ..mods::LockEntry::default()
+        };
+        Lock { entries: vec![entry], ..Lock::default() }.save(&folder).unwrap();
+        std::fs::create_dir_all(folder.join("mods")).unwrap();
+        std::fs::write(folder.join("mods/voz.jar.disabled"), "x").unwrap();
+        Arc::clone(&shared).handle(Command::SetEnabled { project: "9eGKb6K1".into(), enabled: true });
+        assert!(kept().disabled.is_empty(), "under either name");
+        assert!(folder.join("mods/voz.jar").is_file());
+
+        shared.set_extra(Kind::Mod, "9eGKb6K1", false).unwrap();
+        assert_eq!(kept().removed_mods, ["9eGKb6K1"]);
+        shared.set_extra(Kind::Mod, "9eGKb6K1", true).unwrap();
+        assert!(kept().removed_mods.is_empty());
+        shared.set_extra(Kind::Mod, "9eGKb6K1", false).unwrap();
+        assert_eq!(kept().removed_mods, ["9eGKb6K1"], "it leaves for good even when it was added as well");
+        assert!(drain(&events).into_iter().filter_map(error_in).next().is_none());
+    }
+
+    #[test]
+    fn files_of_the_player_are_announced_once_and_left_alone_while_something_is_prepared() {
+        let (_temp, dirs) = dirs();
+        a_b_and_the_network(&dirs, "a");
+        let pack = dirs.root.join("textura.zip");
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(&pack).unwrap());
+        zip.start_file("pack.mcmeta", zip::write::SimpleFileOptions::default()).unwrap();
+        zip.finish().unwrap();
+        let (shared, events) = shared(dirs.clone(), None);
+        let run = |command| Arc::clone(&shared).handle(command);
+        let sent = || drain(&events).into_iter().filter_map(|event| if let Event::Files(files) = event { Some(files.len()) } else { None }).collect::<Vec<_>>();
+
+        run(Command::AddFiles { instance: "a".into(), kind: Kind::Resourcepack, paths: vec![pack.clone()] });
+        assert_eq!(sent(), [1]);
+        run(Command::LoadMods);
+        assert!(sent().is_empty(), "nothing changed");
+
+        shared.games.lock().unwrap().begin_mods().unwrap();
+        run(Command::DeleteFile { kind: Kind::Resourcepack, filename: "textura.zip".into(), disabled: false });
+        assert!(dirs.instance("a").join("resourcepacks/textura.zip").is_file());
+        shared.games.lock().unwrap().finish();
+        run(Command::DeleteFile { kind: Kind::Resourcepack, filename: "textura.zip".into(), disabled: false });
+        assert_eq!(sent(), [0]);
+        assert!(pack.is_file(), "the original stays");
+    }
+
     #[test]
     fn an_extra_without_an_instance_is_refused() {
         let (_temp, dirs) = dirs();
         let (shared, events) = shared(dirs, None);
         assert!(shared.set_extra(Kind::Mod, "sodium", true).is_none());
-        assert!(drain(&events).into_iter().filter_map(error_in).any(|message| message.starts_with("Ainda não há instância.")));
+        assert!(drain(&events).into_iter().filter_map(error_in).any(|message| message.starts_with("Nenhuma instância ainda.")));
     }
 
     /// The embedded pack moved to 26.4 alone.
@@ -1929,41 +2313,31 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_pack_that_leaves_the_version_makes_a_new_network_instance() {
+    async fn a_pack_that_leaves_the_version_changes_no_instance() {
         let (_temp, dirs) = dirs();
         let old = put(&dirs, "rede-screen", "Rede Screen", "1.21.11");
-        std::fs::create_dir_all(dirs.instance("rede-screen").join("saves").join("mundo")).unwrap();
         std::fs::write(dirs.config_file(), r#"{"selected_instance":"rede-screen"}"#).unwrap();
         let (url, _hits) = http::test_server::serve(http::test_server::ok(pack_that_left_1_21_11().as_bytes())).await;
         let (shared, events) = shared(dirs.clone(), Some(Published { url, cache: dirs.pack_file() }));
-        // A game is open in the instance the pack is about to leave.
         let account = Account { uuid: Uuid::from_u128(1), name: "Miguel".into(), kind: crate::accounts::AccountKind::Offline };
         let game = shared.games.lock().unwrap().opened(account, &old);
 
         shared.refresh_pack().await;
 
-        let list = instances::list(&dirs);
-        let created = list.iter().find(|instance| instance.id != "rede-screen").expect("the network got a new instance");
-        assert_eq!((created.name.as_str(), created.minecraft.as_str()), ("Rede Screen 26.4", "26.4"));
-        assert_eq!(shared.config().selected_instance, Some(created.id.clone()));
-        assert_eq!(shared.current().map(|instance| instance.id), Some(created.id.clone()));
-        let sent = drain(&events);
-        assert!(sent.iter().any(|event| matches!(event, Event::Pack(_))));
-        assert!(sent.iter().any(|event| matches!(event, Event::Instances { selected, .. } if selected.as_ref() == Some(&created.id))));
-        assert_eq!(shared.games.lock().unwrap().open().len(), 1, "the open game goes on");
-        assert!(dirs.instance("rede-screen").join("saves").join("mundo").is_dir());
+        assert!(drain(&events).iter().any(|event| matches!(event, Event::Pack(_))));
+        assert_eq!(instances::list(&dirs), [old]);
+        assert_eq!(shared.config().selected_instance.as_deref(), Some("rede-screen"));
 
-        // The old one is just an instance now, and in use.
+        // In use it stays; closed, it can go.
         Arc::clone(&shared).delete_instance("rede-screen".into()).await;
         let refused: Vec<String> = drain(&events).into_iter().filter_map(error_in).collect();
-        assert_eq!(refused, ["Feche o jogo aberto em Rede Screen antes de apagar a instância."]);
+        assert_eq!(refused, ["Feche primeiro o jogo aberto em Rede Screen."]);
         assert!(dirs.instance("rede-screen").is_dir());
 
         shared.games.lock().unwrap().closed(game.id);
         Arc::clone(&shared).delete_instance("rede-screen".into()).await;
         assert!(!dirs.instance("rede-screen").exists());
-        assert_eq!(shared.current().map(|instance| instance.id), Some(created.id.clone()));
-        assert!(!shared.games.lock().unwrap().is_preparing());
+        assert!(shared.current().is_none());
     }
 
     #[test]
@@ -1976,12 +2350,11 @@ mod tests {
         let Event::Pack(pack) = next(&backend) else { panic!("esperava o pack novo") };
         assert!(pack.versions.iter().any(|version| version == "26.5"));
         assert_eq!(published.cached(), Some(pack), "kept for a start without network");
-        until(&backend, &next, mods_in);
 
         // The same pack again is not news.
         backend.send(Command::RefreshPack);
         answered(&hits, 2);
-        assert!(backend.poll().is_none());
+        assert!(quiet(&backend));
     }
 
     #[test]
@@ -1989,35 +2362,30 @@ mod tests {
         for response in [http::test_server::NOT_FOUND.to_vec(), http::test_server::ok(b"<html>oops</html>")] {
             let (_temp, dirs) = dirs();
             let (_server, published, hits) = published_at(&dirs, response);
-            let (backend, next) = started_with(dirs.clone(), Some(published));
+            let (backend, _next) = started_with(dirs.clone(), Some(published));
 
             backend.send(Command::RefreshPack);
             answered(&hits, 1);
 
-            // The launcher goes on with the pack it had, and that is the
-            // pack the first instance is made for.
-            assert!(matches!(next(&backend), Event::Config(_)));
-            let (list, _) = listed_in(next(&backend)).unwrap();
-            assert_eq!(list[0].instance.minecraft, Pack::embedded().default_version);
-            assert!(matches!(next(&backend), Event::Mods(None)));
-            assert!(backend.poll().is_none());
+            // The launcher goes on with the pack it had.
+            assert!(quiet(&backend));
             assert!(!dirs.pack_file().exists());
         }
     }
 
     #[test]
-    fn the_game_gets_the_instance_memory_and_joins_only_what_the_pack_covers() {
+    fn the_game_gets_the_instance_memory_and_opens_at_the_menu() {
         let pack = Pack::embedded();
         let config = Config { memory_mb: 4096, ..Config::default() };
         let network = instance_of("a", "1.21.11");
         let own = Instance { memory_mb: Some(8192), ..instance_of("b", "1.20.1") };
 
-        let options = launch_options(&pack, &config, &network, true);
-        assert_eq!((options.memory_mb, options.quick_play), (4096, Some(pack.server.address.clone())));
-        assert_eq!(launch_options(&pack, &config, &network, false).quick_play, None);
+        assert!(pack.covers(&network.minecraft));
+        let options = launch_options(&config, &network);
+        assert_eq!((options.memory_mb, options.quick_play), (4096, None), "not even where the pack has a server");
 
-        let options = launch_options(&pack, &config, &own, true);
-        assert_eq!((options.memory_mb, options.quick_play), (8192, None), "no server to join outside the pack");
+        let options = launch_options(&config, &own);
+        assert_eq!((options.memory_mb, options.quick_play), (8192, None));
     }
 
     #[tokio::test]

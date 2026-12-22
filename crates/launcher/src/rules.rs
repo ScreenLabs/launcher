@@ -12,6 +12,8 @@ use schema::{
 pub struct RuleContext {
     /// True when the game is started straight into a server.
     pub quick_play_multiplayer: bool,
+    /// True when the game is started straight into a world.
+    pub quick_play_singleplayer: bool,
 }
 
 impl RuleContext {
@@ -28,18 +30,19 @@ impl RuleContext {
 
     fn rule_applies(&self, rule: &Rule) -> bool {
         if let Some(features) = &rule.features {
-            // Demo mode, custom resolution, the quick play log file,
-            // singleplayer and Realms quick play are things this launcher
-            // never asks for.
+            // Demo mode, custom resolution, the quick play log file and
+            // Realms quick play are things this launcher never asks for.
             if features.is_demo_user
                 || features.has_custom_resolution
                 || features.has_quick_plays_support
-                || features.is_quick_play_singleplayer
                 || features.is_quick_play_realms
             {
                 return false;
             }
             if features.is_quick_play_multiplayer && !self.quick_play_multiplayer {
+                return false;
+            }
+            if features.is_quick_play_singleplayer && !self.quick_play_singleplayer {
                 return false;
             }
         }
@@ -153,15 +156,20 @@ mod tests {
 
     #[test]
     fn quick_play_feature_follows_context() {
-        let rule = rules(r#"[{"action":"allow","features":{"is_quick_play_multiplayer":true}}]"#);
-        assert!(RuleContext { quick_play_multiplayer: true }.check_rules(&rule));
-        assert!(!RuleContext { quick_play_multiplayer: false }.check_rules(&rule));
+        let server = RuleContext { quick_play_multiplayer: true, ..Default::default() };
+        let world = RuleContext { quick_play_singleplayer: true, ..Default::default() };
+        for (feature, wanted, other) in [("multiplayer", server, world), ("singleplayer", world, server)] {
+            let rule = rules(&format!(r#"[{{"action":"allow","features":{{"is_quick_play_{feature}":true}}}}]"#));
+            assert!(wanted.check_rules(&rule), "{feature}");
+            assert!(!other.check_rules(&rule), "{feature}");
+            assert!(!RuleContext::default().check_rules(&rule), "{feature}");
+        }
     }
 
     #[test]
     fn unsupported_features_are_off() {
-        let context = RuleContext { quick_play_multiplayer: true };
-        for feature in ["is_demo_user", "has_custom_resolution", "has_quick_plays_support", "is_quick_play_singleplayer", "is_quick_play_realms"] {
+        let context = RuleContext { quick_play_multiplayer: true, quick_play_singleplayer: true };
+        for feature in ["is_demo_user", "has_custom_resolution", "has_quick_plays_support", "is_quick_play_realms"] {
             let rule = rules(&format!(r#"[{{"action":"allow","features":{{"{feature}":true}}}}]"#));
             assert!(!context.check_rules(&rule), "{feature}");
         }

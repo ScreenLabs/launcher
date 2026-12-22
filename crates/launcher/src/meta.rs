@@ -64,12 +64,8 @@ pub fn pick_fabric(candidates: Vec<serde_json::Value>) -> Option<FabricLaunch> {
     newest
 }
 
-/// Vanilla `mc_version` with the newest stable Fabric loader merged in.
-pub async fn resolve_version(
-    client: &reqwest::Client,
-    dirs: &Dirs,
-    mc_version: &str,
-) -> Result<MinecraftVersion, MetaError> {
+/// `mc_version` as Mojang publishes it.
+pub async fn vanilla(client: &reqwest::Client, dirs: &Dirs, mc_version: &str) -> Result<MinecraftVersion, MetaError> {
     let manifest = version_manifest(client, dirs).await?;
     let link = manifest
         .versions
@@ -83,9 +79,16 @@ pub async fn resolve_version(
     http::download(client, &link.url, &version_file, Some(&link.sha1)).await?;
     let text = std::fs::read_to_string(&version_file)
         .map_err(|source| DownloadError::Io { path: version_file.clone(), source })?;
-    let vanilla: MinecraftVersion =
-        serde_json::from_str(&text).map_err(|source| DownloadError::Json { url: link.url.to_string(), source })?;
+    Ok(serde_json::from_str(&text).map_err(|source| DownloadError::Json { url: link.url.to_string(), source })?)
+}
 
+/// Vanilla `mc_version` with the newest stable Fabric loader merged in.
+pub async fn resolve_version(
+    client: &reqwest::Client,
+    dirs: &Dirs,
+    mc_version: &str,
+) -> Result<MinecraftVersion, MetaError> {
+    let vanilla = vanilla(client, dirs, mc_version).await?;
     let fabric_url = format!("https://meta.fabricmc.net/v2/versions/loader/{mc_version}");
     let candidates: Vec<serde_json::Value> =
         http::get_json_cached(client, &fabric_url, &dirs.meta().join(format!("fabric-{mc_version}.json"))).await?;

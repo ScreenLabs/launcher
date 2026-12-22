@@ -69,6 +69,9 @@ pub struct ModrinthHit {
     pub project_type: ModrinthProjectType,
     pub downloads: u64,
     pub icon_url: Option<Arc<str>>,
+    /// The project's page, when it can only be downloaded there. Modrinth has none of these.
+    #[serde(skip)]
+    pub page_only: Option<Arc<str>>,
     // pub color: Option<u32>,
     // pub thread_id: Option<Arc<str>>,
     // pub monetization_status: Option<ModrinthMonetizationStatus>,

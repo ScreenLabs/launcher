@@ -115,6 +115,7 @@ jobs:
       - name: Release build
         env:
           SCREEN_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID }}
+          SCREEN_CURSEFORGE_KEY: ${{ secrets.SCREEN_CURSEFORGE_KEY }}
         run: cargo build --release -p screen-launcher
 
       # Inno Setup is preinstalled or installed by the script itself (CI is set).

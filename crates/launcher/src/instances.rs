@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{Config, read_json, write_json_atomic},
     dirs::Dirs,
+    loader::Loader,
+    local,
     mods::{Extras, Kind, Lock},
     pack::Pack,
 };
@@ -44,6 +46,17 @@ pub struct Instance {
     /// What the player calls it.
     pub name: String,
     pub minecraft: String,
+    /// Left out of the file for Fabric, so that one is the file older
+    /// launchers wrote.
+    #[serde(default, skip_serializing_if = "Loader::is_fabric")]
+    pub loader: Loader,
+    /// The version of Forge or NeoForge it opened with, kept until the
+    /// player looks for updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader_version: Option<String>,
+    /// Java options of the player's own, as typed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub jvm_args: String,
     /// Memory for this instance's game. `None`: the one in the settings.
     #[serde(default)]
     pub memory_mb: Option<u32>,
@@ -54,6 +67,12 @@ pub struct Instance {
     pub extra_resourcepacks: Vec<String>,
     #[serde(default)]
     pub extra_shaders: Vec<String>,
+    /// Installed and turned off, by [`crate::mods::LockEntry::key`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disabled: Vec<String>,
+    /// Mods of the pack the player took out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_mods: Vec<String>,
     /// Completed game sessions. Active sessions are added by the UI.
     #[serde(default)]
     pub playtime_secs: u64,
@@ -72,19 +91,41 @@ impl Instance {
             format: FORMAT,
             name,
             minecraft,
+            loader: Loader::default(),
+            loader_version: None,
+            jvm_args: String::new(),
             memory_mb: None,
             extra_mods: Vec::new(),
             extra_resourcepacks: Vec::new(),
             extra_shaders: Vec::new(),
+            disabled: Vec::new(),
+            removed_mods: Vec::new(),
             playtime_secs: 0,
             removed_server: None,
             last_played: None,
         }
     }
 
+    /// "Fabric 26.4".
+    pub fn runs(&self) -> String {
+        format!("{} {}", self.loader.name(), self.minecraft)
+    }
+
+    /// The pack goes into it: its mods are for Fabric, in the versions it lists.
+    pub fn gets_pack(&self, pack: &Pack) -> bool {
+        self.loader.is_fabric() && pack.covers(&self.minecraft)
+    }
+
     /// Everything the player put in this instance.
     pub fn extras(&self) -> Extras<'_> {
-        Extras { mods: &self.extra_mods, resourcepacks: &self.extra_resourcepacks, shaders: &self.extra_shaders }
+        Extras {
+            loader: self.loader,
+            mods: &self.extra_mods,
+            resourcepacks: &self.extra_resourcepacks,
+            shaders: &self.extra_shaders,
+            disabled: &self.disabled,
+            removed: &self.removed_mods,
+        }
     }
 
     /// The player's list of one kind, to add to or take from.
@@ -206,10 +247,10 @@ fn io_error(path: PathBuf) -> impl FnOnce(io::Error) -> InstanceError {
 }
 
 /// A new instance for that Minecraft version, in a folder of its own.
-pub fn create(dirs: &Dirs, name: &str, minecraft: &str) -> Result<Instance, InstanceError> {
+pub fn create(dirs: &Dirs, name: &str, minecraft: &str, loader: Loader) -> Result<Instance, InstanceError> {
     let name = check_name(name, &list(dirs), None)?;
     let id = folder_name(&name, |candidate| dirs.instance(candidate).exists());
-    let instance = Instance::new(id, name, minecraft.to_string());
+    let instance = Instance { loader, ..Instance::new(id, name, minecraft.to_string()) };
     let folder = dirs.instance(&instance.id);
     std::fs::create_dir_all(&folder).map_err(io_error(folder.clone()))?;
     instance.save(dirs).map_err(io_error(folder.join(FILE)))?;
@@ -282,7 +323,7 @@ pub fn played_last<'a>(list: &'a [Instance], except: &str) -> Option<&'a Instanc
     list.iter().filter(|instance| instance.id != except && instance.last_played.is_some()).max_by_key(|instance| instance.last_played)
 }
 
-/// What the instance the launcher makes for the network is called.
+/// What an instance of a version the pack covers is tagged with.
 pub const NETWORK_NAME: &str = "Rede Screen";
 
 /// `base`, or `base 2`, `base 3`… when instances are already called that.
@@ -357,45 +398,75 @@ pub fn adopt(dirs: &Dirs, config: &mut Config, pack: &Pack) -> Vec<Instance> {
     adopted
 }
 
-/// Makes sure the network has an instance: when none is of a version the
-/// pack lists, one is created for the pack's default version and selected.
-/// `None`: there was one already.
-pub fn ensure_network(dirs: &Dirs, config: &mut Config, pack: &Pack) -> Result<Option<Instance>, InstanceError> {
-    let known = list(dirs);
-    if known.iter().any(|instance| pack.covers(&instance.minecraft)) {
-        return Ok(None);
-    }
-    let name = match check_name(NETWORK_NAME, &known, None) {
-        Ok(name) => name,
-        Err(_) => free_name(&format!("{NETWORK_NAME} {}", pack.default_version), &known),
-    };
-    let created = create(dirs, &name, &pack.default_version)?;
-    config.selected_instance = Some(created.id.clone());
-    Ok(Some(created))
-}
-
 /// A world of an instance: a folder of its `saves/`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct World {
+    pub folder: String,
+    /// The name the player gave it; the folder's when the game's file does not say.
     pub name: String,
-    /// When the folder last changed, where the system says.
+    /// When it was last played or, where that is not written, when the
+    /// folder last changed.
     pub modified: Option<std::time::SystemTime>,
+    /// The game can open it: it has the file that makes a folder a world.
+    pub playable: bool,
+    /// The picture the game took of it, [`crate::icons::SIDE`] pixels a side.
+    pub icon: Option<Vec<u8>>,
 }
 
-/// The instance's worlds, the one touched last first.
-pub fn worlds(dirs: &Dirs, id: &str) -> Vec<World> {
+const LEVEL: &str = "level.dat";
+/// More than any `level.dat` or world picture has.
+const MAX_WORLD_FILE: u64 = 16 * 1024 * 1024;
+
+fn world_folders(dirs: &Dirs, id: &str) -> Vec<std::fs::DirEntry> {
     if !is_plain(id) {
         return Vec::new();
     }
     let Ok(folders) = std::fs::read_dir(dirs.instance(id).join("saves")) else {
         return Vec::new();
     };
-    let mut worlds: Vec<World> = folders
-        .flatten()
-        .filter(|folder| folder.path().is_dir())
-        .map(|folder| World {
-            name: folder.file_name().to_string_lossy().into_owned(),
-            modified: folder.metadata().and_then(|metadata| metadata.modified()).ok(),
+    folders.flatten().filter(|folder| folder.path().is_dir()).collect()
+}
+
+/// True when the game can open that folder of the instance's `saves/`.
+pub fn has_world(dirs: &Dirs, id: &str, folder: &str) -> bool {
+    is_plain(id) && is_plain(folder) && dirs.instance(id).join("saves").join(folder).join(LEVEL).is_file()
+}
+
+/// The name and the last time played that the game wrote in a world.
+fn read_level(path: &Path) -> Option<(Option<String>, Option<std::time::SystemTime>)> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    flate2::read::GzDecoder::new(std::fs::File::open(path).ok()?).take(MAX_WORLD_FILE).read_to_end(&mut bytes).ok()?;
+    let level = nbt::decode::read_named(&mut bytes.as_slice()).ok()?;
+    let root = level.as_compound()?;
+    let data = root.find_compound("Data")?;
+    let name = data.find_string("LevelName").map(|name| name.trim().to_string()).filter(|name| !name.is_empty());
+    let played = data.find_long("LastPlayed").and_then(|&played| u64::try_from(played).ok()).filter(|&played| played > 0);
+    let played = played.and_then(|played| std::time::UNIX_EPOCH.checked_add(std::time::Duration::from_millis(played)));
+    Some((name, played))
+}
+
+fn read_picture(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path).ok()?.take(MAX_WORLD_FILE).read_to_end(&mut bytes).ok()?;
+    crate::icons::icon_from_image(&bytes)
+}
+
+/// The instance's worlds, the one played last first.
+pub fn worlds(dirs: &Dirs, id: &str) -> Vec<World> {
+    let mut worlds: Vec<World> = world_folders(dirs, id)
+        .into_iter()
+        .map(|entry| {
+            let (path, folder) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+            let (name, played) = read_level(&path.join(LEVEL)).unwrap_or_default();
+            World {
+                name: name.unwrap_or_else(|| folder.clone()),
+                modified: played.or_else(|| entry.metadata().and_then(|metadata| metadata.modified()).ok()),
+                playable: has_world(dirs, id, &folder),
+                icon: read_picture(&path.join("icon.png")),
+                folder,
+            }
         })
         .collect();
     worlds.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
@@ -417,7 +488,7 @@ pub fn screenshots(dirs: &Dirs, id: &str) -> usize {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Listed {
     pub instance: Instance,
-    /// Mods installed in it. `None`: nothing was installed yet.
+    /// Mods that are on in it. `None`: nothing was installed yet.
     pub mods: Option<usize>,
     pub worlds: usize,
 }
@@ -425,8 +496,12 @@ pub struct Listed {
 /// [`list`], with what each folder holds.
 pub fn listed(dirs: &Dirs) -> Vec<Listed> {
     let describe = |instance: Instance| {
-        let mods = Lock::load(&dirs.instance(&instance.id)).map(|lock| lock.of(Kind::Mod).count());
-        let worlds = worlds(dirs, &instance.id).len();
+        let folder = dirs.instance(&instance.id);
+        let lock = Lock::load(&folder);
+        let own = local::mods_on(&folder, lock.as_ref());
+        let installed = lock.map(|lock| lock.of(Kind::Mod).filter(|entry| !entry.disabled).count());
+        let mods = if own > 0 { Some(installed.unwrap_or(0) + own) } else { installed };
+        let worlds = world_folders(dirs, &instance.id).len();
         Listed { instance, mods, worlds }
     };
     list(dirs).into_iter().map(describe).collect()
@@ -435,6 +510,7 @@ pub fn listed(dirs: &Dirs) -> Vec<Listed> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mods::LockEntry;
     use crate::{config::Config, mods::Lock, pack::Pack};
 
     fn dirs() -> (tempfile::TempDir, Dirs) {
@@ -474,7 +550,7 @@ mod tests {
     #[test]
     fn a_created_instance_is_listed_and_read_back() {
         let (_temp, dirs) = dirs();
-        let created = create(&dirs, "Sobrevivência com amigos", "1.21.11").unwrap();
+        let created = create(&dirs, "Sobrevivência com amigos", "1.21.11", Loader::Fabric).unwrap();
 
         assert_eq!(created.id, "sobreviv-ncia-com-amigos");
         assert_eq!((created.format, created.name.as_str(), created.minecraft.as_str()), (FORMAT, "Sobrevivência com amigos", "1.21.11"));
@@ -505,8 +581,8 @@ mod tests {
     #[test]
     fn a_second_instance_with_a_name_that_gives_the_same_folder_gets_another_one() {
         let (_temp, dirs) = dirs();
-        let first = create(&dirs, "Mods!", "1.21.11").unwrap();
-        let second = create(&dirs, "Mods?", "1.21.11").unwrap();
+        let first = create(&dirs, "Mods!", "1.21.11", Loader::Fabric).unwrap();
+        let second = create(&dirs, "Mods?", "1.21.11", Loader::Fabric).unwrap();
         assert_eq!((first.id.as_str(), second.id.as_str()), ("mods", "mods-2"));
     }
 
@@ -525,10 +601,10 @@ mod tests {
     #[test]
     fn a_name_that_does_not_serve_creates_nothing() {
         let (_temp, dirs) = dirs();
-        create(&dirs, "Rede Screen", "1.21.11").unwrap();
+        create(&dirs, "Rede Screen", "1.21.11", Loader::Fabric).unwrap();
         let before = snapshot(&dirs);
-        assert!(matches!(create(&dirs, " rede screen ", "26.4"), Err(InstanceError::Name(NameError::Taken))));
-        assert!(matches!(create(&dirs, "", "26.4"), Err(InstanceError::Name(NameError::Empty))));
+        assert!(matches!(create(&dirs, " rede screen ", "26.4", Loader::Fabric), Err(InstanceError::Name(NameError::Taken))));
+        assert!(matches!(create(&dirs, "", "26.4", Loader::Fabric), Err(InstanceError::Name(NameError::Empty))));
         assert_eq!(snapshot(&dirs), before);
     }
 
@@ -583,10 +659,10 @@ mod tests {
     #[test]
     fn renaming_keeps_the_folder() {
         let (_temp, dirs) = dirs();
-        let mut first = create(&dirs, "Primeira", "1.21.11").unwrap();
+        let mut first = create(&dirs, "Primeira", "1.21.11", Loader::Fabric).unwrap();
         first.extra_mods.push("sodium".into());
         first.save(&dirs).unwrap();
-        create(&dirs, "Segunda", "26.4").unwrap();
+        create(&dirs, "Segunda", "26.4", Loader::Fabric).unwrap();
 
         let renamed = rename(&dirs, "primeira", "  Outro nome ").unwrap();
         assert_eq!((renamed.id.as_str(), renamed.name.as_str()), ("primeira", "Outro nome"));
@@ -831,54 +907,6 @@ mod tests {
         assert_eq!(adopted.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Minecraft 26.4 2", "Minecraft 26.4 3"]);
     }
 
-    #[test]
-    fn a_new_install_gets_the_network_instance() {
-        let (_temp, dirs) = dirs();
-        let pack = Pack::embedded();
-        let mut config = Config::default();
-
-        let created = ensure_network(&dirs, &mut config, &pack).unwrap().expect("there was none");
-
-        assert_eq!((created.id.as_str(), created.name.as_str()), ("rede-screen", NETWORK_NAME));
-        assert_eq!(created.minecraft, pack.default_version);
-        assert_eq!(config.selected_instance.as_deref(), Some("rede-screen"));
-        assert_eq!(list(&dirs), [created]);
-        assert!(ensure_network(&dirs, &mut config, &pack).unwrap().is_none(), "one is enough");
-        assert_eq!(list(&dirs).len(), 1);
-    }
-
-    #[test]
-    fn an_instance_the_pack_covers_is_enough() {
-        let (_temp, dirs) = dirs();
-        put(&dirs, "minha", "Minha", "26.4");
-        put(&dirs, "outra", "Outra", "1.20.1");
-        let mut config = Config { selected_instance: Some("outra".into()), ..Config::default() };
-        assert!(ensure_network(&dirs, &mut config, &Pack::embedded()).unwrap().is_none());
-        assert_eq!(config.selected_instance.as_deref(), Some("outra"));
-        assert_eq!(list(&dirs).len(), 2);
-    }
-
-    #[test]
-    fn a_pack_that_left_the_version_gets_a_new_network_instance() {
-        let (_temp, dirs) = dirs();
-        put(&dirs, "rede-screen", NETWORK_NAME, "1.20.1");
-        std::fs::create_dir_all(dirs.instance("rede-screen").join("saves").join("mundo")).unwrap();
-        let mut config = Config { selected_instance: Some("rede-screen".into()), ..Config::default() };
-
-        let created = ensure_network(&dirs, &mut config, &Pack::embedded()).unwrap().expect("no instance was covered");
-
-        assert_eq!((created.name.as_str(), created.minecraft.as_str()), ("Rede Screen 1.21.11", "1.21.11"));
-        assert_eq!(config.selected_instance, Some(created.id.clone()));
-        assert!(dirs.instance("rede-screen").join("saves").join("mundo").is_dir(), "the old one keeps its worlds");
-        assert_eq!(load(&dirs, "rede-screen").unwrap().minecraft, "1.20.1");
-
-        // And once more, with both names taken.
-        std::fs::remove_dir_all(dirs.instance(&created.id)).unwrap();
-        put(&dirs, "x", "rede screen 1.21.11", "1.19.4");
-        let again = ensure_network(&dirs, &mut config, &Pack::embedded()).unwrap().unwrap();
-        assert_eq!(again.name, "Rede Screen 1.21.11 2");
-    }
-
     fn entry(kind: Kind, project: &str) -> crate::mods::LockEntry {
         crate::mods::LockEntry {
             project_id: project.into(),
@@ -890,6 +918,7 @@ mod tests {
             url: format!("https://cdn.modrinth.com/{project}.jar"),
             from_pack: false,
             kind,
+            ..LockEntry::default()
         }
     }
 
@@ -908,6 +937,47 @@ mod tests {
 
         assert_eq!(found.iter().map(|world| world.name.as_str()).collect::<Vec<_>>(), ["Novo", "Antigo"]);
         assert!(found.iter().all(|world| world.modified.is_some()));
+        assert!(!found.iter().any(|world| world.playable), "a folder without the game's file is no world to open");
+    }
+
+    #[test]
+    fn a_world_says_its_name_when_it_was_played_and_its_picture() {
+        use std::io::Write;
+        let (_temp, dirs) = dirs();
+        put(&dirs, "a", "A", "1.21.11");
+        let saves = dirs.instance("a").join("saves");
+        for (folder, name, played) in [("New World", "Vila do João", 1_700_000_000_000), ("New World (1)", "Outra", 1_800_000_000_000)] {
+            std::fs::create_dir_all(saves.join(folder)).unwrap();
+            let mut level = nbt::NBT::new();
+            let mut root = level.as_compound_mut().unwrap();
+            let mut data = root.create_compound("Data");
+            data.insert_string("LevelName", name.into());
+            data.insert_long("LastPlayed", played);
+            let file = std::fs::File::create(saves.join(folder).join("level.dat")).unwrap();
+            let mut file = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+            file.write_all(&nbt::encode::write_named(&level)).unwrap();
+            file.finish().unwrap();
+        }
+        image::RgbaImage::from_pixel(64, 64, image::Rgba([1, 2, 3, 255])).save(saves.join("New World").join("icon.png")).unwrap();
+        // One the game wrote badly is still there, by its folder.
+        std::fs::create_dir_all(saves.join("Quebrado")).unwrap();
+        std::fs::write(saves.join("Quebrado").join("level.dat"), "lixo").unwrap();
+
+        let found = worlds(&dirs, "a");
+        let by = |folder: &str| found.iter().find(|world| world.folder == folder).expect("the world");
+
+        assert_eq!(by("New World").name, "Vila do João");
+        assert_eq!(by("New World").modified, Some(std::time::UNIX_EPOCH + std::time::Duration::from_millis(1_700_000_000_000)));
+        assert_eq!(by("New World").icon.as_ref().map(|pixels| pixels[..4].to_vec()), Some(vec![1, 2, 3, 255]));
+        assert_eq!(by("New World (1)").icon, None);
+        assert_eq!(by("Quebrado").name, "Quebrado");
+        let order: Vec<_> = found.iter().map(|world| world.folder.as_str()).filter(|folder| *folder != "Quebrado").collect();
+        assert_eq!(order, ["New World (1)", "New World"], "the one played last first");
+
+        assert!(has_world(&dirs, "a", "New World"));
+        for folder in ["Sumiu", "..", "../saves/New World", ""] {
+            assert!(!has_world(&dirs, "a", folder), "{folder}");
+        }
     }
 
     #[test]

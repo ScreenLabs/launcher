@@ -9,7 +9,6 @@
 
 mod cli;
 mod instance;
-mod logbuf;
 mod theme;
 mod ui;
 
@@ -46,8 +45,7 @@ fn window() -> std::process::ExitCode {
     }
 }
 
-/// Warnings and errors of the launcher itself: on stderr, and kept for the
-/// window's Logs screen.
+/// Warnings and errors of the launcher itself, on stderr.
 struct StderrLogger;
 
 impl log::Log for StderrLogger {
@@ -59,7 +57,6 @@ impl log::Log for StderrLogger {
     fn log(&self, record: &log::Record) {
         if self.enabled(record.metadata()) {
             eprintln!("[{}] {}", record.level(), record.args());
-            logbuf::LAUNCHER_LOG.push(format!("[launcher/{}] {}", record.level(), record.args()));
         }
     }
 

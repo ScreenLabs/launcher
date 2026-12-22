@@ -6,15 +6,17 @@ mod logs;
 pub mod model;
 mod mods;
 mod play;
-mod settings;
+mod quickplay;
 mod servers;
+mod skins;
 #[cfg(test)]
 mod testing;
 
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    time::{Duration, Instant},
+    sync::mpsc::{Receiver, TryRecvError, channel},
+    time::Duration,
 };
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke};
@@ -22,9 +24,11 @@ use launcher::{
     account::{IS_DEV_CLIENT_ID, MICROSOFT_LOGIN},
     accounts::Accounts,
     backend::{Backend, Command, Event},
+    curseforge,
     dirs::Dirs,
+    games::GameId,
     icons::{IconRequest, SIDE as ICON_SIDE},
-    mods::Kind,
+    mods::{Kind, Source},
     pack::{Pack, PackModSource, Published},
     skins::SIDE as HEAD_SIDE,
     update::Outcome,
@@ -33,28 +37,25 @@ use launcher::{
 use uuid::Uuid;
 
 use crate::theme::{self, Art};
-use model::{LogView, Model, ServerStatus};
+use model::Model;
 
-const WINDOW_TITLE: &str = "Screen Launcher";
-const PING_EVERY: Duration = Duration::from_secs(30);
-/// The network's store, opened in the player's browser.
-const STORE_URL: &str = "https://loja.redescreen.com";
+const WINDOW_TITLE: &str = "Péricles, o launcher";
+/// How often the window is drawn again with nothing happening, for its times and its log.
+const REFRESH_EVERY: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Tab {
     Play,
+    Skins,
     Instances,
-    Logs,
-    Settings,
 }
 
 impl Tab {
     fn title(self) -> &'static str {
         match self {
-            Tab::Play => "Jogar",
+            Tab::Play => "Início",
+            Tab::Skins => "Skins",
             Tab::Instances => "Instâncias",
-            Tab::Logs => "Logs",
-            Tab::Settings => "Ajustes",
         }
     }
 }
@@ -64,6 +65,7 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
         .with_title(WINDOW_TITLE)
         .with_app_id("com.redescreen.launcher")
         .with_inner_size([1060.0, 690.0])
+        .with_maximized(true)
         .with_min_inner_size([900.0, 600.0])
         .with_icon(theme::icon());
     let options = eframe::NativeOptions { viewport, ..Default::default() };
@@ -80,18 +82,20 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// Development builds can open on another screen, to take pictures of each
-/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|logs|ajustes`.
+/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|quickplay|log|ajustes|skins`.
 fn first_screen() -> (Tab, mods::View, instances::View) {
-    use instances::{Part::Content, View::{Inside, List}};
+    use instances::{Part::{Content, Log, Quickplay, Settings}, View::{Inside, List}};
     let wanted = if cfg!(debug_assertions) { std::env::var("SCREEN_LAUNCHER_TAB").unwrap_or_default() } else { String::new() };
     match wanted.as_str() {
+        "quickplay" => (Tab::Instances, mods::View::Installed, Inside(Quickplay)),
+        "log" => (Tab::Instances, mods::View::Installed, Inside(Log)),
+        "ajustes" => (Tab::Instances, mods::View::Installed, Inside(Settings)),
         "mods" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Mod))),
         "texturas" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Resourcepack))),
         "shaders" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Shader))),
-        "buscar" => (Tab::Instances, mods::View::Modrinth, Inside(Content(Kind::Mod))),
+        "buscar" => (Tab::Instances, mods::View::Browse(Source::Modrinth), Inside(Content(Kind::Mod))),
         "instancias" => (Tab::Instances, mods::View::Installed, List),
-        "logs" => (Tab::Logs, mods::View::Installed, List),
-        "ajustes" => (Tab::Settings, mods::View::Installed, List),
+        "skins" => (Tab::Skins, mods::View::Installed, List),
         _ => (Tab::Play, mods::View::Installed, List),
     }
 }
@@ -109,18 +113,26 @@ struct App {
     /// The list of instances, or the inside of the selected one.
     instances_view: instances::View,
     servers: servers::List,
+    quickplay: quickplay::Quickplay,
+    home: play::Home,
+    /// The pictures of the worlds the model has, by their folders.
+    world_icons: HashMap<String, egui::TextureHandle>,
     /// The window that makes an instance, while it is open.
     new_instance: Option<instances::NewInstance>,
     /// The instance the window that asks before deleting is about, while it is open.
     deleting: Option<String>,
     /// The name being typed in an instance's settings.
-    rename: instances::Rename,
-    /// Whose log the Logs screen shows.
-    log_view: LogView,
-    last_ping: Instant,
+    rename: instances::Typed,
+    /// The Java options being typed there.
+    flags: instances::Typed,
+    /// What is chosen in the window that exports an instance, while it is open.
+    exporting: Option<instances::Export>,
+    /// The game whose log was picked in Log ao vivo.
+    log_view: Option<GameId>,
+    /// What is being looked for in that log.
+    log_find: logs::Find,
     search_text: String,
-    java_text: String,
-    /// What is typed in a nick field (the Play screen's or the Settings one).
+    /// What is typed in a nick field of the Play screen.
     nick_text: String,
     /// The nick field is open on the Play screen.
     offline_form: bool,
@@ -142,6 +154,15 @@ struct App {
     /// The icon of each Modrinth project, under what it was asked for by: its id or its slug.
     icons: HashMap<String, egui::TextureHandle>,
     instance_icons: HashMap<String, egui::TextureHandle>,
+    /// The picture inside each file of the player's own.
+    file_icons: HashMap<(Kind, String), egui::TextureHandle>,
+    closet: skins::Closet,
+    /// The file of the player's whose row asks before deleting it.
+    deleting_file: Option<(Kind, String)>,
+    /// Whether this build can search CurseForge.
+    curseforge: bool,
+    /// The answer of the system's window for choosing files, while it is open.
+    picking: Option<Receiver<Picked>>,
     /// Projects whose icon was already asked for, so each is asked for once.
     icons_asked: HashSet<String>,
     /// Whether anything outside this machine is asked for at all: heads and
@@ -153,7 +174,6 @@ impl App {
     fn new(ctx: &egui::Context, dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> App {
         let published = Published::configured(&dirs);
         let backend = Backend::start(dirs.clone(), pack.clone(), published, waker(ctx));
-        backend.send(Command::Ping);
         backend.send(Command::LoadMods);
         backend.send(Command::RefreshPack);
         if let Some(exe) = &exe {
@@ -183,11 +203,12 @@ impl App {
             servers: servers::List::default(),
             new_instance: None,
             deleting: None,
-            rename: instances::Rename::default(),
-            log_view: LogView::Launcher,
-            last_ping: Instant::now(),
+            rename: Default::default(),
+            flags: Default::default(),
+            exporting: None,
+            log_view: None,
+            log_find: logs::Find::default(),
             search_text: String::new(),
-            java_text: String::new(),
             nick_text: String::new(),
             offline_form: false,
             offline_modal: false,
@@ -199,6 +220,14 @@ impl App {
             heads_asked: HashSet::new(),
             icons: HashMap::new(),
             instance_icons: HashMap::new(),
+            world_icons: HashMap::new(),
+            quickplay: Default::default(),
+            home: Default::default(),
+            file_icons: HashMap::new(),
+            closet: Default::default(),
+            deleting_file: None,
+            curseforge: curseforge::available(),
+            picking: None,
             icons_asked: HashSet::new(),
             network: false,
         }
@@ -220,17 +249,13 @@ impl App {
     /// The pack applies to the selected instance: its mods go in, and its
     /// server is there to be joined.
     fn covered(&self) -> bool {
-        self.pack.covers(&self.mc_version())
-    }
-
-    fn save_config(&self) {
-        self.backend.send(Command::SaveConfig(self.model.config.clone()));
+        match self.model.current() {
+            Some(instance) => instance.gets_pack(&self.pack),
+            None => self.pack.covers(&self.mc_version()),
+        }
     }
 
     fn take_events(&mut self) {
-        for line in crate::logbuf::LAUNCHER_LOG.take() {
-            self.model.apply(Event::Log { game: None, line });
-        }
         while let Some(event) = self.backend.poll() {
             self.on_event(event);
         }
@@ -244,9 +269,6 @@ impl App {
                 if let Err(error) = open::that(url) {
                     log::warn!("não consegui abrir o navegador: {error}");
                 }
-            },
-            Event::Config(config) => {
-                self.java_text = config.java_path.as_ref().map(|path| path.display().to_string()).unwrap_or_default();
             },
             Event::Accounts { list, .. } => {
                 for uuid in self.heads_to_ask(list) {
@@ -267,7 +289,50 @@ impl App {
                 let icon = self.ctx.load_texture(format!("icon-{project}"), image, egui::TextureOptions::LINEAR);
                 self.icons.insert(project.clone(), icon);
             },
-            Event::Servers { .. } | Event::ServerPing { .. } => self.servers.apply(&self.ctx, &event),
+            Event::Files(files) => {
+                self.deleting_file = None;
+                self.file_icons.clear();
+                for file in files {
+                    if let Some(pixels) = file.icon.as_ref().filter(|pixels| pixels.len() == ICON_SIDE * ICON_SIDE * 4) {
+                        let image = egui::ColorImage::from_rgba_unmultiplied([ICON_SIDE, ICON_SIDE], pixels);
+                        let icon = self.ctx.load_texture(format!("file-{}", file.filename), image, egui::TextureOptions::LINEAR);
+                        self.file_icons.insert((file.kind, file.filename.clone()), icon);
+                    }
+                }
+            },
+            Event::Worlds { worlds, .. } => {
+                self.world_icons.clear();
+                for world in worlds {
+                    if let Some(pixels) = world.icon.as_ref().filter(|pixels| pixels.len() == ICON_SIDE * ICON_SIDE * 4) {
+                        let image = egui::ColorImage::from_rgba_unmultiplied([ICON_SIDE, ICON_SIDE], pixels);
+                        let icon = self.ctx.load_texture(format!("world-{}", world.folder), image, egui::TextureOptions::LINEAR);
+                        self.world_icons.insert(world.folder.clone(), icon);
+                    }
+                }
+            },
+            // A place the player just left is the latest one.
+            Event::Games(games) if self.tab == Tab::Play && games.len() < self.model.games.len() => self.home.refresh(),
+            // The one that just opened is the one being watched.
+            Event::Games(games) if self.instances_view == instances::View::Inside(instances::Part::Log) => {
+                let new = games.iter().find(|game| !self.model.games.iter().any(|known| known.id == game.id));
+                if let Some(game) = new.filter(|game| self.model.selected.as_ref() == Some(&game.instance)) {
+                    self.log_view = Some(game.id);
+                }
+            },
+            // A game that closed may have left a new world, or played an old one.
+            Event::Games(games) if games.len() < self.model.games.len() => {
+                use instances::{Part::{Quickplay, Worlds}, View::Inside};
+                if let (Inside(Quickplay | Worlds), Some(id)) = (self.instances_view, self.model.selected.clone()) {
+                    self.backend.send(Command::LoadWorlds(id));
+                }
+            },
+            Event::Skins(_) | Event::Wardrobe { .. } => self.closet.apply(&self.ctx, &event),
+            Event::Servers { .. } => self.servers.apply(&self.ctx, &event),
+            Event::ServerPing { .. } => {
+                self.servers.apply(&self.ctx, &event);
+                self.home.apply(&self.ctx, &event);
+            },
+            Event::Recent { .. } => self.home.apply(&self.ctx, &event),
             Event::Instances { selected, list } => {
                 self.instance_icons.retain(|id, _| list.iter().any(|item| &item.instance.id == id));
                 for item in list {
@@ -282,13 +347,17 @@ impl App {
                     // Development shortcuts need the first instance before opening its content.
                     self.instances_view = first_screen().2;
                 } else if *selected != self.model.selected && matches!(self.instances_view, instances::View::Inside(_)) {
-                    self.instances_view = instances::View::Inside(instances::Part::Content(Kind::Mod));
+                    self.instances_view = instances::View::Inside(instances::Part::Quickplay);
                 }
             },
+            Event::Imported(_) => {
+                self.new_instance = None;
+                self.tab = Tab::Instances;
+                self.instances_view = instances::View::Inside(instances::Part::Quickplay);
+                self.quickplay = Default::default();
+            },
             Event::Pack(pack) => {
-                // The server or the version in effect may have changed with it.
                 self.pack = pack.clone();
-                self.backend.send(Command::Ping);
                 self.backend.send(Command::LoadMods);
             },
             _ => {},
@@ -300,6 +369,78 @@ impl App {
             if !requests.is_empty() {
                 self.backend.send(Command::LoadIcons(requests));
             }
+        }
+    }
+
+    /// Opens the system's window for choosing files to put in the selected
+    /// instance. The answer comes whenever the player is done, for the
+    /// instance that was on screen when they asked.
+    fn pick_files(&mut self, kind: Kind) {
+        let Some(instance) = self.model.current().map(|instance| instance.id.clone()) else {
+            return;
+        };
+        let extension = kind.extension().trim_start_matches('.');
+        self.pick("Importar", &[extension], move |paths| Picked::Send(Command::AddFiles { instance, kind, paths }));
+    }
+
+    /// Opens the system's window for choosing files that end in one of
+    /// `extensions` and does what `wanted` makes of them.
+    fn pick(&mut self, title: &str, extensions: &[&str], wanted: impl FnOnce(Vec<PathBuf>) -> Picked + Send + 'static) {
+        if self.picking.is_some() {
+            return;
+        }
+        let name = extensions.iter().map(|extension| format!(".{extension}")).collect::<Vec<_>>().join(", ");
+        let chosen = rfd::AsyncFileDialog::new().set_title(title).add_filter(name, extensions).pick_files();
+        self.wait_for_pick(async move {
+            let paths: Vec<PathBuf> = chosen.await.into_iter().flatten().map(|file| file.path().to_path_buf()).collect();
+            (!paths.is_empty()).then(|| wanted(paths))
+        });
+    }
+
+    /// Opens the system's window for choosing where to save a file, called
+    /// `name` until the player says otherwise.
+    fn pick_target(&mut self, title: &str, name: &str, extension: &'static str, wanted: impl FnOnce(PathBuf) -> Picked + Send + 'static) {
+        if self.picking.is_some() {
+            return;
+        }
+        let file = format!("{name}.{extension}");
+        let chosen = rfd::AsyncFileDialog::new().set_title(title).set_file_name(file).add_filter(format!(".{extension}"), &[extension]).save_file();
+        self.wait_for_pick(async move {
+            let mut path = chosen.await?.path().to_path_buf();
+            if path.extension().is_none() {
+                path.set_extension(extension);
+            }
+            Some(wanted(path))
+        });
+    }
+
+    fn wait_for_pick(&mut self, picked: impl Future<Output = Option<Picked>> + Send + 'static) {
+        let (sender, receiver) = channel();
+        let wake = waker(&self.ctx);
+        std::thread::spawn(move || {
+            if let Some(picked) = futures_executor::block_on(picked) {
+                let _ = sender.send(picked);
+            }
+            // Cancelled, the channel closes and says so.
+            drop(sender);
+            wake();
+        });
+        self.picking = Some(receiver);
+    }
+
+    fn take_picked(&mut self) {
+        let Some(answer) = self.picking.as_ref().map(Receiver::try_recv) else {
+            return;
+        };
+        if !matches!(answer, Err(TryRecvError::Empty)) {
+            self.picking = None;
+        }
+        match answer {
+            Ok(Picked::Send(command)) => self.backend.send(command),
+            Ok(Picked::Icon { instance, path }) => instances::wear(self, &instance, &path),
+            Ok(Picked::LogSaved { game, to }) => self.log_find.saved = Some((game, to)),
+            Ok(Picked::Failed(message)) => self.model.error = Some(message),
+            Err(_) => {},
         }
     }
 
@@ -368,15 +509,19 @@ impl App {
     fn sidebar(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 4.0;
         ui.add_space(6.0);
-        let logo = self.art.logo.resolution_vec2();
-        ui.add(egui::Image::from_texture(&self.art.logo).fit_to_exact_size(logo * (40.0 / logo.y)));
+        ui.horizontal(|ui| {
+            ui.add(egui::Image::from_texture(&self.art.slime).fit_to_exact_size(egui::Vec2::splat(44.0)));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.label(theme::bold("Péricles,", 22.0));
+                ui.label(theme::bold("o launcher", 14.0).color(theme::PRIMARY));
+            });
+        });
         ui.add_space(20.0);
 
-        self.nav_item(ui, Tab::Play, Icon::Play);
-        link_item(ui, "Loja", Icon::Bag, STORE_URL);
-        section(ui, "LAUNCHER");
-        self.nav_item(ui, Tab::Logs, Icon::Lines);
-        self.nav_item(ui, Tab::Settings, Icon::Sliders);
+        self.update_notice(ui);
+        self.nav_item(ui, Tab::Play, Icon::Home);
+        self.nav_item(ui, Tab::Skins, Icon::Shirt);
 
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             ui.add_space(4.0);
@@ -384,7 +529,6 @@ impl App {
             if IS_DEV_CLIENT_ID {
                 ui.label(theme::bold("build de desenvolvimento", 12.5).color(Color32::WHITE));
             }
-            self.update_notice(ui);
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| self.instance_menu(ui));
         });
     }
@@ -408,21 +552,23 @@ impl App {
                     ui.painter().line_segment([center - arm, center + arm], Stroke::new(1.7, theme::PRIMARY));
                 }
                 if add.on_hover_text("Adicionar instância").clicked() {
-                    self.new_instance = Some(instances::NewInstance::new(self));
-                    if self.network {
-                        self.backend.send(Command::LoadVersions);
+                    if let Some(command) = instances::open_new(self) {
+                        self.backend.send(command);
                     }
                 }
             });
         });
         let mut open = None;
+        let inside = self.tab == Tab::Instances && matches!(self.instances_view, instances::View::Inside(_));
         egui::ScrollArea::vertical().id_salt("sidebar_instances").auto_shrink(false).show(ui, |ui| {
             for listed in &self.model.instances {
                 let instance = &listed.instance;
-                let selected = self.model.selected.as_ref() == Some(&instance.id);
+                let selected = inside && self.model.selected.as_ref() == Some(&instance.id);
                 let icon = instances::icon(self, &instance.id);
-                let row = Self::menu_row(ui, &instance.name, Icon::Instance(icon.id()), selected);
-                if row.on_hover_text(format!("{} · Fabric {}", instance.name, instance.minecraft)).clicked() {
+                let playing = self.model.is_open(&instance.id);
+                let row = Self::menu_row(ui, &instance.name, Icon::Instance(icon.id()), selected, playing);
+                let state = if playing { " · jogo aberto" } else { "" };
+                if row.on_hover_text(format!("{} · {}{state}", instance.name, instance.runs())).clicked() {
                     open = Some(instance.id.clone());
                 }
             }
@@ -434,31 +580,37 @@ impl App {
         }
     }
 
-    /// A newer launcher, at the foot of the menu. Laid out from the bottom,
-    /// so what is added first ends up lowest.
+    /// A newer launcher: a green line above the menu, there only when there
+    /// is one, that a click takes the player to.
     fn update_notice(&mut self, ui: &mut egui::Ui) {
-        let width = ui.available_width() - 8.0;
-        match self.model.update.clone() {
-            None | Some(Outcome::UpToDate) => {},
-            Some(Outcome::Installed { version }) => {
-                ui.add_space(8.0);
-                ui.label(theme::text(format!("v{version} instalada"), 12.5).color(theme::white(0xd8)));
-                let idle = self.model.idle();
-                let restart = ui
-                    .add_enabled(idle, theme::menu_button("Reiniciar para atualizar", width))
-                    .on_disabled_hover_text("Feche os jogos primeiro");
-                if restart.clicked() {
-                    self.restart(ui.ctx());
-                }
-            },
-            Some(Outcome::Manual { version, page }) => {
-                ui.add_space(8.0);
-                let download = ui
-                    .add(theme::menu_quiet_button(&format!("Baixar v{version}"), width))
-                    .on_hover_text("Não consegui atualizar sozinho. Abre a página da versão nova.");
-                if download.clicked()
-                    && let Err(error) = open::that(&page)
-                {
+        let (version, page) = match self.model.update.clone() {
+            None | Some(Outcome::UpToDate) => return,
+            Some(Outcome::Installed { version }) => (version, None),
+            Some(Outcome::Manual { version, page }) => (version, Some(page)),
+        };
+        // Starting again closes this window, which a game still needs.
+        let enabled = page.is_some() || self.model.idle();
+        let hint = match page {
+            Some(_) => "Não consegui atualizar sozinho. Abre a página da versão nova.",
+            None => "Já baixei. Clique para reiniciar o launcher.",
+        };
+        let notice = ui
+            .horizontal(|ui| {
+                ui.add_space(12.0);
+                let label = theme::bold(format!("Atualizar para v{version}"), 13.5).color(theme::GOOD);
+                ui.add_enabled(enabled, egui::Button::new(label).frame(false))
+            })
+            .inner
+            .on_hover_text(hint)
+            .on_disabled_hover_text("Feche os jogos primeiro");
+        ui.add_space(4.0);
+        if !notice.clicked() {
+            return;
+        }
+        match page {
+            None => self.restart(ui.ctx()),
+            Some(page) => {
+                if let Err(error) = open::that(&page) {
                     log::warn!("não consegui abrir o navegador: {error}");
                 }
             },
@@ -477,12 +629,13 @@ impl App {
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, tab: Tab, icon: Icon) {
-        if Self::menu_row(ui, tab.title(), icon, self.tab == tab).clicked() {
+        if Self::menu_row(ui, tab.title(), icon, self.tab == tab, false).clicked() {
             self.open_tab(tab);
         }
     }
 
-    fn menu_row(ui: &mut egui::Ui, title: &str, icon: Icon, selected: bool) -> egui::Response {
+    /// `playing` puts the green light at the end of the row.
+    fn menu_row(ui: &mut egui::Ui, title: &str, icon: Icon, selected: bool, playing: bool) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, title));
 
@@ -498,9 +651,12 @@ impl App {
         icon.paint(painter, icon_rect, ink);
         let font = if selected { theme::bold_font(15.0) } else { egui::FontId::proportional(15.0) };
         let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), font, ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 52.0).max(0.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - if playing { 80.0 } else { 52.0 }).max(0.0));
         let text = painter.layout_job(job);
         painter.galley(egui::pos2(rect.left() + 44.0, rect.center().y - text.size().y / 2.0), text, ink);
+        if playing {
+            theme::playing_light(painter, egui::pos2(rect.right() - 18.0, rect.center().y));
+        }
         response
     }
 
@@ -511,28 +667,15 @@ impl App {
             self.instances_view = instances::View::List;
             self.backend.send(Command::LoadInstances);
         }
+        if tab == Tab::Play {
+            self.home.refresh();
+        }
         self.tab = tab;
     }
 
     /// The line at the top of the sheet: who is playing on the left, the account on the right.
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            pill(ui, |ui| match &self.model.server {
-                ServerStatus::Checking => {
-                    ui.label(theme::muted("conferindo o servidor…", 13.5));
-                },
-                ServerStatus::Offline => {
-                    theme::dot(ui, theme::BAD);
-                    ui.label(theme::bold("servidor sem resposta", 13.5).color(theme::BAD));
-                },
-                ServerStatus::Online(ping) => {
-                    ui.label(theme::bold(ping.online.to_string(), 13.5));
-                    ui.label(theme::muted("jogando", 13.5));
-                    divider(ui);
-                    ui.label(theme::muted(format!("{} ms", ping.latency_ms), 13.5));
-                },
-            });
-
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| accounts::menu(self, ui));
         });
         ui.add_space(16.0);
@@ -560,15 +703,12 @@ impl App {
         ui.add_space(12.0);
     }
 
-    /// Takes what the backend sent and pings the server now and then. Runs
+    /// Takes what the backend sent and what the player picked. Runs
     /// before every frame is drawn.
     fn tick(&mut self, ctx: &egui::Context) {
         self.take_events();
-        if self.last_ping.elapsed() >= PING_EVERY {
-            self.backend.send(Command::Ping);
-            self.last_ping = Instant::now();
-        }
-        ctx.request_repaint_after(PING_EVERY.saturating_sub(self.last_ping.elapsed()));
+        self.take_picked();
+        ctx.request_repaint_after(REFRESH_EVERY);
     }
 
     /// The whole window, on the root `Ui`.
@@ -592,14 +732,14 @@ impl App {
             self.error_banner(ui);
             match self.tab {
                 Tab::Play => play::show(self, ui),
+                Tab::Skins => skins::show(self, ui),
                 Tab::Instances => instances::show(self, ui),
-                Tab::Logs => logs::show(self, ui),
-                Tab::Settings => settings::show(self, ui),
             }
         });
         accounts::offline_modal(self, ui);
         instances::new_modal(self, ui);
         instances::delete_modal(self, ui);
+        instances::export_modal(self, ui);
     }
 }
 
@@ -613,6 +753,17 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
+}
+
+/// What comes of a window of the system's for choosing files.
+enum Picked {
+    Send(Command),
+    /// A picture for that instance.
+    Icon { instance: String, path: PathBuf },
+    /// The log of that game is in that file.
+    LogSaved { game: GameId, to: PathBuf },
+    /// What went wrong, for the player to read.
+    Failed(String),
 }
 
 /// A mod the pack downloads from an address of its own is not a Modrinth
@@ -651,61 +802,12 @@ fn heading(ui: &mut egui::Ui, title: &str, subtitle: &str, right: impl FnOnce(&m
     ui.add_space(14.0);
 }
 
-/// A menu entry that leaves the launcher: it opens `url` in the browser.
-/// The arrow at the end tells it apart from the screens.
-fn link_item(ui: &mut egui::Ui, title: &str, icon: Icon, url: &str) {
-    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, true, title));
-    let response = response.on_hover_text(url);
-
-    let painter = ui.painter();
-    if response.hovered() {
-        painter.rect_filled(rect, 11.0, theme::white(0x1c));
-    }
-    let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Vec2::splat(18.0));
-    icon.paint(painter, icon_rect, theme::INK);
-    painter.text(egui::pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, title, egui::FontId::proportional(15.0), theme::INK);
-    let arrow_rect = egui::Rect::from_center_size(egui::pos2(rect.right() - 18.0, rect.center().y), egui::Vec2::splat(12.0));
-    Icon::Outward.paint(painter, arrow_rect, theme::white(0x90));
-
-    if response.clicked()
-        && let Err(error) = open::that(url)
-    {
-        log::warn!("não consegui abrir o navegador: {error}");
-    }
-}
-
-/// A small label over a group of menu entries.
-fn section(ui: &mut egui::Ui, label: &str) {
-    ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        ui.add_space(12.0);
-        ui.label(theme::bold(label, 11.5).color(theme::white(0xd8)).extra_letter_spacing(1.2));
-    });
-    ui.add_space(2.0);
-}
-
-/// An outlined capsule, for the status line and the account.
-fn pill<R>(ui: &mut egui::Ui, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    pill_frame()
-        .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            ui.horizontal(contents).inner
-        })
-        .inner
-}
-
-/// The capsule's outline, for a pill that does more than show its contents.
+/// An outlined capsule, for the account.
 fn pill_frame() -> egui::Frame {
     egui::Frame::NONE.stroke(Stroke::new(1.0, theme::HAIRLINE_2)).corner_radius(255).inner_margin(Margin::symmetric(14, 7))
 }
 
-fn divider(ui: &mut egui::Ui) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(1.0, 14.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, theme::HAIRLINE_2);
-}
-
-/// A small outlined label, for things like "do pack".
+/// A small outlined label.
 fn tag(ui: &mut egui::Ui, text: &str, color: Color32) {
     egui::Frame::NONE
         .fill(theme::faded(color, 28))
@@ -732,6 +834,11 @@ fn picture(ui: &mut egui::Ui, side: f32, texture: Option<&egui::TextureHandle>, 
 
 /// A row of choices where one is picked, like the panel's tabs.
 fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) {
+    segmented_where(ui, value, options, |_| true);
+}
+
+/// [`segmented`], where only the choices `enabled` says yes to can be picked.
+fn segmented_where<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)], enabled: impl Fn(&T) -> bool) {
     egui::Frame::NONE
         .fill(theme::SURFACE)
         .stroke(Stroke::new(1.0, theme::HAIRLINE))
@@ -750,7 +857,7 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(
                     let text = if selected { theme::bold(*label, 13.5) } else { theme::muted(*label, 13.5) };
                     let fill = if selected { theme::SURFACE_2 } else { Color32::TRANSPARENT };
                     let button = egui::Button::new(text).fill(fill).stroke(Stroke::NONE).corner_radius(9);
-                    if ui.add(button).clicked() {
+                    if ui.add_enabled(enabled(option), button).clicked() {
                         *value = *option;
                     }
                 }
@@ -795,13 +902,9 @@ fn progress(ui: &mut egui::Ui, model: &Model) {
 /// Menu pictures, with line icons drawn on a 24 by 24 grid.
 #[derive(Clone, Copy)]
 enum Icon {
-    Play,
-    Bag,
-    Lines,
+    Home,
+    Shirt,
     Instance(egui::TextureId),
-    Sliders,
-    /// An arrow pointing up and out, for what opens in the browser.
-    Outward,
     /// The mark beside the selected account. None of the fonts has `✓`.
     Check,
 }
@@ -811,44 +914,24 @@ impl Icon {
         let stroke = Stroke::new(1.7, color);
         let unit = rect.width() / 24.0;
         let at = |x: f32, y: f32| rect.min + egui::vec2(x, y) * unit;
-        let line = |from: (f32, f32), to: (f32, f32)| {
-            painter.line_segment([at(from.0, from.1), at(to.0, to.1)], stroke);
-        };
         match self {
-            Icon::Play => {
-                painter.add(egui::Shape::closed_line(vec![at(7.0, 4.0), at(20.0, 12.0), at(7.0, 20.0)], stroke));
-            },
-            Icon::Bag => {
-                painter.add(egui::Shape::closed_line(
-                    vec![at(4.5, 8.0), at(19.5, 8.0), at(20.5, 20.5), at(3.5, 20.5)],
-                    stroke,
-                ));
-                painter.add(egui::Shape::line(vec![at(8.5, 11.0), at(8.5, 6.5), at(10.0, 4.0), at(14.0, 4.0), at(15.5, 6.5), at(15.5, 11.0)], stroke));
+            Icon::Home => {
+                let house = [(3.5, 11.5), (12.0, 4.0), (20.5, 11.5), (18.0, 11.5), (18.0, 20.0), (6.0, 20.0), (6.0, 11.5)];
+                painter.add(egui::Shape::closed_line(house.iter().map(|&(x, y)| at(x, y)).collect(), stroke));
             },
             Icon::Check => {
                 painter.add(egui::Shape::line(vec![at(4.5, 12.5), at(9.5, 17.5), at(19.5, 6.5)], Stroke::new(2.2, color)));
-            },
-            Icon::Outward => {
-                line((6.0, 18.0), (18.0, 6.0));
-                line((9.0, 6.0), (18.0, 6.0));
-                line((18.0, 6.0), (18.0, 15.0));
             },
             Icon::Instance(texture) => {
                 let uv = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0));
                 painter.image(texture, rect.expand(2.0), uv, Color32::WHITE);
             },
-            Icon::Lines => {
-                line((4.0, 6.0), (20.0, 6.0));
-                line((4.0, 12.0), (20.0, 12.0));
-                line((4.0, 18.0), (14.0, 18.0));
-            },
-            Icon::Sliders => {
-                line((3.0, 7.0), (11.0, 7.0));
-                line((19.0, 7.0), (21.0, 7.0));
-                painter.circle_stroke(at(15.0, 7.0), 3.0 * unit, stroke);
-                line((3.0, 17.0), (5.0, 17.0));
-                line((13.0, 17.0), (21.0, 17.0));
-                painter.circle_stroke(at(9.0, 17.0), 3.0 * unit, stroke);
+            Icon::Shirt => {
+                let outline = [
+                    (8.5, 4.0), (10.0, 6.0), (14.0, 6.0), (15.5, 4.0), (21.0, 7.5), (19.0, 12.0), (16.5, 11.0), (16.5, 20.5), (7.5, 20.5),
+                    (7.5, 11.0), (5.0, 12.0), (3.0, 7.5),
+                ];
+                painter.add(egui::Shape::closed_line(outline.iter().map(|&(x, y)| at(x, y)).collect(), stroke));
             },
         }
     }

@@ -1,4 +1,4 @@
-Screen Launcher
+Péricles
 
 The crates `crates/auth`, `crates/nbt` and `crates/schema` are taken from
 PandoraLauncher (https://github.com/Moulberry/PandoraLauncher),
@@ -19,8 +19,9 @@ Authors) and Jersey 10 (Copyright 2023 The Soft Type Project Authors),
 all under the SIL Open Font License 1.1. The files and the license
 texts are in `crates/app/assets/fonts`.
 
-`crates/app/assets/screen-logo.png` and `screen-mark.png` are the Rede Screen
-logo, taken from the network's own panel. They belong to Rede Screen and are not
+`crates/app/assets/screen-mark.png` is the Rede Screen logo, taken from the
+network's own panel, and `launcher-icon.png` and `screen.ico` are Péricles, the
+launcher's slime. They belong to Rede Screen and are not
 covered by the license of the code.
 
 The mod in `mod/` ships Plus Jakarta Sans (Medium and Bold) inside its jar, as

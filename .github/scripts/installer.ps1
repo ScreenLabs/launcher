@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-Builds the Screen Launcher Windows installer with Inno Setup 6.
+Builds the Pericles Windows installer with Inno Setup 6.
 
 .DESCRIPTION
 Compiles installer/screen-launcher.iss around a release screen-launcher.exe and

@@ -153,24 +153,6 @@ pub fn hero_quiet_button(label: &str) -> egui::Button<'static> {
         .corner_radius(CornerRadius::same(12))
 }
 
-/// Update action in the sidebar.
-pub fn menu_button(label: &str, width: f32) -> egui::Button<'static> {
-    egui::Button::new(bold(label, 12.5).color(ON_INK))
-        .fill(Color32::WHITE)
-        .stroke(Stroke::NONE)
-        .min_size(Vec2::new(width, 34.0))
-        .corner_radius(CornerRadius::same(11))
-}
-
-/// The quieter one, for something the player may want but doesn't need.
-pub fn menu_quiet_button(label: &str, width: f32) -> egui::Button<'static> {
-    egui::Button::new(bold(label, 12.5).color(Color32::WHITE))
-        .fill(white(0x30))
-        .stroke(Stroke::NONE)
-        .min_size(Vec2::new(width, 34.0))
-        .corner_radius(CornerRadius::same(11))
-}
-
 /// An orange button on the dark sheet.
 pub fn primary_button(label: &str) -> egui::Button<'static> {
     egui::Button::new(bold(label, 14.0).color(ON_INK)).fill(PRIMARY).stroke(Stroke::NONE)
@@ -178,23 +160,6 @@ pub fn primary_button(label: &str) -> egui::Button<'static> {
 
 pub fn paint_texture(ui: &egui::Ui, texture: &TextureHandle, rect: Rect, radius: u8) {
     egui::Image::from_texture(texture).corner_radius(CornerRadius::same(radius)).paint_at(ui, rect);
-}
-
-/// Crop the portal around its central emblem without stretching it.
-pub fn hero<R>(ui: &mut egui::Ui, texture: &TextureHandle, contents: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    let background = ui.painter().add(egui::Shape::Noop);
-    let shown = egui::Frame::NONE.inner_margin(Margin::symmetric(24, 20)).show(ui, |ui| {
-        ui.visuals_mut().override_text_color = Some(Color32::WHITE);
-        contents(ui)
-    });
-    let rect = shown.response.rect;
-    let aspect = rect.aspect_ratio() / texture.aspect_ratio();
-    let span = Vec2::new(aspect.min(1.0), aspect.recip().min(1.0));
-    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), span);
-    let image = egui::epaint::RectShape::filled(rect, CornerRadius::same(18), Color32::WHITE)
-        .with_texture(texture.id(), uv);
-    ui.painter().set(background, image);
-    shown.inner
 }
 
 /// A thin bar that fills from the left.
@@ -211,13 +176,22 @@ pub fn dot(ui: &mut egui::Ui, color: Color32) {
     ui.painter().circle_filled(rect.center(), 4.0, color);
 }
 
+/// The mark of an instance whose game is open: a green light with a halo.
+pub fn playing_light(painter: &egui::Painter, center: egui::Pos2) {
+    painter.circle_filled(center, 8.0, faded(GOOD, 40));
+    painter.circle_filled(center, 4.0, GOOD);
+}
+
 /// The pictures that are drawn once and reused every frame.
 pub struct Art {
     pub frame: TextureHandle,
-    pub hero: TextureHandle,
-    pub logo: TextureHandle,
+    /// Péricles, the launcher's slime.
+    pub slime: TextureHandle,
     /// The Screen mark, for what on a list is the network's own.
     pub mark: TextureHandle,
+    /// The pictures an instance can wear without the player having one. The
+    /// first is what it starts with.
+    pub blocks: Vec<Block>,
 }
 
 impl Art {
@@ -227,23 +201,11 @@ impl Art {
             radius: [0.36, 0.7],
             stops: &[(0.0, [56, 34, 26, 255]), (1.0, [16, 17, 23, 255])],
         }]);
-        let mut portal = image::load_from_memory(include_bytes!(
-            "../../../mod/src/main/resources/assets/screen/textures/gui/portal.png"
-        )).expect("portal.png").into_rgb8();
-        // Keep the sign bright and shade the left edge behind the pack title.
-        let width = portal.width() as f32;
-        for (x, _, pixel) in portal.enumerate_pixels_mut() {
-            let t = (x as f32 / width * 2.0).min(1.0);
-            for channel in &mut pixel.0 {
-                *channel = (*channel as f32 * (0.16 + 0.84 * t.powi(3))) as u8;
-            }
-        }
-        let hero = ColorImage::from_rgb([portal.width() as usize, portal.height() as usize], &portal);
-        let logo = image::load_from_memory(include_bytes!("../assets/screen-logo.png"))
-            .expect("o logo embutido é um PNG válido")
-            .resize(360, 360, image::imageops::FilterType::CatmullRom)
+        let slime = image::load_from_memory(include_bytes!("../assets/launcher-icon.png"))
+            .expect("o ícone embutido é um PNG válido")
+            .resize(88, 88, image::imageops::FilterType::CatmullRom)
             .to_rgba8();
-        let logo = ColorImage::from_rgba_unmultiplied([logo.width() as usize, logo.height() as usize], &logo);
+        let slime = ColorImage::from_rgba_unmultiplied([slime.width() as usize, slime.height() as usize], &slime);
 
         let mark = image::load_from_memory(include_bytes!("../assets/screen-mark.png"))
             .expect("o símbolo embutido é um PNG válido")
@@ -253,11 +215,136 @@ impl Art {
 
         Art {
             frame: ctx.load_texture("frame", frame, TextureOptions::LINEAR),
-            hero: ctx.load_texture("hero", hero, TextureOptions::LINEAR),
-            logo: ctx.load_texture("logo", logo, TextureOptions::LINEAR),
+            slime: ctx.load_texture("slime", slime, TextureOptions::LINEAR),
             mark: ctx.load_texture("mark", mark, TextureOptions::LINEAR),
+            blocks: BLOCKS.iter().map(|(name, paint)| Block::load(ctx, name, *paint)).collect(),
         }
     }
+}
+
+/// One of [`Art::blocks`].
+pub struct Block {
+    pub name: &'static str,
+    /// [`BLOCK_SIDE`] by [`BLOCK_SIDE`], RGBA.
+    pub pixels: Vec<u8>,
+    pub texture: TextureHandle,
+}
+
+impl Block {
+    fn load(ctx: &egui::Context, name: &'static str, paint: Paint) -> Block {
+        let pixels = block(paint);
+        let image = ColorImage::from_rgba_unmultiplied([BLOCK_SIDE, BLOCK_SIDE], &pixels);
+        Block { name, texture: ctx.load_texture(format!("block-{name}"), image, TextureOptions::LINEAR), pixels }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Face {
+    Top,
+    Side,
+}
+
+/// The color of one square of a face, eight by eight, before the light.
+type Paint = fn(Face, usize, usize) -> [f32; 3];
+
+const BLOCKS: [(&str, Paint); 5] = [("Pedra", stone), ("Grama", grass), ("Madeira", wood), ("Cristal", crystal), ("Lava", lava)];
+
+/// The side of a block's picture.
+const BLOCK_SIDE: usize = 64;
+
+/// Always the same unevenness, from -1 to 1, for each square.
+fn grain(face: Face, x: usize, y: usize) -> f32 {
+    let mixed = (x as u32 * 73 + y as u32 * 151 + if face == Face::Top { 17 } else { 0 }).wrapping_mul(2_654_435_761);
+    (mixed >> 24) as f32 / 127.5 - 1.0
+}
+
+fn toned(color: [f32; 3], by: f32) -> [f32; 3] {
+    color.map(|channel| channel + by)
+}
+
+fn stone(face: Face, x: usize, y: usize) -> [f32; 3] {
+    toned([196.0, 196.0, 206.0], grain(face, x, y) * 7.0)
+}
+
+fn grass(face: Face, x: usize, y: usize) -> [f32; 3] {
+    /// How far the grass comes down each column of a side.
+    const FRINGE: [usize; 8] = [2, 1, 3, 2, 1, 2, 3, 1];
+    let noise = grain(face, x, y) * 12.0;
+    if face == Face::Top || y < FRINGE[x] { toned([112.0, 196.0, 74.0], noise) } else { toned([176.0, 122.0, 80.0], noise) }
+}
+
+fn wood(face: Face, x: usize, y: usize) -> [f32; 3] {
+    match face {
+        // Rings, from the bark in.
+        Face::Top => match x.min(y).min(7 - x).min(7 - y) {
+            0 => [150.0, 104.0, 62.0],
+            1 | 3 => [226.0, 180.0, 114.0],
+            _ => [196.0, 146.0, 86.0],
+        },
+        Face::Side => toned(if [1, 4, 6].contains(&x) { [132.0, 90.0, 54.0] } else { [176.0, 124.0, 76.0] }, grain(face, x, y) * 8.0),
+    }
+}
+
+fn crystal(face: Face, x: usize, y: usize) -> [f32; 3] {
+    // Two bands of shine across the face, and a brighter edge.
+    let shine = match (x + y) % 9 {
+        3 => 70.0,
+        4 => 34.0,
+        _ => grain(face, x, y) * 8.0,
+    };
+    let edge = if x == 0 || y == 0 || x == 7 || y == 7 { 26.0 } else { 0.0 };
+    toned([84.0, 196.0, 226.0], shine.max(edge))
+}
+
+fn lava(face: Face, x: usize, y: usize) -> [f32; 3] {
+    const CRACKS: [&[u8; 8]; 8] = [b"..#....#", b".##...##", b".#..###.", b"###.#...", b"..###...", b"...#.##.", b".###..##", b"##.....#"];
+    let glowing = CRACKS[y][x] == b'#';
+    if glowing { toned([255.0, 150.0, 40.0], grain(face, x, y) * 22.0) } else { toned([92.0, 62.0, 66.0], grain(face, x, y) * 8.0) }
+}
+
+/// A block seen from a corner, lit from above.
+fn block(paint: Paint) -> Vec<u8> {
+    const SIDE: usize = BLOCK_SIDE;
+    /// Each pixel is the average of this many by this many points.
+    const POINTS: usize = 4;
+    const LEFT: f32 = 0.70;
+    const RIGHT: f32 = 0.50;
+    let square = |share: f32| ((share * 8.0) as usize).min(7);
+    let lit = |color: [f32; 3], light: f32| color.map(|channel| (channel * light).clamp(0.0, 255.0));
+    // Half the width, half the height of the top, and how tall the sides are.
+    let (wide, half, tall) = (26.0, 14.0, 29.0);
+    let color_at = |x: f32, y: f32| {
+        let (x, y) = (x - 32.0, y - (32.0 - tall / 2.0));
+        let edge = half * (1.0 - x.abs() / wide);
+        match () {
+            () if edge < 0.0 || y < -edge || y > edge + tall => None,
+            () if y <= edge => {
+                let (along, across) = (x / wide, y / half);
+                Some(lit(paint(Face::Top, square((across + along + 1.0) / 2.0), square((across - along + 1.0) / 2.0)), 1.0))
+            },
+            () => {
+                let light = if x < 0.0 { LEFT } else { RIGHT };
+                let across = if x < 0.0 { x / wide + 1.0 } else { x / wide };
+                Some(lit(paint(Face::Side, square(across), square((y - edge) / tall)), light))
+            },
+        }
+    };
+    let mut pixels = Vec::with_capacity(SIDE * SIDE * 4);
+    for index in 0..SIDE * SIDE {
+        let (mut sum, mut inside) = ([0.0; 3], 0.0);
+        for point in 0..POINTS * POINTS {
+            let at = |pixel: usize, point: usize| pixel as f32 + (point as f32 + 0.5) / POINTS as f32;
+            if let Some(color) = color_at(at(index % SIDE, point % POINTS), at(index / SIDE, point / POINTS)) {
+                inside += 1.0;
+                for channel in 0..3 {
+                    sum[channel] += color[channel];
+                }
+            }
+        }
+        pixels.extend(sum.map(|channel| if inside > 0.0 { (channel / inside) as u8 } else { 0 }));
+        pixels.push((inside * 255.0 / (POINTS * POINTS) as f32) as u8);
+    }
+    pixels
 }
 
 /// One CSS `radial-gradient`: an ellipse around `center`, sizes as a share of
@@ -300,7 +387,7 @@ fn gradient(size: [usize; 2], base: [u8; 3], layers: &[Radial]) -> ColorImage {
     ColorImage::from_rgba_unmultiplied(size, &pixels)
 }
 
-/// Window icon: the launcher's own block, so it is not mistaken for the panel,
+/// Window icon: Péricles, the launcher's slime, so it is not mistaken for the panel,
 /// which uses the network's "S".
 pub fn icon() -> egui::IconData {
     let icon = image::load_from_memory(include_bytes!("../assets/launcher-icon.png")).expect("o ícone embutido é um PNG válido").to_rgba8();

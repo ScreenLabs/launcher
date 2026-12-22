@@ -147,70 +147,11 @@ fn ink(letter: u8) -> [u8; 3] {
 /// divides it. `None` when no base does.
 pub fn draw(size: u32) -> Option<RgbaImage> {
     let base = BASES.iter().rev().find(|base| size >= base.canvas && size.is_multiple_of(base.canvas))?;
-    Some(imageops::resize(&slime(base, base.face), size, size, imageops::FilterType::Nearest))
+    Some(imageops::resize(&slime(base), size, size, imageops::FilterType::Nearest))
 }
 
-/// The rows of the largest face with the eyes.
-const EYES: std::ops::Range<usize> = 3..10;
-/// Asleep, or in the middle of a blink: the lids are two hanging arcs.
-const CLOSED: [&str; 7] = [
-    "HHHHHHHHHHHHHHHHHSS",
-    "HHHHHHHHHHHHHHHHHSS",
-    "HHHHHHHHHHHHHHHHHSS",
-    "HLHHHHHLHLHHHHHLHSS",
-    "HHLLLLLHHHLLLLLHHSS",
-    "HHHHHHHHHHHHHHHHHSS",
-    "HHHHHHHHHHHHHHHHHSS",
-];
-/// Laughing: the same arcs, upside down.
-const HAPPY: [&str; 7] = [
-    "HHHHHHHHHHHHHHHHHSS",
-    "HHHHHHHHHHHHHHHHHSS",
-    "HHLLLLLHHHLLLLLHHSS",
-    "HLLHHHLLHLLHHHLLHSS",
-    "HLHHHHHLHLHHHHHLHSS",
-    "HHHHHHHHHHHHHHHHHSS",
-    "HHHHHHHHHHHHHHHHHSS",
-];
-/// Inside the frame of an eye that looks to the left, right, up and down: a
-/// dark pupil with its shine on that side.
-const GAZES: [[&str; 4]; 4] = [
-    ["AAAA", "WLAA", "LLAG", "AAGG"],
-    ["AAAA", "AAWL", "GALL", "GGAA"],
-    ["AWLA", "ALLA", "AAAA", "GGGG"],
-    ["AAAA", "AAAA", "AWLA", "GLLG"],
-];
-
-/// The faces the mod uses, in the order of its `SlimeMood.Face`: eyes open,
-/// closed, looking left, right, up and down, and happy.
-const FRAMES: u32 = 7;
-
-/// What the mod draws in the game: the slime of 32 pixels with each face, side by side.
-pub fn sheet() -> RgbaImage {
-    let base = &BASES[2];
-    let mut faces: Vec<Vec<String>> = vec![base.face.iter().map(|row| row.to_string()).collect(); FRAMES as usize];
-    for (frame, eyes) in [(1, CLOSED), (6, HAPPY)] {
-        for (row, drawn) in EYES.zip(eyes) {
-            faces[frame][row] = drawn.to_string();
-        }
-    }
-    for (frame, gaze) in (2..).zip(GAZES) {
-        for (row, inside) in (EYES.start + 2..).zip(gaze) {
-            for eye in [3..7, 11..15] {
-                faces[frame][row].replace_range(eye, inside);
-            }
-        }
-    }
-
-    let mut sheet = RgbaImage::new(base.canvas * FRAMES, base.canvas);
-    for (frame, face) in (0..).zip(&faces) {
-        let rows: Vec<&str> = face.iter().map(String::as_str).collect();
-        imageops::replace(&mut sheet, &slime(base, &rows), frame * i64::from(base.canvas), 0);
-    }
-    sheet
-}
-
-fn slime(base: &Base, face: &[&str]) -> RgbaImage {
+fn slime(base: &Base) -> RgbaImage {
+    let face = base.face;
     let mut picture = RgbaImage::new(base.canvas, base.canvas);
     let mut put = |x: u32, y: u32, [r, g, b]: [u8; 3]| picture.put_pixel(x, y, Rgba([r, g, b, 255]));
 
@@ -271,7 +212,7 @@ mod tests {
     #[test]
     fn the_slime_and_its_outline_fit_every_base() {
         for base in &BASES {
-            let picture = slime(base, base.face);
+            let picture = slime(base);
             let edge = base.canvas - 1;
             let filled = picture.pixels().filter(|pixel| pixel[3] > 0).count() as u32;
             assert!(filled > base.canvas * base.canvas / 2, "{}", base.canvas);
@@ -294,29 +235,5 @@ mod tests {
     fn the_picture_in_the_launcher_is_the_one_drawn_here() {
         let shipped = image::load_from_memory(include_bytes!("../../app/assets/launcher-icon.png")).unwrap().into_rgba8();
         assert!(shipped == draw(256).unwrap(), "rode `cargo run -p xtask -- icon` de novo");
-    }
-
-    #[test]
-    fn the_faces_in_the_sheet_only_change_the_eyes() {
-        let sheet = sheet();
-        assert_eq!(sheet.dimensions(), (32 * FRAMES, 32));
-        let frames: Vec<RgbaImage> = (0..FRAMES).map(|frame| imageops::crop_imm(&sheet, frame * 32, 0, 32, 32).to_image()).collect();
-        assert!(frames[0] == draw(32).unwrap());
-        for (index, frame) in frames.iter().enumerate().skip(1) {
-            let changed: Vec<u32> = frames[0].enumerate_pixels().filter(|(x, y, pixel)| frame.get_pixel(*x, *y) != *pixel).map(|(_, y, _)| y).collect();
-            // The eyes are rows 3 to 9 of the face, which starts at 3 and steps down twice.
-            assert!(changed.iter().all(|y| (6..=14).contains(y)), "{index}");
-            assert!(frames[..index].iter().all(|before| before != frame), "{index}");
-        }
-    }
-
-    #[test]
-    fn the_art_in_the_mod_is_the_one_drawn_here() {
-        let shipped = |name: &str| {
-            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mod/src/main/resources/assets/screen").join(name);
-            image::open(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display())).into_rgba8()
-        };
-        assert!(shipped("icon.png") == draw(128).unwrap(), "rode `cargo run -p xtask -- mod-art` de novo");
-        assert!(shipped("textures/gui/pericles.png") == sheet(), "rode `cargo run -p xtask -- mod-art` de novo");
     }
 }

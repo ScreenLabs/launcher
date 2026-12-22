@@ -22,15 +22,13 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Decide which parts of the repo actually changed so launcher-only edits do
-  # not rebuild Gradle (or churn its 630 MB cache) and mod-only edits do not
-  # compile Rust on every operating system.
+  # An edit that touches no code (a workflow for something else, for example)
+  # does not compile Rust on every operating system.
   changes:
     name: changed paths
     runs-on: ubuntu-latest
     outputs:
       rust: ${{ steps.diff.outputs.rust }}
-      mod: ${{ steps.diff.outputs.mod }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,7 +43,6 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
         run: |
           rust=true
-          mod=true
           base=""
           if [ "$EVENT_NAME" = "pull_request" ]; then
             base="$PR_BASE"
@@ -57,17 +54,12 @@ jobs:
             changed="$(git diff --name-only "$base" "$GITHUB_SHA")"
             echo "$changed"
             rust=false
-            mod=false
-            if printf '%s\n' "$changed" | grep -qE '^(crates/|Cargo\.(toml|lock)|installer/|pack/|\.github/workflows/build\.yml|\.github/scripts/installer\.ps1)'; then
+            if printf '%s\n' "$changed" | grep -qE '^(crates/|Cargo\.(toml|lock)|installer/|\.github/workflows/build\.yml|\.github/scripts/)'; then
               rust=true
-            fi
-            if printf '%s\n' "$changed" | grep -qE '^(mod/|pack/|crates/(manifest|xtask)/|\.github/workflows/build\.yml|\.github/scripts/versions\.sh)'; then
-              mod=true
             fi
           fi
 
           echo "rust=$rust" | tee -a "$GITHUB_OUTPUT"
-          echo "mod=$mod" | tee -a "$GITHUB_OUTPUT"
 
   build:
     needs: changes
@@ -78,15 +70,15 @@ jobs:
         include:
           - name: windows-x64
             os: windows-latest
-            binary: screen-launcher.exe
+            binary: pericles.exe
           # Match release.yml's fixed Ubuntu so both workflows share one rust-cache.
           - name: linux-x64
             os: ubuntu-24.04
-            binary: screen-launcher
+            binary: pericles
           # Paused: GitHub has no Mac to run it on (see release.yml).
           # - name: macos-arm64
           #   os: macos-latest
-          #   binary: screen-launcher
+          #   binary: pericles
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
     env:
@@ -110,14 +102,14 @@ jobs:
       - name: Tests
         run: cargo test --workspace --lib --bins --tests
 
-      # Screen's own Microsoft application id comes from the secret. Without it
+      # Péricles's own Microsoft application id comes from the secret. Without it
       # (a fork, for example; an empty secret counts as missing) the build still
       # succeeds, just without Microsoft login.
       - name: Release build
         env:
           SCREEN_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID }}
           SCREEN_CURSEFORGE_KEY: ${{ secrets.SCREEN_CURSEFORGE_KEY }}
-        run: cargo build --release -p screen-launcher
+        run: cargo build --release -p pericles
 
       # Inno Setup is preinstalled or installed by the script itself (CI is set).
       - name: Windows installer
@@ -129,7 +121,7 @@ jobs:
           mkdir -p dist
           powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 \
             -Version "$launcher_version" \
-            -Exe target/release/screen-launcher.exe \
+            -Exe target/release/pericles.exe \
             -OutDir dist
 
       # On main pushes release.yml handles distribution. Keep manual artifacts available.
@@ -138,53 +130,8 @@ jobs:
         if: ${{ !(github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         uses: actions/upload-artifact@v4
         with:
-          name: screen-launcher-${{ matrix.name }}
+          name: pericles-${{ matrix.name }}
           path: |
             target/release/${{ matrix.binary }}
-            ${{ runner.os == 'Windows' && 'dist/screen-launcher-setup-windows-x64.exe' || '' }}
+            ${{ runner.os == 'Windows' && 'dist/pericles-setup-windows-x64.exe' || '' }}
           if-no-files-found: error
-
-  # The mod, and the pack a release of it would publish (printed, not published).
-  mod:
-    needs: changes
-    if: needs.changes.outputs.mod == 'true'
-    name: mod
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      # Loom and Minecraft 26.4 use Java 25. The legacy jar targets Java 21.
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 25
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-read-only: ${{ github.ref != 'refs/heads/main' }}
-          cache-overwrite-existing: true
-
-      # Unit tests only cover version-independent core/dev packages, so run
-      # them once on the legacy build and assemble the modern jars directly.
-      - name: Build and test
-        working-directory: mod
-        run: |
-          ./gradlew build
-          ./gradlew -Pmodern=26.4 assemble
-          ./gradlew -Pmodern=26.4.1 assemble
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: The pack this build would publish
-        shell: bash
-        run: |
-          versions="$(bash .github/scripts/versions.sh)"
-          eval "$versions"
-          mkdir -p dist
-          cp mod/build/26.4*/libs/screen-mc*-"$mod_version".jar dist/
-          cargo run --profile xtask -p xtask --no-default-features -- pack \
-            --base pack/screen.json \
-            --jar "mod/build/libs/screen-$mod_version.jar" \
-            --mod-version "$mod_version" \
-            --modern-dir dist \
-            --minecraft "$minecraft_version"

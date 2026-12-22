@@ -18,8 +18,6 @@ Uso: cargo run -p xtask -- <comando>
       grava <pasta>/latest.json com os executáveis do launcher que estão nela
   icon --out <ico> --png <png>
       desenha o ícone do launcher: o do Windows (16 a 256 pixels) e o PNG da janela
-  mod-art --dir <mod/src/main/resources/assets/screen>
-      desenha o Péricles do mod: o ícone e a figura do menu
 ";
 
 /// The sizes Windows asks an icon for, smallest first.
@@ -53,10 +51,8 @@ fn run(arguments: &[String]) -> Result<String, String> {
         "manifest" => manifest(option("version")?, Path::new(option("dir")?)).map(|()| String::new()),
         #[cfg(feature = "icon")]
         "icon" => icon(Path::new(option("out")?), Path::new(option("png")?)).map(|()| String::new()),
-        #[cfg(feature = "icon")]
-        "mod-art" => mod_art(Path::new(option("dir")?)).map(|()| String::new()),
         #[cfg(not(feature = "icon"))]
-        "icon" | "mod-art" => Err("esse comando exige a feature `icon` (rode sem --no-default-features)".into()),
+        "icon" => Err("esse comando exige a feature `icon` (rode sem --no-default-features)".into()),
         other => Err(format!("comando desconhecido: {other}\n\n{HELP}")),
     }
 }
@@ -119,17 +115,6 @@ fn icon(out: &Path, png: &Path) -> Result<(), String> {
     let file = std::fs::File::create(out).map_err(|error| format!("{}: {error}", out.display()))?;
     IcoEncoder::new(std::io::BufWriter::new(file)).encode_images(&frames).map_err(|error| format!("{}: {error}", out.display()))?;
     draw(256)?.save_with_format(png, image::ImageFormat::Png).map_err(|error| format!("{}: {error}", png.display()))
-}
-
-/// Draws the slime the mod carries: its icon and the picture in its menu.
-#[cfg(feature = "icon")]
-fn mod_art(dir: &Path) -> Result<(), String> {
-    let icon = slime_icon::draw(128).ok_or("sem desenho do ícone para 128 pixels")?;
-    for (name, picture) in [("icon.png", icon), ("textures/gui/pericles.png", slime_icon::sheet())] {
-        let path = dir.join(name);
-        picture.save_with_format(&path, image::ImageFormat::Png).map_err(|error| format!("{}: {error}", path.display()))?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

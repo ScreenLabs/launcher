@@ -1,8 +1,7 @@
 name: release
 
-# Releases whatever version on main has no release yet. The version in the
-# file decides: `version` in mod/gradle.properties for the mod, the workspace
-# version in Cargo.toml for the launcher. Only the commit at the tip of main
+# Releases the version on main (the workspace version in Cargo.toml) when it
+# has no release yet. Only the commit at the tip of main
 # publishes: a run on another branch, or an old run started again, does the
 # first job and stops (see .github/scripts/release-plan.sh).
 on:
@@ -29,11 +28,8 @@ jobs:
     name: what to release
     runs-on: ubuntu-latest
     outputs:
-      mod_version: ${{ steps.plan.outputs.mod_version }}
-      minecraft_version: ${{ steps.plan.outputs.minecraft_version }}
       launcher_version: ${{ steps.plan.outputs.launcher_version }}
       publish: ${{ steps.plan.outputs.publish }}
-      release_mod: ${{ steps.plan.outputs.release_mod }}
       release_launcher: ${{ steps.plan.outputs.release_launcher }}
       has_msa: ${{ steps.plan.outputs.has_msa }}
     steps:
@@ -44,125 +40,14 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          # The release build needs Screen's own Microsoft application id.
+          # The release build needs Péricles's own Microsoft application id.
           HAS_MSA: ${{ secrets.SCREEN_MSA_CLIENT_ID != '' }}
         run: |
           bash .github/scripts/release-plan.sh > plan.txt
           cat plan.txt
           cat plan.txt >> "$GITHUB_OUTPUT"
 
-  mod:
-    name: mod ${{ needs.plan.outputs.mod_version }}
-    needs: plan
-    if: needs.plan.outputs.release_mod == 'true'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      VERSION: ${{ needs.plan.outputs.mod_version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          # The build below runs code from outside; it gets no token.
-          persist-credentials: false
-
-      # Loom and Minecraft 26.4 use Java 25. The legacy jar targets Java 21.
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 25
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          cache-overwrite-existing: true
-
-      # Unit tests only cover version-independent core/dev packages, so run
-      # them once on the legacy build and assemble the modern jars directly.
-      - name: Build and test
-        working-directory: mod
-        run: |
-          ./gradlew build
-          ./gradlew -Pmodern=26.4 assemble
-          ./gradlew -Pmodern=26.4.1 assemble
-
-      - name: Release
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          jar="mod/build/libs/screen-$VERSION.jar"
-          test -f "$jar"
-          gh release create "mod-$VERSION" "$jar" \
-            "mod/build/26.4/libs/screen-mc26.4-$VERSION.jar" \
-            "mod/build/26.4.1/libs/screen-mc26.4.1-$VERSION.jar" \
-            --title "Péricles mod $VERSION" \
-            --target "$GITHUB_SHA" \
-            --latest=false \
-            --generate-notes
-
-  # The pack launchers read when they open: pack/screen.json of this commit
-  # with one Screen jar per Minecraft version. Runs on every push to main so
-  # an edit to the pack is published as well. Uses xtask without default
-  # features (only depends on the tiny `manifest` crate) so no rust-cache is
-  # needed.
-  pack:
-    name: pack
-    needs: [plan, mod]
-    if: ${{ !cancelled() && needs.plan.outputs.publish == 'true' && (needs.mod.result == 'success' || needs.mod.result == 'skipped') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    env:
-      MOD_VERSION: ${{ needs.plan.outputs.mod_version }}
-      MINECRAFT_VERSION: ${{ needs.plan.outputs.minecraft_version }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - uses: dtolnay/rust-toolchain@stable
-
-      - name: The released jars
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          mkdir -p dist
-          gh release download "mod-$MOD_VERSION" --pattern "screen-*$MOD_VERSION.jar" --dir dist
-
-      - name: Write the pack
-        shell: bash
-        run: |
-          cargo run --profile xtask -p xtask --no-default-features -- pack \
-            --base pack/screen.json \
-            --jar "dist/screen-$MOD_VERSION.jar" \
-            --mod-version "$MOD_VERSION" \
-            --modern-dir dist \
-            --minecraft "$MINECRAFT_VERSION" > dist/screen.json
-          cat dist/screen.json
-
-      - name: Publish it
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view pack > /dev/null 2>&1; then
-            gh release create pack \
-              --title "Pack" \
-              --notes "O pack em vigor. O launcher lê o screen.json daqui ao abrir; o arquivo é trocado a cada release do mod ou mudança no pack." \
-              --target "$GITHUB_SHA" \
-              --latest=false
-          fi
-          mkdir -p published
-          if gh release download pack --pattern screen.json --dir published 2> /dev/null \
-            && cmp -s published/screen.json dist/screen.json; then
-            echo "O pack publicado já é este."
-          else
-            gh release upload pack dist/screen.json --clobber
-          fi
-
-  # Starts in parallel with mod/pack; launcher-publish still gates on pack
-  # succeeding before making the launcher release public.
+  # A draft nobody sees until launcher-publish has every file in it.
   launcher-draft:
     name: Stage launcher release
     needs: [plan]
@@ -225,23 +110,23 @@ jobs:
         include:
           - name: windows-x64
             os: windows-latest
-            binary: screen-launcher.exe
-            asset: screen-launcher-windows-x64.exe
+            binary: pericles.exe
+            asset: pericles-windows-x64.exe
           # A fixed Ubuntu, not the latest: the executable needs the glibc of
           # the system that built it or newer, and a launcher that updates
           # itself must not stop starting the day the runner moves on.
           - name: linux-x64
             os: ubuntu-24.04
-            binary: screen-launcher
-            asset: screen-launcher-linux-x64
+            binary: pericles
+            asset: pericles-linux-x64
           # Paused since 0.6.0: the job waits for a Mac GitHub does not have, fails,
           # and holds the release for everyone. To bring it back, uncomment it here
           # and in build.yml, and in launcher-publish download it too and count one
           # more file.
           # - name: macos-arm64
           #   os: macos-latest
-          #   binary: screen-launcher
-          #   asset: screen-launcher-macos-arm64
+          #   binary: pericles
+          #   asset: pericles-macos-arm64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -267,7 +152,7 @@ jobs:
         env:
           SCREEN_MSA_CLIENT_ID: ${{ secrets.SCREEN_MSA_CLIENT_ID }}
           SCREEN_CURSEFORGE_KEY: ${{ secrets.SCREEN_CURSEFORGE_KEY }}
-        run: cargo build --release -p screen-launcher
+        run: cargo build --release -p pericles
 
       - name: Name it as the release does
         shell: bash
@@ -292,7 +177,7 @@ jobs:
         run: |
           gh release upload "$LAUNCHER_DRAFT" "dist/${{ matrix.asset }}" --clobber
           if [ "${{ matrix.name }}" = windows-x64 ]; then
-            gh release upload "$LAUNCHER_DRAFT" dist/screen-launcher-setup-windows-x64.exe --clobber
+            gh release upload "$LAUNCHER_DRAFT" dist/pericles-setup-windows-x64.exe --clobber
           fi
 
   # All the executables or none: launchers of every system update from the
@@ -300,8 +185,8 @@ jobs:
   # draft by the Windows build and goes out with it.
   launcher-publish:
     name: launcher ${{ needs.plan.outputs.launcher_version }}
-    needs: [plan, pack, launcher-test, launcher-build]
-    if: ${{ !cancelled() && needs.pack.result == 'success' && needs.launcher-test.result == 'success' && needs.launcher-build.result == 'success' }}
+    needs: [plan, launcher-test, launcher-build]
+    if: ${{ !cancelled() && needs.launcher-test.result == 'success' && needs.launcher-build.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -317,12 +202,12 @@ jobs:
       - name: Retrieve the binaries for hashing
         env:
           GH_TOKEN: ${{ github.token }}
-        # Exact names, not a glob: the installer also starts with screen-launcher-
+        # Exact names, not a glob: the installer also starts with pericles-
         # and must not be counted (or hashed) with the executables.
         run: |
           gh release download "$LAUNCHER_DRAFT" --dir dist \
-            --pattern screen-launcher-windows-x64.exe \
-            --pattern screen-launcher-linux-x64
+            --pattern pericles-windows-x64.exe \
+            --pattern pericles-linux-x64
 
       - name: Write latest.json
         shell: bash

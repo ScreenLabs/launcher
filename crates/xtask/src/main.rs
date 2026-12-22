@@ -2,7 +2,7 @@
 //! published is what the launcher reads.
 
 #[cfg(feature = "icon")]
-mod block_icon;
+mod slime_icon;
 
 use std::{collections::BTreeMap, path::Path, process::ExitCode};
 
@@ -140,7 +140,7 @@ fn icon(out: &Path, png: &Path) -> Result<(), String> {
         codecs::ico::{IcoEncoder, IcoFrame},
     };
 
-    let draw = |size: u32| block_icon::draw(size).ok_or_else(|| format!("sem desenho do ícone para {size} pixels"));
+    let draw = |size: u32| slime_icon::draw(size).ok_or_else(|| format!("sem desenho do ícone para {size} pixels"));
 
     let mut frames = Vec::new();
     for size in ICON_SIZES {

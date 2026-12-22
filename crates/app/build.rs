@@ -8,8 +8,8 @@ fn main() {
     let mut resource = winresource::WindowsResource::new();
     resource
         .set_icon("assets/screen.ico")
-        .set("ProductName", "Screen Launcher")
-        .set("FileDescription", "Screen Launcher")
+        .set("ProductName", "Péricles")
+        .set("FileDescription", "Péricles")
         .set("CompanyName", "Rede Screen");
     if let Err(error) = resource.compile() {
         println!("cargo:warning=could not embed the icon: {error}");

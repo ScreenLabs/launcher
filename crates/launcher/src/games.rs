@@ -33,7 +33,7 @@ pub enum Refusal {
     AccountInUse(String),
     #[error("Feche os jogos antes de mexer em mods, texturas ou shaders.")]
     GamesOpen,
-    #[error("Feche o jogo aberto em {0} antes de apagar a instância.")]
+    #[error("Feche primeiro o jogo aberto em {0}.")]
     InstanceInUse(String),
 }
 
@@ -74,15 +74,24 @@ impl Games {
         Ok(())
     }
 
-    /// Starts deleting an instance. Like any preparation it is one thing at a
-    /// time, so no game can open in the folder while it goes; a game already
-    /// open in it refuses.
-    pub fn begin_delete(&mut self, instance: &Instance) -> Result<(), Refusal> {
+    /// Starts something with a whole instance: deleting it, or copying it
+    /// out. Like any preparation it is one thing at a time, so no game can
+    /// open in the folder meanwhile; a game already open in it refuses.
+    pub fn begin_alone(&mut self, instance: &Instance) -> Result<(), Refusal> {
         if self.preparing {
             return Err(Refusal::Busy);
         }
         if self.running_in(&instance.id) {
             return Err(Refusal::InstanceInUse(instance.name.clone()));
+        }
+        self.preparing = true;
+        Ok(())
+    }
+
+    /// Starts something that touches no instance there is.
+    pub fn begin_apart(&mut self) -> Result<(), Refusal> {
+        if self.preparing {
+            return Err(Refusal::Busy);
         }
         self.preparing = true;
         Ok(())
@@ -246,18 +255,18 @@ mod tests {
     fn an_instance_in_use_is_not_deleted() {
         let mut games = Games::default();
         games.begin_launch(&miguel()).unwrap();
-        assert_eq!(games.begin_delete(&instance("a")), Err(Refusal::Busy));
-        assert_eq!(games.begin_delete(&instance("b")), Err(Refusal::Busy), "one thing at a time");
+        assert_eq!(games.begin_alone(&instance("a")), Err(Refusal::Busy));
+        assert_eq!(games.begin_alone(&instance("b")), Err(Refusal::Busy), "one thing at a time");
         games.opened(miguel(), &instance("a"));
 
-        assert_eq!(games.begin_delete(&instance("a")), Err(Refusal::InstanceInUse("Instância a".into())));
+        assert_eq!(games.begin_alone(&instance("a")), Err(Refusal::InstanceInUse("Instância a".into())));
         assert!(!games.is_preparing());
         assert_eq!(
             Refusal::InstanceInUse("Instância a".into()).to_string(),
-            "Feche o jogo aberto em Instância a antes de apagar a instância."
+            "Feche primeiro o jogo aberto em Instância a."
         );
 
-        assert_eq!(games.begin_delete(&instance("b")), Ok(()), "a game open elsewhere does not hold this one");
+        assert_eq!(games.begin_alone(&instance("b")), Ok(()), "a game open elsewhere does not hold this one");
         assert_eq!(games.begin_launch(&alt()), Err(Refusal::Busy));
         games.finish();
         assert_eq!(games.begin_launch(&alt()), Ok(()));

@@ -26,16 +26,17 @@ use crate::{
     games::{GameId, GameInfo, Games},
     http,
     icons::{self, IconRequest, Modrinth},
-    install::{self, InstallError, Progress, ProgressUpdate},
+    install::{self, Progress, ProgressUpdate},
     instances::{self, Instance, InstanceError, Listed, World},
     launch::{self, LaunchOptions, QuickPlay, Session},
-    meta::{self, MetaError},
+    loader::{self, Loader, LoaderError},
     local::{self, LocalFile},
     mods::{self, Kind, Lock, ModsError, Source},
     pack::{Pack, Published},
     ping::{self, PingResult},
     recent::{self, Place, Recent},
     servers::{self, ServerListChange},
+    share::{self, Part},
     skins::{self, Mojang},
     update::{self, Outcome},
     versions::{self, Offered, Sources},
@@ -104,15 +105,25 @@ pub enum Command {
     /// Work on that instance, by the name of its folder.
     SelectInstance(String),
     /// A new instance for that Minecraft version, selected right away.
-    CreateInstance { name: String, minecraft: String },
+    CreateInstance { name: String, minecraft: String, loader: Loader },
     /// Get the files of that Minecraft version in the background, so its
     /// first game opens sooner. Says nothing: a game being opened takes over.
-    PreloadGame(String),
+    PreloadGame { minecraft: String, loader: Loader },
     RenameInstance { id: String, name: String },
     /// Memory for that instance's game; `None` goes back to the one in the settings.
     SetInstanceMemory { id: String, memory_mb: Option<u32> },
+    /// Java options for that instance's game, as typed.
+    SetInstanceFlags { id: String, jvm_args: String },
+    /// Open that instance with another loader, with the mods made for it.
+    SetInstanceLoader { id: String, loader: Loader },
     /// Delete that instance's folder, worlds and all.
     DeleteInstance(String),
+    /// Write the chosen parts of that instance to a file; answers with
+    /// [`Event::Exported`].
+    ExportInstance { id: String, parts: Vec<Part>, to: PathBuf },
+    /// Bring in an instance someone exported, selected right away; answers
+    /// with [`Event::Imported`].
+    ImportInstance(PathBuf),
     /// Ask which Minecraft versions an instance can be made for; answers
     /// with [`Event::Versions`].
     LoadVersions,
@@ -173,6 +184,9 @@ pub enum Event {
     /// Every instance as it is on disk, sent whole whenever one changes, and
     /// the one the launcher works on.
     Instances { list: Vec<Listed>, selected: Option<String> },
+    Exported { instance: String, to: PathBuf },
+    /// The instance that came in, by the name of its folder.
+    Imported(String),
     /// The Minecraft versions an instance can be made for.
     Versions(Vec<Offered>),
     Worlds { instance: String, worlds: Vec<World>, screenshots: usize },
@@ -185,9 +199,7 @@ pub enum LaunchError {
     #[error(transparent)]
     Account(#[from] AccountError),
     #[error(transparent)]
-    Meta(#[from] MetaError),
-    #[error(transparent)]
-    Install(#[from] InstallError),
+    Loader(#[from] LoaderError),
     #[error(transparent)]
     Mods(#[from] ModsError),
     #[error("{NO_INSTANCE}")]
@@ -202,6 +214,7 @@ pub struct Launched {
     pub child: tokio::process::Child,
     /// The instance the game runs in.
     pub instance: Instance,
+    pub loader_version: Option<String>,
     pub lock: Lock,
 }
 
@@ -227,6 +240,8 @@ pub struct Prepared {
     pub instance: Instance,
     pub version: schema::version::MinecraftVersion,
     pub files: install::GameFiles,
+    /// The version of Forge or NeoForge it got.
+    pub loader_version: Option<String>,
     /// The instance's game folder.
     pub folder: PathBuf,
     pub lock: Lock,
@@ -246,29 +261,23 @@ pub async fn prepare(
     frozen: bool,
     progress: &Progress,
 ) -> Result<Prepared, LaunchError> {
-    let (version, files) = game_files(client, dirs, &instance.minecraft, config.java_path.as_deref(), progress).await?;
+    progress(ProgressUpdate { label: "Conferindo a versão", done: 0, total: 0 });
+    let kept = instance.loader_version.as_deref();
+    let ready = loader::prepare(client, dirs, &instance.minecraft, instance.loader, kept, config.java_path.as_deref(), progress).await?;
 
     let lock = prepare_instance(client, dirs, pack, instance, options_from, frozen, progress).await?;
-    Ok(Prepared { instance: instance.clone(), version, files, folder: dirs.instance(&instance.id), lock })
-}
-
-/// What every instance of that Minecraft version shares: the game, its
-/// sounds and textures, and Java.
-async fn game_files(
-    client: &reqwest::Client,
-    dirs: &Dirs,
-    minecraft: &str,
-    java: Option<&Path>,
-    progress: &Progress,
-) -> Result<(schema::version::MinecraftVersion, install::GameFiles), LaunchError> {
-    progress(ProgressUpdate { label: "Conferindo a versão", done: 0, total: 0 });
-    let version = meta::resolve_version(client, dirs, minecraft).await?;
-    let files = install::install_game(client, dirs, &version, java, progress).await?;
-    Ok((version, files))
+    Ok(Prepared {
+        instance: instance.clone(),
+        version: ready.version,
+        files: ready.files,
+        loader_version: ready.loader_version,
+        folder: dirs.instance(&instance.id),
+        lock,
+    })
 }
 
 /// The instance's game folder: options, mods and the server list. The pack
-/// only goes into an instance of a version it lists: any other gets what
+/// only goes into a Fabric instance of a version it lists: any other gets what
 /// the player put there and its server list is left alone. With `frozen` a
 /// game is open in this instance and using the folder: on Windows its mod
 /// jars are locked, so nothing is resolved, downloaded, swapped or removed,
@@ -297,7 +306,7 @@ pub(crate) async fn prepare_instance(
 
     let lock = mods::sync(client, &folder, pack, instance.extras(), &instance.minecraft, false, progress).await?;
 
-    if pack.covers(&instance.minecraft) && instance.removed_server.as_ref() != Some(&pack.server.address) {
+    if instance.gets_pack(pack) && instance.removed_server.as_ref() != Some(&pack.server.address) {
         let servers_dat = folder.join("servers.dat");
         match servers::ensure_server(&servers_dat, &pack.server.name, &pack.server.address) {
             Ok(ServerListChange::SkippedUnreadable) => log::warn!("servers.dat ilegível; a lista de servidores ficou como estava"),
@@ -312,7 +321,13 @@ pub(crate) async fn prepare_instance(
 /// one, and at the main menu: it only goes into a server or a world when the
 /// player asks for that one.
 pub fn launch_options(config: &Config, instance: &Instance) -> LaunchOptions {
+    // Checked when typed: only a file changed by hand gets here wrong.
+    let jvm_args = launch::split_flags(&instance.jvm_args).unwrap_or_else(|error| {
+        log::warn!("as flags de {} ficaram de fora: {error}", instance.name);
+        Vec::new()
+    });
     LaunchOptions {
+        jvm_args,
         memory_mb: instance.memory_mb.unwrap_or(config.memory_mb),
         quick_play: None,
     }
@@ -327,7 +342,7 @@ pub fn start(
     let args = launch::build_args(&prepared.version, &prepared.files, &prepared.folder, session, &options);
     let java = prepared.files.java;
     let child = launch::spawn(&java, args, &prepared.folder).map_err(|source| LaunchError::Spawn { java, source })?;
-    Ok(Launched { child, instance: prepared.instance, lock: prepared.lock })
+    Ok(Launched { child, instance: prepared.instance, loader_version: prepared.loader_version, lock: prepared.lock })
 }
 
 /// The whole road from "the player pressed play" to a running game.
@@ -848,16 +863,16 @@ impl Shared {
             },
             Command::RefreshMods => {
                 let asked = self.current().map(|instance| instance.id);
-                tokio::spawn(self.sync_mods(true, asked));
+                tokio::spawn(self.sync_mods(true, asked, None));
             },
             Command::Add { kind, project } => {
                 if let Some(changed) = self.set_extra(kind, &project, true) {
-                    tokio::spawn(self.sync_mods(false, Some(changed)));
+                    tokio::spawn(self.sync_mods(false, Some(changed), None));
                 }
             },
             Command::Remove { kind, project } => {
                 if let Some(changed) = self.set_extra(kind, &project, false) {
-                    tokio::spawn(self.sync_mods(false, Some(changed)));
+                    tokio::spawn(self.sync_mods(false, Some(changed), None));
                 }
             },
             Command::SetEnabled { project, enabled } => {
@@ -883,13 +898,14 @@ impl Shared {
                     return;
                 };
                 if self.change_instance(&instance.id, |instance| instance.removed_mods.clear()) {
-                    tokio::spawn(self.sync_mods(false, Some(instance.id)));
+                    tokio::spawn(self.sync_mods(false, Some(instance.id), None));
                 }
             },
             Command::AddFiles { instance, kind, paths } => {
+                let loader = instances::load(&self.dirs, &instance).map(|instance| instance.loader).unwrap_or_default();
                 self.change_files(Some(instance), |folder| {
                     // One that does not serve does not keep the others out.
-                    let refused: Vec<String> = paths.iter().filter_map(|path| local::add(folder, kind, path).err()).map(|error| error.to_string()).collect();
+                    let refused: Vec<String> = paths.iter().filter_map(|path| local::add(folder, kind, loader, path).err()).map(|error| error.to_string()).collect();
                     if refused.is_empty() { Ok(()) } else { Err(refused.join("\n")) }
                 });
             },
@@ -905,7 +921,7 @@ impl Shared {
                     return;
                 };
                 tokio::spawn(async move {
-                    match mods::search(&self.client, source, kind, &query, &instance.minecraft, offset).await {
+                    match mods::search(&self.client, source, kind, &query, &instance.minecraft, instance.loader, offset).await {
                         Ok(result) => self.emit(Event::SearchResults { source, kind, query, offset, result }),
                         Err(error) => self.error(error),
                     }
@@ -982,7 +998,7 @@ impl Shared {
                     self.emit_instances();
                 },
             },
-            Command::CreateInstance { name, minecraft } => {
+            Command::CreateInstance { name, minecraft, loader } => {
                 let known = versions::kept(&self.dirs, &self.pack());
                 if !known.iter().any(|offered| offered.minecraft == minecraft) {
                     self.error(format!("O launcher não conhece a versão {minecraft} do Minecraft."));
@@ -990,14 +1006,14 @@ impl Shared {
                 }
                 let created = {
                     let _changes = self.instance_changes.lock().unwrap();
-                    instances::create(&self.dirs, &name, &minecraft)
+                    instances::create(&self.dirs, &name, &minecraft, loader)
                 };
                 match created {
                     Ok(instance) => self.select(Some(instance.id)),
                     Err(error) => self.error(error),
                 }
             },
-            Command::PreloadGame(minecraft) => self.preload(minecraft),
+            Command::PreloadGame { minecraft, loader } => self.preload(minecraft, loader),
             Command::RenameInstance { id, name } => {
                 let renamed = {
                     let _changes = self.instance_changes.lock().unwrap();
@@ -1012,8 +1028,23 @@ impl Shared {
                 let memory_mb = memory_mb.map(|memory| memory.clamp(*instances::MEMORY_MB.start(), *instances::MEMORY_MB.end()));
                 self.change_instance(&id, |instance| instance.memory_mb = memory_mb);
             },
+            Command::SetInstanceFlags { id, jvm_args } => match launch::split_flags(&jvm_args) {
+                Ok(_) => {
+                    self.change_instance(&id, |instance| instance.jvm_args = jvm_args.trim().to_string());
+                },
+                Err(error) => self.error(error),
+            },
+            Command::SetInstanceLoader { id, loader } => {
+                tokio::spawn(self.sync_mods(false, Some(id), Some(loader)));
+            },
             Command::DeleteInstance(id) => {
                 tokio::spawn(self.delete_instance(id));
+            },
+            Command::ExportInstance { id, parts, to } => {
+                tokio::spawn(self.export_instance(id, parts, to));
+            },
+            Command::ImportInstance(from) => {
+                tokio::spawn(self.import_instance(from));
             },
             Command::LoadVersions => {
                 tokio::spawn(async move {
@@ -1121,19 +1152,18 @@ impl Shared {
     }
 
     /// Installs, removes or updates mods outside of a launch, in the
-    /// instance that was selected when the player `asked`.
-    async fn sync_mods(self: Arc<Self>, refresh: bool, asked: Option<String>) {
-        let begun = {
-            let mut games = self.games.lock().unwrap();
-            let begun = games.begin_mods();
-            if begun.is_ok() {
-                self.emit(Event::Busy(true));
-            }
-            begun
-        };
-        if let Err(refusal) = begun {
-            self.error(refusal);
+    /// instance that was selected when the player `asked`; with `switch`,
+    /// after that instance changes to that loader.
+    async fn sync_mods(self: Arc<Self>, refresh: bool, asked: Option<String>, switch: Option<Loader>) {
+        if !self.begin(Games::begin_mods) {
             return;
+        }
+        if let Some(id) = &asked {
+            if let Some(loader) = switch {
+                self.switch_loader(id, loader);
+            } else if refresh && instances::load(&self.dirs, id).is_some_and(|instance| instance.loader_version.is_some()) {
+                self.change_instance(id, |instance| instance.loader_version = None);
+            }
         }
         self.refresh_pack().await;
         let pack = self.pack();
@@ -1153,9 +1183,91 @@ impl Shared {
                 }
             },
         }
+        self.finish();
+    }
+
+    /// Another loader for the instance. Its own version is chosen the next
+    /// time it opens, and the player's own mods that are not for it go off.
+    fn switch_loader(&self, id: &str, loader: Loader) {
+        let changed = self.change_instance(id, |instance| {
+            if instance.loader != loader {
+                (instance.loader, instance.loader_version) = (loader, None);
+            }
+        });
+        let folder = self.dirs.instance(id);
+        if changed && let Err(error) = local::fit(&folder, Lock::load(&folder).as_ref(), loader) {
+            self.error(error);
+        }
+    }
+
+    /// Marks the launcher as busy when `begin` lets it, and says why when not.
+    fn begin(&self, begin: impl FnOnce(&mut Games) -> Result<(), crate::games::Refusal>) -> bool {
+        let begun = {
+            let mut games = self.games.lock().unwrap();
+            let begun = begin(&mut games);
+            if begun.is_ok() {
+                self.emit(Event::Busy(true));
+            }
+            begun
+        };
+        if let Err(refusal) = &begun {
+            self.error(refusal);
+        }
+        begun.is_ok()
+    }
+
+    fn finish(&self) {
         let mut games = self.games.lock().unwrap();
         games.finish();
         self.emit(Event::Busy(false));
+    }
+
+    async fn export_instance(self: Arc<Self>, id: String, parts: Vec<Part>, to: PathBuf) {
+        let Some(instance) = instances::load(&self.dirs, &id) else {
+            self.error(InstanceError::Missing);
+            return;
+        };
+        if !self.begin(|games| games.begin_alone(&instance)) {
+            return;
+        }
+        let (shared, target) = (Arc::clone(&self), to.clone());
+        let progress = self.progress();
+        let written = tokio::task::spawn_blocking(move || share::export(&shared.dirs, &shared.pack(), &instance, &parts, &target, &progress)).await;
+        match written {
+            Ok(Ok(())) => self.emit(Event::Exported { instance: id, to }),
+            Ok(Err(error)) => self.error(format!("Não consegui exportar: {error}")),
+            Err(error) => self.error(format!("Não consegui exportar: {error}")),
+        }
+        self.finish();
+    }
+
+    async fn import_instance(self: Arc<Self>, from: PathBuf) {
+        if !self.begin(Games::begin_apart) {
+            return;
+        }
+        let shared = Arc::clone(&self);
+        let progress = self.progress();
+        let brought = tokio::task::spawn_blocking(move || {
+            let known = versions::kept(&shared.dirs, &shared.pack());
+            let known = |minecraft: &str| known.iter().any(|offered| offered.minecraft == minecraft);
+            share::import(&shared.dirs, &from, known, &shared.instance_changes, &progress)
+        })
+        .await;
+        let mut arrived = None;
+        match brought {
+            Ok(Ok(instance)) => {
+                self.select(Some(instance.id.clone()));
+                self.emit(Event::Imported(instance.id.clone()));
+                arrived = Some(instance.id);
+            },
+            Ok(Err(error)) => self.error(error),
+            Err(error) => self.error(format!("Não consegui importar: {error}")),
+        }
+        self.finish();
+        // With a game open the mods wait for the first time it is played.
+        if arrived.is_some() && self.games.lock().unwrap().open().is_empty() {
+            tokio::spawn(self.sync_mods(false, arrived, None));
+        }
     }
 
     /// Deletes an instance's folder, the last one included. Refused for one
@@ -1166,16 +1278,7 @@ impl Shared {
             self.error(InstanceError::Missing);
             return;
         };
-        let begun = {
-            let mut games = self.games.lock().unwrap();
-            let begun = games.begin_delete(&instance);
-            if begun.is_ok() {
-                self.emit(Event::Busy(true));
-            }
-            begun
-        };
-        if let Err(refusal) = begun {
-            self.error(refusal);
+        if !self.begin(|games| games.begin_alone(&instance)) {
             return;
         }
 
@@ -1205,15 +1308,13 @@ impl Shared {
         } else {
             self.emit_instances();
         }
-        let mut games = self.games.lock().unwrap();
-        games.finish();
-        self.emit(Event::Busy(false));
+        self.finish();
     }
 
     /// Gets the files of `minecraft` before anyone asks to play it. Only the
     /// files every instance shares, so mods can be added meanwhile. The last
     /// one asked for takes the place of the one before.
-    fn preload(self: Arc<Self>, minecraft: String) {
+    fn preload(self: Arc<Self>, minecraft: String, loader: Loader) {
         let games = self.games.lock().unwrap();
         // A preparation going on may be writing the same files.
         if games.is_preparing() {
@@ -1229,7 +1330,7 @@ impl Shared {
                 let _ = before.await;
             }
             let java = shared.config().java_path;
-            match game_files(&shared.client, &shared.dirs, &minecraft, java.as_deref(), &install::no_progress()).await {
+            match loader::prepare(&shared.client, &shared.dirs, &minecraft, loader, None, java.as_deref(), &install::no_progress()).await {
                 Ok(_) => log::info!("arquivos do Minecraft {minecraft} prontos"),
                 Err(error) => log::warn!("não consegui adiantar os arquivos do Minecraft {minecraft}: {error}"),
             }
@@ -1346,7 +1447,10 @@ impl Shared {
             self.emit_mods(&game.instance, launched.lock);
         }
         // The source of `options.txt` for an instance made after this.
-        self.change_instance(&game.instance, |instance| instance.last_played = Some(chrono::Utc::now()));
+        self.change_instance(&game.instance, |instance| {
+            instance.last_played = Some(chrono::Utc::now());
+            instance.loader_version = launched.loader_version;
+        });
 
         // Only now: the window drops lines of a game it does not know yet.
         let token: Arc<str> = token.into();
@@ -1754,7 +1858,7 @@ mod tests {
         assert!(quiet(&backend));
         assert!(instances::list(&dirs).is_empty());
 
-        backend.send(Command::CreateInstance { name: "Primeira".into(), minecraft: "1.21.11".into() });
+        backend.send(Command::CreateInstance { name: "Primeira".into(), minecraft: "1.21.11".into(), loader: Loader::Fabric });
         assert!(matches!(next(&backend), Event::Config(config) if config.selected_instance.as_deref() == Some("primeira")));
         let (list, selected) = listed_in(next(&backend)).expect("the list");
         assert_eq!((ids(&list), selected.as_deref()), (vec!["primeira"], Some("primeira")));
@@ -1796,7 +1900,7 @@ mod tests {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
 
-        backend.send(Command::CreateInstance { name: "  Teste ".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "  Teste ".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         assert!(matches!(next(&backend), Event::Config(config) if config.selected_instance.as_deref() == Some("teste")));
         let (list, selected) = listed_in(next(&backend)).unwrap();
         assert_eq!((ids(&list), selected.as_deref()), (vec!["rede-screen", "teste"], Some("teste")));
@@ -1811,7 +1915,7 @@ mod tests {
 
         backend.send(Command::RenameInstance { id: "teste".into(), name: "rede screen".into() });
         assert_eq!(error_in(next(&backend)).as_deref(), Some("Já existe uma instância com esse nome."));
-        backend.send(Command::CreateInstance { name: "Outro NOME".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "Outro NOME".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         assert_eq!(error_in(next(&backend)).as_deref(), Some("Já existe uma instância com esse nome."));
         assert_eq!(instances::list(&dirs).len(), 2);
     }
@@ -1821,7 +1925,7 @@ mod tests {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
 
-        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "9.9.9".into() });
+        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "9.9.9".into(), loader: Loader::Fabric });
 
         assert_eq!(error_in(next(&backend)).as_deref(), Some("O launcher não conhece a versão 9.9.9 do Minecraft."));
         assert_eq!(instances::list(&dirs).len(), 1);
@@ -1871,7 +1975,7 @@ mod tests {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
 
-        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         until(&backend, &next, mods_in);
         std::fs::create_dir_all(dirs.instance("teste").join("saves").join("mundo")).unwrap();
 
@@ -1931,7 +2035,7 @@ mod tests {
     fn a_selected_instance_that_vanished_falls_back() {
         let (_temp, dirs) = dirs();
         let (backend, next) = settled(dirs.clone());
-        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into() });
+        backend.send(Command::CreateInstance { name: "Teste".into(), minecraft: "26.4".into(), loader: Loader::Fabric });
         until(&backend, &next, mods_in);
 
         // The player deletes the selected folder by hand.
@@ -2052,7 +2156,7 @@ mod tests {
         shared.select(Some("b".into()));
         drain(&events);
 
-        Arc::clone(&shared).sync_mods(false, asked).await;
+        Arc::clone(&shared).sync_mods(false, asked, None).await;
 
         assert!(Lock::load(&dirs.instance("a")).is_some(), "A was the one asked for");
         assert!(Lock::load(&dirs.instance("b")).is_none(), "B was only looked at");
@@ -2060,7 +2164,7 @@ mod tests {
         assert!(!sent.iter().any(|event| matches!(event, Event::Mods(_))), "the window is showing B: A's mods are not its");
         assert!(sent.iter().any(|event| matches!(event, Event::Instances { .. })), "A's row still gets its count");
 
-        Arc::clone(&shared).sync_mods(false, Some("b".into())).await;
+        Arc::clone(&shared).sync_mods(false, Some("b".into()), None).await;
         assert!(drain(&events).iter().any(|event| matches!(event, Event::Mods(Some(_)))), "B's mods are");
     }
 
@@ -2125,7 +2229,7 @@ mod tests {
 
         // And none starts while something is being prepared.
         shared.games.lock().unwrap().begin_mods().unwrap();
-        Arc::clone(&shared).preload("1.21.11".into());
+        Arc::clone(&shared).preload("1.21.11".into(), Loader::Fabric);
         assert!(shared.preload.lock().unwrap().is_none());
     }
 
@@ -2227,7 +2331,7 @@ mod tests {
         // In use it stays; closed, it can go.
         Arc::clone(&shared).delete_instance("rede-screen".into()).await;
         let refused: Vec<String> = drain(&events).into_iter().filter_map(error_in).collect();
-        assert_eq!(refused, ["Feche o jogo aberto em Rede Screen antes de apagar a instância."]);
+        assert_eq!(refused, ["Feche primeiro o jogo aberto em Rede Screen."]);
         assert!(dirs.instance("rede-screen").is_dir());
 
         shared.games.lock().unwrap().closed(game.id);

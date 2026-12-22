@@ -224,7 +224,11 @@ fn instance_tile(app: &App, ui: &mut egui::Ui, size: egui::Vec2, instance: &Inst
     });
     inside.add_space(9.0);
     inside.add(egui::Label::new(theme::bold(&instance.name, 15.0)).truncate());
-    inside.add(egui::Label::new(theme::muted(played(instance), 12.5)).truncate());
+    let under = match app.model.is_open(&instance.id) {
+        true => theme::bold("Jogando agora", 12.5).color(theme::GOOD),
+        false => theme::muted(played(instance), 12.5),
+    };
+    inside.add(egui::Label::new(under).truncate());
     if play { Some(true) } else { response.clicked().then_some(false) }
 }
 
@@ -379,7 +383,7 @@ fn action(app: &mut App, ui: &mut egui::Ui, situation: &Situation, asked: &mut V
 
 /// "Fabric 26.4 · jogado há 3 h · 12 h 05 min no total", as far as it goes.
 fn going_on(instance: &Instance) -> String {
-    let mut text = format!("Fabric {}", instance.minecraft);
+    let mut text = instance.runs();
     if let Some(at) = instance.last_played {
         text += &format!(" · jogado {}", ago((chrono::Utc::now() - at).to_std().unwrap_or_default()));
     }

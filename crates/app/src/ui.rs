@@ -82,13 +82,14 @@ pub fn run(dirs: Dirs, pack: Pack, exe: Option<PathBuf>) -> Result<(), String> {
 }
 
 /// Development builds can open on another screen, to take pictures of each
-/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|quickplay|log|skins`.
+/// one without clicking: `SCREEN_LAUNCHER_TAB=mods|texturas|shaders|buscar|instancias|quickplay|log|ajustes|skins`.
 fn first_screen() -> (Tab, mods::View, instances::View) {
-    use instances::{Part::{Content, Log, Quickplay}, View::{Inside, List}};
+    use instances::{Part::{Content, Log, Quickplay, Settings}, View::{Inside, List}};
     let wanted = if cfg!(debug_assertions) { std::env::var("SCREEN_LAUNCHER_TAB").unwrap_or_default() } else { String::new() };
     match wanted.as_str() {
         "quickplay" => (Tab::Instances, mods::View::Installed, Inside(Quickplay)),
         "log" => (Tab::Instances, mods::View::Installed, Inside(Log)),
+        "ajustes" => (Tab::Instances, mods::View::Installed, Inside(Settings)),
         "mods" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Mod))),
         "texturas" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Resourcepack))),
         "shaders" => (Tab::Instances, mods::View::Installed, Inside(Content(Kind::Shader))),
@@ -121,9 +122,15 @@ struct App {
     /// The instance the window that asks before deleting is about, while it is open.
     deleting: Option<String>,
     /// The name being typed in an instance's settings.
-    rename: instances::Rename,
+    rename: instances::Typed,
+    /// The Java options being typed there.
+    flags: instances::Typed,
+    /// What is chosen in the window that exports an instance, while it is open.
+    exporting: Option<instances::Export>,
     /// The game whose log was picked in Log ao vivo.
     log_view: Option<GameId>,
+    /// What is being looked for in that log.
+    log_find: logs::Find,
     search_text: String,
     /// What is typed in a nick field of the Play screen.
     nick_text: String,
@@ -155,7 +162,7 @@ struct App {
     /// Whether this build can search CurseForge.
     curseforge: bool,
     /// The answer of the system's window for choosing files, while it is open.
-    picking: Option<Receiver<Command>>,
+    picking: Option<Receiver<Picked>>,
     /// Projects whose icon was already asked for, so each is asked for once.
     icons_asked: HashSet<String>,
     /// Whether anything outside this machine is asked for at all: heads and
@@ -196,8 +203,11 @@ impl App {
             servers: servers::List::default(),
             new_instance: None,
             deleting: None,
-            rename: instances::Rename::default(),
+            rename: Default::default(),
+            flags: Default::default(),
+            exporting: None,
             log_view: None,
+            log_find: logs::Find::default(),
             search_text: String::new(),
             nick_text: String::new(),
             offline_form: false,
@@ -239,7 +249,10 @@ impl App {
     /// The pack applies to the selected instance: its mods go in, and its
     /// server is there to be joined.
     fn covered(&self) -> bool {
-        self.pack.covers(&self.mc_version())
+        match self.model.current() {
+            Some(instance) => instance.gets_pack(&self.pack),
+            None => self.pack.covers(&self.mc_version()),
+        }
     }
 
     fn take_events(&mut self) {
@@ -337,6 +350,12 @@ impl App {
                     self.instances_view = instances::View::Inside(instances::Part::Quickplay);
                 }
             },
+            Event::Imported(_) => {
+                self.new_instance = None;
+                self.tab = Tab::Instances;
+                self.instances_view = instances::View::Inside(instances::Part::Quickplay);
+                self.quickplay = Default::default();
+            },
             Event::Pack(pack) => {
                 self.pack = pack.clone();
                 self.backend.send(Command::LoadMods);
@@ -360,23 +379,47 @@ impl App {
         let Some(instance) = self.model.current().map(|instance| instance.id.clone()) else {
             return;
         };
-        self.pick("Importar", kind.extension(), move |paths| Command::AddFiles { instance, kind, paths });
+        let extension = kind.extension().trim_start_matches('.');
+        self.pick("Importar", &[extension], move |paths| Picked::Send(Command::AddFiles { instance, kind, paths }));
     }
 
-    /// Opens the system's window for choosing files that end in `extension`
-    /// and sends the command `wanted` makes of them.
-    fn pick(&mut self, title: &str, extension: &str, wanted: impl FnOnce(Vec<PathBuf>) -> Command + Send + 'static) {
+    /// Opens the system's window for choosing files that end in one of
+    /// `extensions` and does what `wanted` makes of them.
+    fn pick(&mut self, title: &str, extensions: &[&str], wanted: impl FnOnce(Vec<PathBuf>) -> Picked + Send + 'static) {
         if self.picking.is_some() {
             return;
         }
-        let chosen = rfd::AsyncFileDialog::new().set_title(title).add_filter(extension, &[extension.trim_start_matches('.')]).pick_files();
+        let name = extensions.iter().map(|extension| format!(".{extension}")).collect::<Vec<_>>().join(", ");
+        let chosen = rfd::AsyncFileDialog::new().set_title(title).add_filter(name, extensions).pick_files();
+        self.wait_for_pick(async move {
+            let paths: Vec<PathBuf> = chosen.await.into_iter().flatten().map(|file| file.path().to_path_buf()).collect();
+            (!paths.is_empty()).then(|| wanted(paths))
+        });
+    }
+
+    /// Opens the system's window for choosing where to save a file, called
+    /// `name` until the player says otherwise.
+    fn pick_target(&mut self, title: &str, name: &str, extension: &'static str, wanted: impl FnOnce(PathBuf) -> Picked + Send + 'static) {
+        if self.picking.is_some() {
+            return;
+        }
+        let file = format!("{name}.{extension}");
+        let chosen = rfd::AsyncFileDialog::new().set_title(title).set_file_name(file).add_filter(format!(".{extension}"), &[extension]).save_file();
+        self.wait_for_pick(async move {
+            let mut path = chosen.await?.path().to_path_buf();
+            if path.extension().is_none() {
+                path.set_extension(extension);
+            }
+            Some(wanted(path))
+        });
+    }
+
+    fn wait_for_pick(&mut self, picked: impl Future<Output = Option<Picked>> + Send + 'static) {
         let (sender, receiver) = channel();
         let wake = waker(&self.ctx);
         std::thread::spawn(move || {
-            let chosen = futures_executor::block_on(chosen);
-            let paths: Vec<PathBuf> = chosen.into_iter().flatten().map(|file| file.path().to_path_buf()).collect();
-            if !paths.is_empty() {
-                let _ = sender.send(wanted(paths));
+            if let Some(picked) = futures_executor::block_on(picked) {
+                let _ = sender.send(picked);
             }
             // Cancelled, the channel closes and says so.
             drop(sender);
@@ -392,8 +435,12 @@ impl App {
         if !matches!(answer, Err(TryRecvError::Empty)) {
             self.picking = None;
         }
-        if let Ok(command) = answer {
-            self.backend.send(command);
+        match answer {
+            Ok(Picked::Send(command)) => self.backend.send(command),
+            Ok(Picked::Icon { instance, path }) => instances::wear(self, &instance, &path),
+            Ok(Picked::LogSaved { game, to }) => self.log_find.saved = Some((game, to)),
+            Ok(Picked::Failed(message)) => self.model.error = Some(message),
+            Err(_) => {},
         }
     }
 
@@ -472,6 +519,7 @@ impl App {
         });
         ui.add_space(20.0);
 
+        self.update_notice(ui);
         self.nav_item(ui, Tab::Play, Icon::Home);
         self.nav_item(ui, Tab::Skins, Icon::Shirt);
 
@@ -481,7 +529,6 @@ impl App {
             if IS_DEV_CLIENT_ID {
                 ui.label(theme::bold("build de desenvolvimento", 12.5).color(Color32::WHITE));
             }
-            self.update_notice(ui);
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| self.instance_menu(ui));
         });
     }
@@ -518,8 +565,10 @@ impl App {
                 let instance = &listed.instance;
                 let selected = inside && self.model.selected.as_ref() == Some(&instance.id);
                 let icon = instances::icon(self, &instance.id);
-                let row = Self::menu_row(ui, &instance.name, Icon::Instance(icon.id()), selected);
-                if row.on_hover_text(format!("{} · Fabric {}", instance.name, instance.minecraft)).clicked() {
+                let playing = self.model.is_open(&instance.id);
+                let row = Self::menu_row(ui, &instance.name, Icon::Instance(icon.id()), selected, playing);
+                let state = if playing { " · jogo aberto" } else { "" };
+                if row.on_hover_text(format!("{} · {}{state}", instance.name, instance.runs())).clicked() {
                     open = Some(instance.id.clone());
                 }
             }
@@ -531,31 +580,37 @@ impl App {
         }
     }
 
-    /// A newer launcher, at the foot of the menu. Laid out from the bottom,
-    /// so what is added first ends up lowest.
+    /// A newer launcher: a green line above the menu, there only when there
+    /// is one, that a click takes the player to.
     fn update_notice(&mut self, ui: &mut egui::Ui) {
-        let width = ui.available_width() - 8.0;
-        match self.model.update.clone() {
-            None | Some(Outcome::UpToDate) => {},
-            Some(Outcome::Installed { version }) => {
-                ui.add_space(8.0);
-                ui.label(theme::text(format!("v{version} instalada"), 12.5).color(theme::white(0xd8)));
-                let idle = self.model.idle();
-                let restart = ui
-                    .add_enabled(idle, theme::menu_button("Reiniciar para atualizar", width))
-                    .on_disabled_hover_text("Feche os jogos primeiro");
-                if restart.clicked() {
-                    self.restart(ui.ctx());
-                }
-            },
-            Some(Outcome::Manual { version, page }) => {
-                ui.add_space(8.0);
-                let download = ui
-                    .add(theme::menu_quiet_button(&format!("Baixar v{version}"), width))
-                    .on_hover_text("Não consegui atualizar sozinho. Abre a página da versão nova.");
-                if download.clicked()
-                    && let Err(error) = open::that(&page)
-                {
+        let (version, page) = match self.model.update.clone() {
+            None | Some(Outcome::UpToDate) => return,
+            Some(Outcome::Installed { version }) => (version, None),
+            Some(Outcome::Manual { version, page }) => (version, Some(page)),
+        };
+        // Starting again closes this window, which a game still needs.
+        let enabled = page.is_some() || self.model.idle();
+        let hint = match page {
+            Some(_) => "Não consegui atualizar sozinho. Abre a página da versão nova.",
+            None => "Já baixei. Clique para reiniciar o launcher.",
+        };
+        let notice = ui
+            .horizontal(|ui| {
+                ui.add_space(12.0);
+                let label = theme::bold(format!("Atualizar para v{version}"), 13.5).color(theme::GOOD);
+                ui.add_enabled(enabled, egui::Button::new(label).frame(false))
+            })
+            .inner
+            .on_hover_text(hint)
+            .on_disabled_hover_text("Feche os jogos primeiro");
+        ui.add_space(4.0);
+        if !notice.clicked() {
+            return;
+        }
+        match page {
+            None => self.restart(ui.ctx()),
+            Some(page) => {
+                if let Err(error) = open::that(&page) {
                     log::warn!("não consegui abrir o navegador: {error}");
                 }
             },
@@ -574,12 +629,13 @@ impl App {
     }
 
     fn nav_item(&mut self, ui: &mut egui::Ui, tab: Tab, icon: Icon) {
-        if Self::menu_row(ui, tab.title(), icon, self.tab == tab).clicked() {
+        if Self::menu_row(ui, tab.title(), icon, self.tab == tab, false).clicked() {
             self.open_tab(tab);
         }
     }
 
-    fn menu_row(ui: &mut egui::Ui, title: &str, icon: Icon, selected: bool) -> egui::Response {
+    /// `playing` puts the green light at the end of the row.
+    fn menu_row(ui: &mut egui::Ui, title: &str, icon: Icon, selected: bool, playing: bool) -> egui::Response {
         let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 40.0), egui::Sense::click());
         response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, title));
 
@@ -595,9 +651,12 @@ impl App {
         icon.paint(painter, icon_rect, ink);
         let font = if selected { theme::bold_font(15.0) } else { egui::FontId::proportional(15.0) };
         let mut job = egui::text::LayoutJob::simple_singleline(title.to_owned(), font, ink);
-        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - 52.0).max(0.0));
+        job.wrap = egui::text::TextWrapping::truncate_at_width((rect.width() - if playing { 80.0 } else { 52.0 }).max(0.0));
         let text = painter.layout_job(job);
         painter.galley(egui::pos2(rect.left() + 44.0, rect.center().y - text.size().y / 2.0), text, ink);
+        if playing {
+            theme::playing_light(painter, egui::pos2(rect.right() - 18.0, rect.center().y));
+        }
         response
     }
 
@@ -680,6 +739,7 @@ impl App {
         accounts::offline_modal(self, ui);
         instances::new_modal(self, ui);
         instances::delete_modal(self, ui);
+        instances::export_modal(self, ui);
     }
 }
 
@@ -693,6 +753,17 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.draw(ui);
     }
+}
+
+/// What comes of a window of the system's for choosing files.
+enum Picked {
+    Send(Command),
+    /// A picture for that instance.
+    Icon { instance: String, path: PathBuf },
+    /// The log of that game is in that file.
+    LogSaved { game: GameId, to: PathBuf },
+    /// What went wrong, for the player to read.
+    Failed(String),
 }
 
 /// A mod the pack downloads from an address of its own is not a Modrinth

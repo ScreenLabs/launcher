@@ -50,23 +50,32 @@ fn fabric_file(dirs: &Dirs) -> PathBuf {
     dirs.meta().join("fabric-game.json")
 }
 
+/// The pack's versions, newest first by their numbers.
 fn pack_only(pack: &Pack) -> Vec<Offered> {
-    pack.versions.iter().map(|version| Offered { minecraft: version.clone(), in_pack: true, snapshot: false }).collect()
+    let mut versions = pack.versions.clone();
+    versions.sort_by_cached_key(|version| std::cmp::Reverse(version.split('.').map(|part| part.parse().unwrap_or(0)).collect::<Vec<u32>>()));
+    versions.into_iter().map(|minecraft| Offered { minecraft, in_pack: true, snapshot: false }).collect()
 }
 
-/// The pack's versions first, as the pack lists them, then every other one
-/// not older than [`FLOOR`], newest first: the releases Fabric calls stable
-/// and the snapshots it knows (it calls none of those stable).
+/// Newest first: the pack's versions and every other one not older than
+/// [`FLOOR`], of the releases Fabric calls stable and the snapshots it knows
+/// (it calls none of those stable). What the pack lists and Mojang does not
+/// goes last.
 pub fn offered(manifest: &MinecraftVersionManifest, fabric: &[FabricGame], pack: &Pack) -> Vec<Offered> {
-    let mut offered = pack_only(pack);
+    let of_pack = pack_only(pack);
     let Some(floor) = manifest.versions.iter().find(|version| version.id == FLOOR).map(|version| version.release_time) else {
-        return offered;
+        return of_pack;
     };
-    let others = manifest
+    let mut offered: Vec<Offered> = manifest
         .versions
         .iter()
-        .filter(|version| version.release_time >= floor && !pack.covers(&version.id))
         .filter_map(|version| {
+            if let Some(listed) = of_pack.iter().find(|listed| listed.minecraft == version.id.as_str()) {
+                return Some(listed.clone());
+            }
+            if version.release_time < floor {
+                return None;
+            }
             let snapshot = match version.r#type {
                 MinecraftVersionType::Release => false,
                 MinecraftVersionType::Snapshot => true,
@@ -74,8 +83,10 @@ pub fn offered(manifest: &MinecraftVersionManifest, fabric: &[FabricGame], pack:
             };
             let supported = fabric.iter().any(|game| (game.stable || snapshot) && game.version == version.id.as_str());
             supported.then(|| Offered { minecraft: version.id.to_string(), in_pack: false, snapshot })
-        });
-    offered.extend(others);
+        })
+        .collect();
+    let unknown: Vec<Offered> = of_pack.into_iter().filter(|listed| !offered.contains(listed)).collect();
+    offered.extend(unknown);
     offered
 }
 
@@ -153,9 +164,11 @@ mod tests {
         offered.iter().map(|version| (version.minecraft.as_str(), version.in_pack)).collect()
     }
 
-    /// The embedded pack's versions, then what the fixtures add.
+    const PACK: [(&str, bool); 3] = [("26.4.1", true), ("26.4", true), ("1.21.11", true)];
+
+    /// The embedded pack's versions and what the fixtures add, newest first.
     const EXPECTED: [(&str, bool); 6] =
-        [("1.21.11", true), ("26.4", true), ("26.4.1", true), ("25w10a", false), ("1.21.1", false), ("1.19", false)];
+        [("26.4.1", true), ("26.4", true), ("25w10a", false), ("1.21.11", true), ("1.21.1", false), ("1.19", false)];
 
     fn parsed() -> (MinecraftVersionManifest, Vec<FabricGame>) {
         (serde_json::from_str(&manifest_json(&MANIFEST)).unwrap(), serde_json::from_str(&fabric_json(&FABRIC)).unwrap())
@@ -175,7 +188,7 @@ mod tests {
         let manifest: MinecraftVersionManifest =
             serde_json::from_str(&manifest_json(&[("26.4.1", "release"), ("1.21.1", "release"), ("1.20.1", "release")])).unwrap();
         let (_, fabric) = parsed();
-        assert_eq!(names(&offered(&manifest, &fabric, &Pack::embedded())), EXPECTED[..3]);
+        assert_eq!(names(&offered(&manifest, &fabric, &Pack::embedded())), PACK);
     }
 
     fn dirs() -> (tempfile::TempDir, Dirs) {
@@ -198,7 +211,7 @@ mod tests {
         ])
         .await;
         let sources = Sources { manifest: format!("{base}/manifest"), fabric: format!("{base}/fabric") };
-        assert_eq!(names(&kept(&dirs, &pack)), EXPECTED[..3], "nothing kept yet");
+        assert_eq!(names(&kept(&dirs, &pack)), PACK, "nothing kept yet");
 
         let online = fetch(&http::client(), &dirs, &sources, &pack).await;
 
@@ -211,7 +224,7 @@ mod tests {
     async fn nothing_kept_and_no_network_offers_the_pack() {
         let (_temp, dirs) = dirs();
         let offered = fetch(&http::client(), &dirs, &dead(), &Pack::embedded()).await;
-        assert_eq!(names(&offered), EXPECTED[..3]);
+        assert_eq!(names(&offered), PACK);
     }
 
     #[tokio::test]
@@ -223,7 +236,7 @@ mod tests {
         ])
         .await;
         let sources = Sources { manifest: format!("{base}/manifest"), fabric: format!("{base}/fabric") };
-        assert_eq!(names(&fetch(&http::client(), &dirs, &sources, &Pack::embedded()).await), EXPECTED[..3]);
+        assert_eq!(names(&fetch(&http::client(), &dirs, &sources, &Pack::embedded()).await), PACK);
     }
 
     #[test]

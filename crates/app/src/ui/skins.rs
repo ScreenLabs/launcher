@@ -14,7 +14,7 @@ use launcher::{
 };
 use uuid::Uuid;
 
-use super::{App, heading, mods::bin, segmented_where};
+use super::{App, Picked, heading, mods::bin, segmented_where};
 use crate::theme;
 
 const TILE: egui::Vec2 = egui::vec2(92.0, 138.0);
@@ -163,7 +163,7 @@ fn screen(app: &mut App, ui: &mut egui::Ui) -> Vec<Command> {
     }
     if add {
         app.closet.adding = true;
-        app.pick("Adicionar skin", ".png", Command::AddSkins);
+        app.pick("Adicionar skin", &["png"], |paths| Picked::Send(Command::AddSkins(paths)));
     }
     asked
 }

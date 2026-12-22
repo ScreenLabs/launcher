@@ -5,6 +5,8 @@ pub mod dirs;
 pub mod pack;
 pub mod http;
 pub mod meta;
+pub mod loader;
+pub mod share;
 pub mod rules;
 pub mod install;
 pub mod reuse;

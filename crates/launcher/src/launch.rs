@@ -57,7 +57,60 @@ pub enum QuickPlay {
 #[derive(Clone, Debug, Default)]
 pub struct LaunchOptions {
     pub memory_mb: u32,
+    /// Java options of the player's own, as [`split_flags`] gives them.
+    pub jvm_args: Vec<String>,
     pub quick_play: Option<QuickPlay>,
+}
+
+#[derive(thiserror::Error, Clone, Debug, PartialEq, Eq)]
+pub enum FlagError {
+    #[error("Falta fechar as aspas.")]
+    OpenQuote,
+    #[error("“{0}” não é uma flag: toda flag começa com -.")]
+    NotAFlag(String),
+    #[error("{0} não pode ser usada aqui: o launcher já cuida disso ou o jogo não abriria.")]
+    Forbidden(String),
+}
+
+/// Separates the Java options in `text`. Quotes keep together what has a
+/// space in it. What would keep the game from opening is refused.
+pub fn split_flags(text: &str) -> Result<Vec<String>, FlagError> {
+    /// These take the next word as their value.
+    const WITH_VALUE: [&str; 6] = ["--add-opens", "--add-exports", "--add-modules", "--add-reads", "--limit-modules", "--patch-module"];
+    const FORBIDDEN: [&str; 16] = [
+        "-jar", "-cp", "-classpath", "--class-path", "-p", "--module-path", "-m", "--module", "-version", "--version", "-showversion",
+        "-help", "--help", "-h", "-X", "--dry-run",
+    ];
+    let mut flags: Vec<String> = Vec::new();
+    let mut word: Option<String> = None;
+    let mut quote = None;
+    for letter in text.chars() {
+        match quote {
+            Some(open) if letter == open => quote = None,
+            Some(_) => word.get_or_insert_default().push(letter),
+            None if letter == '"' || letter == '\'' => {
+                quote = Some(letter);
+                word.get_or_insert_default();
+            },
+            None if letter.is_whitespace() => flags.extend(word.take()),
+            None => word.get_or_insert_default().push(letter),
+        }
+    }
+    if quote.is_some() {
+        return Err(FlagError::OpenQuote);
+    }
+    flags.extend(word);
+
+    for (index, flag) in flags.iter().enumerate() {
+        let is_value = index > 0 && WITH_VALUE.contains(&flags[index - 1].as_str());
+        if !flag.starts_with('-') && !is_value {
+            return Err(FlagError::NotAFlag(flag.clone()));
+        }
+        if FORBIDDEN.contains(&flag.split('=').next().unwrap_or_default()) {
+            return Err(FlagError::Forbidden(flag.clone()));
+        }
+    }
+    Ok(flags)
 }
 
 /// Everything after the `java` executable: JVM options, main class, game
@@ -88,6 +141,8 @@ pub fn build_args(
     let mut args: Vec<OsString> =
         ["-Dfile.encoding=UTF-8", "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8"].map(OsString::from).to_vec();
     args.push(format!("-Xmx{}m", options.memory_mb.max(512)).into());
+    // After the memory: of two of the same, Java takes the last.
+    args.extend(options.jvm_args.iter().map(OsString::from));
 
     let (jvm, game) = match &version.arguments {
         Some(arguments) => (&arguments.jvm[..], &arguments.game[..]),
@@ -142,7 +197,7 @@ impl ArgumentContext<'_> {
     fn value_of(&self, name: &str) -> &OsStr {
         match name {
             "natives_directory" => self.files.natives_dir.as_os_str(),
-            "library_directory" => self.files.classpath.first().and_then(|jar| jar.parent()).map_or(OsStr::new(""), Path::as_os_str),
+            "library_directory" => self.files.libraries_dir.as_os_str(),
             "classpath_separator" => OsStr::new(if cfg!(windows) { ";" } else { ":" }),
             "classpath" => &self.classpath,
             "launcher_name" => OsStr::new(LAUNCHER_NAME),
@@ -184,12 +239,19 @@ pub fn redact(line: &str, token: &str) -> String {
 pub fn spawn(java: &Path, args: Vec<OsString>, game_dir: &Path) -> io::Result<tokio::process::Child> {
     let mut command = tokio::process::Command::new(java);
     command.args(args).current_dir(game_dir).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    without_window(&mut command);
+    command.spawn()
+}
+
+/// Keeps Windows from opening a console for the program.
+pub(crate) fn without_window(command: &mut tokio::process::Command) {
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    command.spawn()
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 #[cfg(test)]
@@ -205,6 +267,7 @@ mod tests {
         GameFiles {
             java: root.join("runtimes").join("bin").join("java"),
             classpath: vec![root.join("libraries").join("a.jar"), root.join("versions").join("1.21.11.jar")],
+            libraries_dir: root.join("libraries"),
             assets_root: root.join("assets"),
             asset_index: "29".into(),
             natives_dir: root.join("natives"),
@@ -220,7 +283,7 @@ mod tests {
         let session =
             Session { name: "Alt_01".into(), uuid: Uuid::from_u128(1), access_token: "0".into(), kind: AccountKind::Offline };
         let root = PathBuf::from("root");
-        let options = LaunchOptions { memory_mb: 4096, quick_play: None };
+        let options = LaunchOptions { memory_mb: 4096, ..LaunchOptions::default() };
         let args = build_args(&merged_fixture(), &files(&root), &root.join("game"), &session, &options);
         assert_eq!(after(&args, "--accessToken").unwrap(), "0");
         assert_eq!(after(&args, "--username").unwrap(), "Alt_01");
@@ -244,7 +307,7 @@ mod tests {
     }
 
     fn args_into(root: &Path, game_dir: &Path, quick_play: Option<QuickPlay>) -> Vec<OsString> {
-        let options = LaunchOptions { memory_mb: 4096, quick_play };
+        let options = LaunchOptions { memory_mb: 4096, quick_play, ..LaunchOptions::default() };
         build_args(&merged_fixture(), &files(root), game_dir, &session(), &options)
     }
 
@@ -303,6 +366,31 @@ mod tests {
     fn memory_flag_present() {
         let root = PathBuf::from("root");
         assert!(args(&root, &root.join("game"), None).iter().any(|arg| arg == "-Xmx4096m"));
+    }
+
+    #[test]
+    fn the_players_flags_come_after_the_memory_and_before_the_game() {
+        let root = PathBuf::from("root");
+        let jvm_args = split_flags("-XX:+UseZGC -Xmx9g").unwrap();
+        let options = LaunchOptions { memory_mb: 4096, jvm_args, quick_play: None };
+        let args = build_args(&merged_fixture(), &files(&root), &root.join("game"), &session(), &options);
+        let at = |wanted: &str| args.iter().position(|arg| arg == wanted).expect("there");
+        assert!(at("-Xmx4096m") < at("-XX:+UseZGC") && at("-XX:+UseZGC") < at("-Xmx9g"));
+        assert!(at("-Xmx9g") < at("net.fabricmc.loader.impl.launch.knot.KnotClient"));
+    }
+
+    #[test]
+    fn flags_are_split_and_checked() {
+        let split = |text| split_flags(text).unwrap();
+        assert!(split("  \n ").is_empty());
+        assert_eq!(split("-Xms2G\n -Dnome=\"João Silva\" '-Dx=a b'"), ["-Xms2G", "-Dnome=João Silva", "-Dx=a b"]);
+        assert_eq!(split("--add-opens java.base/java.lang=ALL-UNNAMED").len(), 2);
+        assert_eq!(split_flags("-Dx=\"a"), Err(FlagError::OpenQuote));
+        assert_eq!(split_flags("Xmx2G"), Err(FlagError::NotAFlag("Xmx2G".into())));
+        assert_eq!(split_flags("-Xmx2G @arquivo"), Err(FlagError::NotAFlag("@arquivo".into())));
+        for refused in ["-jar", "-cp", "--class-path=x", "-version", "--module"] {
+            assert_eq!(split_flags(refused), Err(FlagError::Forbidden(refused.into())));
+        }
     }
 
     #[test]

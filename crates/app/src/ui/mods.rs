@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use eframe::egui::{self, Align, Color32, Layout, Stroke};
 use launcher::{
     backend::Command,
+    loader::Loader,
     mods::{IRIS_PROJECT, Kind, Lock, LockEntry, Source, pack_key, same_title},
     pack::PackModSource,
 };
@@ -33,21 +34,21 @@ struct Words {
     none_yet: &'static str,
     search_hint: &'static str,
     /// What the search leaves out, before the Minecraft version.
-    search_rule: &'static str,
+    search_rule: String,
     /// On a search hit the player already has.
     have: &'static str,
     /// Where it shows up in the game, for the two kinds the game does not turn on by itself.
     turn_on: Option<&'static str>,
 }
 
-fn words(kind: Kind) -> Words {
+fn words(kind: Kind, loader: Loader) -> Words {
     match kind {
         Kind::Mod => Words {
             one: "mod",
             many: "mods",
             none_yet: "Nenhum mod ainda. Procure um ou arraste o arquivo para cá.",
             search_hint: "Buscar mod, tipo \"sodium\" ou \"minimapa\"…",
-            search_rule: "Só aparecem mods de Fabric que têm versão para o Minecraft",
+            search_rule: format!("Só aparecem mods de {} que têm versão para o Minecraft", loader.name()),
             have: "já está no jogo",
             turn_on: None,
         },
@@ -56,7 +57,7 @@ fn words(kind: Kind) -> Words {
             many: "texturas",
             none_yet: "Nenhuma textura ainda. Procure uma ou arraste o arquivo para cá.",
             search_hint: "Buscar textura, tipo \"faithful\" ou \"32x\"…",
-            search_rule: "Só aparecem texturas que têm versão para o Minecraft",
+            search_rule: "Só aparecem texturas que têm versão para o Minecraft".into(),
             have: "já está na sua lista",
             turn_on: Some("Para usar, ative no jogo em Opções › Pacotes de recursos."),
         },
@@ -65,11 +66,23 @@ fn words(kind: Kind) -> Words {
             many: "shaders",
             none_yet: "Nenhum shader ainda. Procure um ou arraste o arquivo para cá.",
             search_hint: "Buscar shader, tipo \"complementary\" ou \"bsl\"…",
-            search_rule: "Só aparecem shaders que têm versão para o Minecraft",
+            search_rule: "Só aparecem shaders que têm versão para o Minecraft".into(),
             have: "já está na sua lista",
             turn_on: Some("Para usar, escolha no jogo em Opções › Configurações de vídeo › Pacotes de shaders."),
         },
     }
+}
+
+const NO_MODS: &str = "O Vanilla é o jogo puro, sem mods. Para usar mods, troque o modloader em Ajustes.";
+
+/// The loader of the selected instance.
+fn loader(app: &App) -> Loader {
+    app.model.current().map(|instance| instance.loader).unwrap_or_default()
+}
+
+/// Whether an instance with that loader has a use for that kind.
+pub fn takes(loader: Loader, kind: Kind) -> bool {
+    kind != Kind::Mod || loader.has_mods()
 }
 
 /// Where files of the player's own come in, beside the sites.
@@ -121,6 +134,13 @@ pub fn content(app: &mut App, ui: &mut egui::Ui, kind: Kind) -> Vec<Command> {
 
     if app.model.preparing {
         progress(ui, &app.model);
+    }
+    if !takes(loader(app), kind) {
+        theme::card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.add(egui::Label::new(theme::muted(NO_MODS, 14.0)).wrap());
+        });
+        return asked;
     }
     egui::ScrollArea::vertical().id_salt(kind).auto_shrink(false).show(ui, |ui| {
         match app.mods_view {
@@ -208,7 +228,7 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
         let detail = if skipped { "sem versão para este Minecraft" } else { "entra na próxima vez que você jogar" };
         rows.push(waiting(extra, extra, extra, detail, !skipped && !extras.disabled.contains(extra)));
     }
-    if lock.is_none() && kind == Kind::Mod {
+    if lock.is_none() && kind == Kind::Mod && app.covered() {
         let version = app.mc_version();
         for wanted in app.pack.mods_for(&version) {
             let key = pack_key(wanted);
@@ -321,7 +341,7 @@ fn paint_bin(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
 
 fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Command>) {
     let idle = app.model.idle();
-    let words = words(kind);
+    let words = words(kind, loader(app));
     let rows = rows(app, kind);
     let instance = app.model.current().map(|instance| instance.id.clone());
 
@@ -396,7 +416,12 @@ fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Comma
         ui.add_space(4.0);
         ui.add(egui::Label::new(theme::muted(turn_on, 13.0)).wrap());
     }
-    if kind == Kind::Shader && iris_is_missing(app.model.lock.as_ref(), app.model.extras().shaders) {
+    let loader = loader(app);
+    if kind == Kind::Shader && !loader.has_iris() && !rows.is_empty() {
+        ui.add_space(4.0);
+        let warning = format!("O Iris, que mostra os shaders no jogo, não funciona no {}. Use Fabric ou NeoForge para jogar com eles.", loader.name());
+        ui.add(egui::Label::new(theme::text(warning, 13.0).color(theme::BAD)).wrap());
+    } else if kind == Kind::Shader && iris_is_missing(app.model.lock.as_ref(), app.model.extras().shaders) {
         ui.add_space(4.0);
         let warning = format!(
             "O Iris ainda não tem versão para o Minecraft {}. Os shaders ficam baixados, mas não aparecem no jogo nesta versão.",
@@ -432,7 +457,7 @@ fn has(app: &App, kind: Kind, hit: &ModrinthHit) -> bool {
 
 fn search(app: &mut App, ui: &mut egui::Ui, source: Source, kind: Kind, asked: &mut Vec<Command>) {
     let idle = app.model.idle();
-    let words = words(kind);
+    let words = words(kind, loader(app));
     let mut submit = false;
     let mut add = None;
     let mut more = false;

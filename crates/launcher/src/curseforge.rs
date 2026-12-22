@@ -14,14 +14,13 @@ use schema::modrinth::{
 };
 use serde::{Deserialize, de::DeserializeOwned};
 
-use crate::{http::DownloadError, mods::Kind};
+use crate::{http::DownloadError, loader::Loader, mods::Kind};
 
 pub const PREFIX: &str = "curseforge:";
 /// Where the pictures of their projects are.
 pub(crate) const PICTURES: &str = "https://media.forgecdn.net/";
 const API: &str = "https://api.curseforge.com/v1";
 const MINECRAFT: &str = "432";
-const FABRIC: &str = "4";
 const PAGE: usize = 20;
 /// They answer nothing past this many results.
 const LAST_RESULT: usize = 10_000;
@@ -233,6 +232,7 @@ impl CurseForge {
         kind: Kind,
         query: &str,
         mc_version: &str,
+        loader: Loader,
         offset: usize,
     ) -> Result<ModrinthSearchResult, DownloadError> {
         let class = match kind {
@@ -252,8 +252,8 @@ impl CurseForge {
             ("index", &index),
             ("pageSize", &page),
         ];
-        if kind == Kind::Mod {
-            asked.push(("modLoaderType", FABRIC));
+        if let Some(loader) = loader.curseforge().filter(|_| kind == Kind::Mod) {
+            asked.push(("modLoaderType", loader));
         }
         let url = format!("{}/mods/search", self.api);
         let found: Answer<Vec<Project>> = self.ask(url.clone(), client.get(&url).query(&asked)).await?;
@@ -268,11 +268,12 @@ impl CurseForge {
         client: &reqwest::Client,
         project: u64,
         mc_version: &str,
+        loader: Loader,
         kind: Kind,
     ) -> Result<Vec<ModrinthProjectVersion>, DownloadError> {
         let mut asked = vec![("gameVersion", mc_version), ("pageSize", "50")];
-        if kind == Kind::Mod {
-            asked.push(("modLoaderType", FABRIC));
+        if let Some(loader) = loader.curseforge().filter(|_| kind == Kind::Mod) {
+            asked.push(("modLoaderType", loader));
         }
         let url = format!("{}/mods/{project}/files", self.api);
         let mut files = match self.ask::<Answer<Vec<File>>>(url.clone(), client.get(&url).query(&asked)).await {
@@ -329,7 +330,7 @@ mod tests {
             {"id":2,"name":"Preso","links":{"websiteUrl":"https://www.curseforge.com/b"},"authors":[],"logo":null,"allowModDistribution":false}
         ],"pagination":{"index":0,"pageSize":20,"resultCount":2,"totalCount":50000}}"#;
         let base = test_server::serve_paths(vec![("/mods/search", test_server::ok(found))]).await;
-        let result = CurseForge::at(base).search(&http::client(), Kind::Mod, "x", "26.4", 0).await.unwrap();
+        let result = CurseForge::at(base).search(&http::client(), Kind::Mod, "x", "26.4", Loader::Fabric, 0).await.unwrap();
 
         assert_eq!(result.total_hits, LAST_RESULT);
         let [free, held] = &result.hits[..] else { panic!("two hits") };
@@ -350,7 +351,7 @@ mod tests {
         ]}"#;
         let base = test_server::serve_paths(vec![("/mods/1/files", test_server::ok(files))]).await;
         let curse = CurseForge::at(base);
-        let versions = curse.versions(&http::client(), 1, "26.4", Kind::Mod).await.unwrap();
+        let versions = curse.versions(&http::client(), 1, "26.4", Loader::Fabric, Kind::Mod).await.unwrap();
 
         let names: Vec<_> = versions.iter().filter_map(|version| version.version_number.as_deref()).collect();
         assert_eq!(names, ["Mod 2", "mod-1"]);
@@ -359,6 +360,6 @@ mod tests {
         assert_eq!(needs, ["curseforge:7"]);
         assert_eq!(crate::mods::pick_version(&versions, None).unwrap().version_number.as_deref(), Some("mod-1"));
 
-        assert!(curse.versions(&http::client(), 2, "26.4", Kind::Mod).await.unwrap().is_empty(), "gone");
+        assert!(curse.versions(&http::client(), 2, "26.4", Loader::Fabric, Kind::Mod).await.unwrap().is_empty(), "gone");
     }
 }

@@ -15,6 +15,7 @@ use serde::Deserialize;
 use crate::{
     http::{part_path, sha1_file},
     icons::icon_from_image,
+    loader::Loader,
     mods::{DISABLED, Kind, Lock},
 };
 
@@ -37,8 +38,8 @@ pub struct LocalFile {
 pub enum LocalError {
     #[error("{0} não serve aqui: escolha um arquivo {1}.")]
     WrongFile(String, &'static str),
-    #[error("{0} não é um mod de Fabric.")]
-    NotFabric(String),
+    #[error("{0} não é um mod de {1}.")]
+    OtherLoader(String, &'static str),
     #[error("{0} já está nesta instância.")]
     AlreadyThere(String),
     #[error("Já existe outro arquivo chamado {0} nesta instância.")]
@@ -57,6 +58,8 @@ fn io_error(path: &Path) -> impl FnOnce(io::Error) -> LocalError {
 /// What a jar or zip says about itself.
 #[derive(Default)]
 struct About {
+    /// The loaders a mod says it is for.
+    loaders: Vec<Loader>,
     id: Option<String>,
     title: Option<String>,
     version: Option<String>,
@@ -94,22 +97,68 @@ fn inside<R: Read + Seek>(archive: &mut zip::ZipArchive<R>, name: &str) -> Optio
     Some(bytes)
 }
 
-/// `None` when the file is not a zip, or a mod that Fabric does not load.
+/// What a `mods.toml` says of its first mod. Only the few lines of the shape
+/// `name = "value"` that matter are read.
+fn about_forge(text: &str) -> HashMap<&str, &str> {
+    let start = text.find("[[mods]]").unwrap_or(0);
+    let mut said = HashMap::new();
+    for line in text[start..].lines().skip(1).take_while(|line| !line.trim_start().starts_with("[[")) {
+        if let Some((name, value)) = line.split_once('=')
+            && let Some(quote) = value.trim_start().chars().next().filter(|first| matches!(first, '"' | '\''))
+            && let Some(value) = value.trim_start()[1..].split(quote).next()
+        {
+            said.entry(name.trim()).or_insert(value);
+        }
+    }
+    said
+}
+
+/// `None` when the file is not a zip, or not a mod of any loader.
 fn about(path: &Path, kind: Kind, with_icon: bool) -> Option<About> {
     let mut archive = zip::ZipArchive::new(io::BufReader::new(std::fs::File::open(path).ok()?)).ok()?;
     if kind != Kind::Mod {
         let icon = with_icon.then(|| inside(&mut archive, "pack.png")).flatten();
         return Some(About { icon: icon.and_then(|icon| icon_from_image(&icon)), ..About::default() });
     }
+    let has = |name: &str| archive.index_for_name(name).is_some();
+    let (fabric, neoforge, forge) = (has("fabric.mod.json"), has("META-INF/neoforge.mods.toml"), has("META-INF/mods.toml"));
+    // NeoForge read Forge's file too until 1.20.4.
+    let mut loaders: Vec<Loader> = [(fabric, Loader::Fabric), (forge, Loader::Forge), (neoforge || forge, Loader::NeoForge)]
+        .into_iter()
+        .filter_map(|(there, loader)| there.then_some(loader))
+        .collect();
+    if !forge && !neoforge && inside(&mut archive, "META-INF/MANIFEST.MF").is_some_and(|text| String::from_utf8_lossy(&text).contains("FMLModType:")) {
+        // A library of theirs says so only here.
+        loaders.extend([Loader::Forge, Loader::NeoForge]);
+    }
+    if loaders.is_empty() {
+        return None;
+    }
+    if !fabric {
+        let name = if neoforge { "META-INF/neoforge.mods.toml" } else { "META-INF/mods.toml" };
+        let text = inside(&mut archive, name).unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let said = about_forge(&text);
+        let get = |name: &str| said.get(name).map(|value| value.trim().to_string()).filter(|value| !value.is_empty() && !value.contains("${"));
+        let icon = get("logoFile").filter(|_| with_icon).and_then(|path| inside(&mut archive, &path));
+        return Some(About {
+            loaders,
+            id: get("modId"),
+            title: get("displayName"),
+            version: get("version"),
+            icon: icon.and_then(|icon| icon_from_image(&icon)),
+        });
+    }
     let text = inside(&mut archive, "fabric.mod.json")?;
     // Some mods break the line inside a text, which Fabric accepts and JSON does not.
     let text: Vec<u8> = text.into_iter().map(|byte| if byte < b' ' { b' ' } else { byte }).collect();
     let text = text.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&text);
     let Ok(said) = serde_json::from_slice::<FabricMod>(text) else {
-        return Some(About::default());
+        return Some(About { loaders, ..About::default() });
     };
     let icon = said.icon.filter(|_| with_icon).and_then(FabricIcon::path).and_then(|path| inside(&mut archive, path.trim_start_matches("./")));
     Some(About {
+        loaders,
         id: Some(said.id),
         title: said.name.filter(|name| !name.trim().is_empty()),
         // A mod built wrong keeps the placeholder.
@@ -167,8 +216,23 @@ fn place(instance: &Path, kind: Kind, filename: &str, disabled: bool) -> PathBuf
     instance.join(kind.folder()).join(format!("{filename}{suffix}"))
 }
 
-/// Copies a file of the player's into the instance. The original stays.
-pub fn add(instance: &Path, kind: Kind, source: &Path) -> Result<(), LocalError> {
+/// Turns off the player's own mods that are not for `loader`, which Forge
+/// and NeoForge would refuse to open with. Vanilla looks at none of them.
+pub fn fit(instance: &Path, lock: Option<&Lock>, loader: Loader) -> Result<(), LocalError> {
+    if !loader.has_mods() {
+        return Ok(());
+    }
+    for (name, _) in own_files(instance, Kind::Mod, lock).into_iter().filter(|(_, disabled)| !disabled) {
+        let fits = about(&place(instance, Kind::Mod, &name, false), Kind::Mod, false).is_none_or(|about| about.loaders.contains(&loader));
+        if !fits {
+            set_enabled(instance, Kind::Mod, &name, false)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copies a file of the player's into an instance of `loader`. The original stays.
+pub fn add(instance: &Path, kind: Kind, loader: Loader, source: &Path) -> Result<(), LocalError> {
     let name = source.file_name().and_then(|name| name.to_str()).unwrap_or_default().to_string();
     // "Mod.JAR" is as much a jar as any, and the game only sees it in lower case.
     let extension = kind.extension();
@@ -176,8 +240,9 @@ pub fn add(instance: &Path, kind: Kind, source: &Path) -> Result<(), LocalError>
     let Some(filename) = stem.map(|at| format!("{}{extension}", &name[..at])).filter(|name| kind.owns_name(name)) else {
         return Err(LocalError::WrongFile(name, extension));
     };
-    let Some(new) = about(source, kind, false) else {
-        return Err(if kind == Kind::Mod { LocalError::NotFabric(name) } else { LocalError::WrongFile(name, extension) });
+    let is_mod = kind == Kind::Mod;
+    let Some(new) = about(source, kind, false).filter(|new| !is_mod || new.loaders.contains(&loader)) else {
+        return Err(if is_mod { LocalError::OtherLoader(name, loader.name()) } else { LocalError::WrongFile(name, extension) });
     };
 
     for (there, disabled) in files(instance, kind) {
@@ -186,7 +251,7 @@ pub fn add(instance: &Path, kind: Kind, source: &Path) -> Result<(), LocalError>
             let same = sha1_file(&path).ok().is_some_and(|sha1| sha1_file(source).ok() == Some(sha1));
             return Err(if same { LocalError::AlreadyThere(filename) } else { LocalError::Taken(filename) });
         }
-        // Fabric refuses to open with the same mod twice.
+        // The loaders refuse to open with the same mod twice.
         if new.id.is_some() && !disabled && about(&path, kind, false).and_then(|about| about.id) == new.id {
             return Err(LocalError::AlreadyThere(new.title.unwrap_or(filename)));
         }
@@ -247,7 +312,7 @@ mod tests {
         let (instance, source) = (temp.path().join("i"), temp.path().join("Baixados").join("mapa.JAR"));
         jar(&source, &[("fabric.mod.json", MAPA)]);
 
-        add(&instance, Kind::Mod, &source).unwrap();
+        add(&instance, Kind::Mod, Loader::Fabric, &source).unwrap();
         assert!(source.exists(), "the original stays");
         let [file] = &list(&instance, None)[..] else { panic!("one file") };
         assert_eq!((file.title.as_str(), file.version.as_str(), file.filename.as_str(), file.disabled), ("Mapa", "1.2", "mapa.jar", false));
@@ -257,7 +322,7 @@ mod tests {
         assert!(instance.join("mods/mapa.jar.disabled").is_file() && !instance.join("mods/mapa.jar").exists());
         assert!(list(&instance, None)[0].disabled);
         assert_eq!(mods_on(&instance, None), 0);
-        assert!(matches!(add(&instance, Kind::Mod, &source), Err(LocalError::AlreadyThere(_))));
+        assert!(matches!(add(&instance, Kind::Mod, Loader::Fabric, &source), Err(LocalError::AlreadyThere(_))));
 
         set_enabled(&instance, Kind::Mod, "mapa.jar", true).unwrap();
         delete(&instance, Kind::Mod, "mapa.jar", false).unwrap();
@@ -271,10 +336,10 @@ mod tests {
         let from = |name: &str, files: &[(&str, &[u8])]| {
             let path = temp.path().join(name);
             jar(&path, files);
-            add(&instance, Kind::Mod, &path)
+            add(&instance, Kind::Mod, Loader::Fabric, &path)
         };
         assert!(matches!(from("mapa.zip", &[]), Err(LocalError::WrongFile(..))));
-        assert!(matches!(from("forge.jar", &[("META-INF/mods.toml", b"")]), Err(LocalError::NotFabric(_))));
+        assert!(matches!(from("forge.jar", &[("META-INF/mods.toml", b"")]), Err(LocalError::OtherLoader(_, "Fabric"))));
         from("mapa.jar", &[("fabric.mod.json", MAPA)]).unwrap();
         assert!(matches!(from("mapa-novo.jar", &[("fabric.mod.json", MAPA)]), Err(LocalError::AlreadyThere(name)) if name == "Mapa"));
         assert!(matches!(from("mapa.jar", &[("fabric.mod.json", b"{\"id\":\"outro\"}")]), Err(LocalError::Taken(_))));
@@ -282,6 +347,29 @@ mod tests {
             assert!(matches!(delete(&instance, Kind::Mod, name, false), Err(LocalError::Missing(_))), "{name}");
         }
         assert_eq!(list(&instance, None).len(), 1);
+    }
+
+    #[test]
+    fn each_loader_takes_its_own_mods() {
+        const TOML: &[u8] = b"modLoader=\"javafml\"\n[[mods]]\n  modId = \"jei\"\nversion=\"${file.jarVersion}\"\ndisplayName='Just \"Enough\"' # x\n[[dependencies.jei]]\nmodId=\"forge\"\n";
+        let temp = tempfile::tempdir().unwrap();
+        let (instance, from) = (temp.path().join("i"), temp.path().join("jei.jar"));
+        jar(&from, &[("META-INF/neoforge.mods.toml", TOML)]);
+        assert!(matches!(add(&instance, Kind::Mod, Loader::Forge, &from), Err(LocalError::OtherLoader(_, "Forge"))));
+        assert!(matches!(add(&instance, Kind::Mod, Loader::Vanilla, &from), Err(LocalError::OtherLoader(_, "Vanilla"))));
+        add(&instance, Kind::Mod, Loader::NeoForge, &from).unwrap();
+        let [file] = &list(&instance, None)[..] else { panic!("one file") };
+        assert_eq!((file.title.as_str(), file.version.as_str()), ("Just \"Enough\"", ""));
+
+        let mapa = temp.path().join("mapa.jar");
+        jar(&mapa, &[("fabric.mod.json", MAPA), ("META-INF/mods.toml", TOML)]);
+        add(&instance, Kind::Mod, Loader::Fabric, &mapa).unwrap();
+        let on = || list(&instance, None).into_iter().filter(|file| !file.disabled).map(|file| file.filename).collect::<Vec<_>>();
+        fit(&instance, None, Loader::Vanilla).unwrap();
+        assert_eq!(on(), ["jei.jar", "mapa.jar"]);
+        fit(&instance, None, Loader::Fabric).unwrap();
+        assert_eq!(on(), ["mapa.jar"], "the other is turned off, not deleted");
+        assert_eq!(list(&instance, None).len(), 2);
     }
 
     #[test]

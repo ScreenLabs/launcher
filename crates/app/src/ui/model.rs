@@ -2,6 +2,7 @@
 
 use std::{
     collections::{HashSet, VecDeque},
+    path::PathBuf,
     time::Duration,
 };
 
@@ -20,7 +21,54 @@ use schema::modrinth::ModrinthHit;
 use uuid::Uuid;
 
 /// Lines kept of each game's log; older lines fall off the top.
-pub const MAX_LOG_LINES: usize = 4000;
+pub const MAX_LOG_LINES: usize = 20_000;
+
+/// How bad what a line of the log says is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Info,
+    Warning,
+    Error,
+}
+
+pub struct Line {
+    pub text: String,
+    pub level: Level,
+}
+
+impl Line {
+    /// `before` is the level of the line above: the trace of an error comes
+    /// in lines of its own, which don't say what they are.
+    fn new(text: String, before: Level) -> Line {
+        let head = &text[..header(&text)];
+        let first = text.split([':', ' ']).next().unwrap_or_default();
+        let thrown = first.contains('.') && (first.ends_with("Exception") || first.ends_with("Error"));
+        let level = if head.contains("/ERROR]") || head.contains("/FATAL]") || text.starts_with("Exception in thread") {
+            Level::Error
+        } else if head.contains("/WARN]") || text.starts_with("WARNING:") {
+            Level::Warning
+        } else if thrown && before == Level::Info {
+            Level::Error
+        } else if thrown || text.starts_with([' ', '\t']) || text.starts_with("Caused by:") {
+            before
+        } else {
+            Level::Info
+        };
+        Line { text, level }
+    }
+}
+
+/// Where the time and the thread a line of the game starts with end:
+/// `[11:16:42] [Render thread/INFO]:`. Zero when it has none.
+pub fn header(line: &str) -> usize {
+    if !line.starts_with('[') {
+        return 0;
+    }
+    match line.find("]: ") {
+        Some(end) => end + 2,
+        None => 0,
+    }
+}
 
 /// What one game printed. It outlives the game: a closed game's log stays
 /// until the same account opens another one.
@@ -32,7 +80,7 @@ pub struct GameLog {
     /// "<account name> · <instance name and Minecraft version>".
     pub title: String,
     pub open: bool,
-    pub lines: VecDeque<String>,
+    pub lines: VecDeque<Line>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -84,6 +132,8 @@ pub struct Model {
     pub files: Vec<LocalFile>,
     pub game_logs: Vec<GameLog>,
     pub error: Option<String>,
+    /// The instance exported last, and the file it went to.
+    pub exported: Option<(String, PathBuf)>,
     /// Set while the Microsoft page is open and the launcher waits for it.
     pub login_url: Option<String>,
     pub search: Search,
@@ -108,6 +158,7 @@ impl Default for Model {
             files: Vec::new(),
             game_logs: Vec::new(),
             error: None,
+            exported: None,
             login_url: None,
             search: Search::default(),
             update: None,
@@ -138,6 +189,7 @@ impl Model {
                 self.preparing = busy;
                 if busy {
                     self.error = None;
+                    self.exported = None;
                 } else {
                     self.progress = None;
                 }
@@ -158,7 +210,8 @@ impl Model {
             Event::Mods(lock) => self.lock = lock,
             Event::Files(files) => self.files = files,
             // The window keeps the pack itself; nothing here depends on it.
-            Event::Pack(_) => {},
+            Event::Pack(_) | Event::Imported(_) => {},
+            Event::Exported { instance, to } => self.exported = Some((instance, to)),
             Event::Instances { list, selected } => {
                 self.instances = list;
                 self.selected = selected;
@@ -232,6 +285,11 @@ impl Model {
         !self.preparing && self.games.is_empty()
     }
 
+    /// A game of this instance is open.
+    pub fn is_open(&self, instance: &str) -> bool {
+        self.games.iter().any(|game| game.instance == instance)
+    }
+
     pub fn game_of(&self, account: Uuid) -> Option<&GameInfo> {
         self.games.iter().find(|game| game.account.uuid == account)
     }
@@ -291,11 +349,12 @@ pub fn ago(elapsed: Duration) -> String {
     }
 }
 
-fn push_line(lines: &mut VecDeque<String>, line: String) {
+fn push_line(lines: &mut VecDeque<Line>, line: String) {
     if lines.len() == MAX_LOG_LINES {
         lines.pop_front();
     }
-    lines.push_back(line);
+    let before = lines.back().map_or(Level::Info, |line| line.level);
+    lines.push_back(Line::new(line, before));
 }
 
 #[cfg(test)]
@@ -364,8 +423,8 @@ mod tests {
         Event::Log { game, line: line.into() }
     }
 
-    fn lines(lines: &VecDeque<String>) -> Vec<&str> {
-        lines.iter().map(String::as_str).collect()
+    fn lines(lines: &VecDeque<Line>) -> Vec<&str> {
+        lines.iter().map(|line| line.text.as_str()).collect()
     }
 
     fn log_ids(model: &Model) -> Vec<GameId> {
@@ -422,9 +481,12 @@ mod tests {
         model.apply(Event::Games(vec![game(1, miguel())]));
         assert_eq!(model.game_of(miguel().uuid).map(|game| game.id), Some(1));
         assert!(!model.idle());
+        assert!(model.is_open(&game(1, miguel()).instance));
+        assert!(!model.is_open("outra"));
 
         model.apply(Event::Games(vec![]));
         assert_eq!(model.game_of(miguel().uuid), None);
+        assert!(!model.is_open(&game(1, miguel()).instance));
         assert!(model.idle());
         assert_eq!(model.game_logs.len(), 1);
     }
@@ -445,8 +507,8 @@ mod tests {
         }
         let kept = &model.game_logs[0].lines;
         assert_eq!(kept.len(), MAX_LOG_LINES);
-        assert_eq!(kept.front().map(String::as_str), Some("linha 10"));
-        assert_eq!(kept.back().map(String::as_str), Some(&*format!("linha {}", MAX_LOG_LINES + 9)));
+        assert_eq!(kept.front().map(|line| line.text.as_str()), Some("linha 10"));
+        assert_eq!(kept.back().map(|line| line.text.as_str()), Some(&*format!("linha {}", MAX_LOG_LINES + 9)));
     }
 
     #[test]

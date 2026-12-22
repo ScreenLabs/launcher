@@ -464,7 +464,7 @@ mod tests {
         let client = http::client();
         let mut requests = vec![request("simple-voice-chat", None)];
         for (kind, query) in [(Kind::Mod, "sodium"), (Kind::Resourcepack, "faithful"), (Kind::Shader, "complementary")] {
-            let hits = mods::search(&client, mods::Source::Modrinth, kind, query, "1.21.11", 0).await.unwrap().hits;
+            let hits = mods::search(&client, mods::Source::Modrinth, kind, query, "1.21.11", crate::loader::Loader::Fabric, 0).await.unwrap().hits;
             let hit = hits.first().expect("a hit");
             println!("{kind:?}: {} -> {:?}", hit.project_id, hit.icon_url);
             requests.push(request(&hit.project_id, hit.icon_url.as_deref()));

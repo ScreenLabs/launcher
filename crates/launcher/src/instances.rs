@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     config::{Config, read_json, write_json_atomic},
     dirs::Dirs,
+    loader::Loader,
     local,
     mods::{Extras, Kind, Lock},
     pack::Pack,
@@ -45,6 +46,17 @@ pub struct Instance {
     /// What the player calls it.
     pub name: String,
     pub minecraft: String,
+    /// Left out of the file for Fabric, so that one is the file older
+    /// launchers wrote.
+    #[serde(default, skip_serializing_if = "Loader::is_fabric")]
+    pub loader: Loader,
+    /// The version of Forge or NeoForge it opened with, kept until the
+    /// player looks for updates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader_version: Option<String>,
+    /// Java options of the player's own, as typed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub jvm_args: String,
     /// Memory for this instance's game. `None`: the one in the settings.
     #[serde(default)]
     pub memory_mb: Option<u32>,
@@ -79,6 +91,9 @@ impl Instance {
             format: FORMAT,
             name,
             minecraft,
+            loader: Loader::default(),
+            loader_version: None,
+            jvm_args: String::new(),
             memory_mb: None,
             extra_mods: Vec::new(),
             extra_resourcepacks: Vec::new(),
@@ -91,9 +106,20 @@ impl Instance {
         }
     }
 
+    /// "Fabric 26.4".
+    pub fn runs(&self) -> String {
+        format!("{} {}", self.loader.name(), self.minecraft)
+    }
+
+    /// The pack goes into it: its mods are for Fabric, in the versions it lists.
+    pub fn gets_pack(&self, pack: &Pack) -> bool {
+        self.loader.is_fabric() && pack.covers(&self.minecraft)
+    }
+
     /// Everything the player put in this instance.
     pub fn extras(&self) -> Extras<'_> {
         Extras {
+            loader: self.loader,
             mods: &self.extra_mods,
             resourcepacks: &self.extra_resourcepacks,
             shaders: &self.extra_shaders,
@@ -221,10 +247,10 @@ fn io_error(path: PathBuf) -> impl FnOnce(io::Error) -> InstanceError {
 }
 
 /// A new instance for that Minecraft version, in a folder of its own.
-pub fn create(dirs: &Dirs, name: &str, minecraft: &str) -> Result<Instance, InstanceError> {
+pub fn create(dirs: &Dirs, name: &str, minecraft: &str, loader: Loader) -> Result<Instance, InstanceError> {
     let name = check_name(name, &list(dirs), None)?;
     let id = folder_name(&name, |candidate| dirs.instance(candidate).exists());
-    let instance = Instance::new(id, name, minecraft.to_string());
+    let instance = Instance { loader, ..Instance::new(id, name, minecraft.to_string()) };
     let folder = dirs.instance(&instance.id);
     std::fs::create_dir_all(&folder).map_err(io_error(folder.clone()))?;
     instance.save(dirs).map_err(io_error(folder.join(FILE)))?;
@@ -524,7 +550,7 @@ mod tests {
     #[test]
     fn a_created_instance_is_listed_and_read_back() {
         let (_temp, dirs) = dirs();
-        let created = create(&dirs, "Sobrevivência com amigos", "1.21.11").unwrap();
+        let created = create(&dirs, "Sobrevivência com amigos", "1.21.11", Loader::Fabric).unwrap();
 
         assert_eq!(created.id, "sobreviv-ncia-com-amigos");
         assert_eq!((created.format, created.name.as_str(), created.minecraft.as_str()), (FORMAT, "Sobrevivência com amigos", "1.21.11"));
@@ -555,8 +581,8 @@ mod tests {
     #[test]
     fn a_second_instance_with_a_name_that_gives_the_same_folder_gets_another_one() {
         let (_temp, dirs) = dirs();
-        let first = create(&dirs, "Mods!", "1.21.11").unwrap();
-        let second = create(&dirs, "Mods?", "1.21.11").unwrap();
+        let first = create(&dirs, "Mods!", "1.21.11", Loader::Fabric).unwrap();
+        let second = create(&dirs, "Mods?", "1.21.11", Loader::Fabric).unwrap();
         assert_eq!((first.id.as_str(), second.id.as_str()), ("mods", "mods-2"));
     }
 
@@ -575,10 +601,10 @@ mod tests {
     #[test]
     fn a_name_that_does_not_serve_creates_nothing() {
         let (_temp, dirs) = dirs();
-        create(&dirs, "Rede Screen", "1.21.11").unwrap();
+        create(&dirs, "Rede Screen", "1.21.11", Loader::Fabric).unwrap();
         let before = snapshot(&dirs);
-        assert!(matches!(create(&dirs, " rede screen ", "26.4"), Err(InstanceError::Name(NameError::Taken))));
-        assert!(matches!(create(&dirs, "", "26.4"), Err(InstanceError::Name(NameError::Empty))));
+        assert!(matches!(create(&dirs, " rede screen ", "26.4", Loader::Fabric), Err(InstanceError::Name(NameError::Taken))));
+        assert!(matches!(create(&dirs, "", "26.4", Loader::Fabric), Err(InstanceError::Name(NameError::Empty))));
         assert_eq!(snapshot(&dirs), before);
     }
 
@@ -633,10 +659,10 @@ mod tests {
     #[test]
     fn renaming_keeps_the_folder() {
         let (_temp, dirs) = dirs();
-        let mut first = create(&dirs, "Primeira", "1.21.11").unwrap();
+        let mut first = create(&dirs, "Primeira", "1.21.11", Loader::Fabric).unwrap();
         first.extra_mods.push("sodium".into());
         first.save(&dirs).unwrap();
-        create(&dirs, "Segunda", "26.4").unwrap();
+        create(&dirs, "Segunda", "26.4", Loader::Fabric).unwrap();
 
         let renamed = rename(&dirs, "primeira", "  Outro nome ").unwrap();
         assert_eq!((renamed.id.as_str(), renamed.name.as_str()), ("primeira", "Outro nome"));

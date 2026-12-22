@@ -50,6 +50,8 @@ pub fn no_progress() -> Progress {
 pub struct GameFiles {
     pub java: PathBuf,
     pub classpath: Vec<PathBuf>,
+    /// The folder every library is in.
+    pub libraries_dir: PathBuf,
     pub assets_root: PathBuf,
     pub asset_index: String,
     pub natives_dir: PathBuf,
@@ -315,7 +317,7 @@ pub async fn install_game(
     let natives_dir = dirs.root.join("natives").join(version.id.as_str());
     std::fs::create_dir_all(&natives_dir).map_err(io_error(&natives_dir))?;
 
-    Ok(GameFiles { java, classpath, assets_root: dirs.assets(), asset_index: version.asset_index.id.to_string(), natives_dir })
+    Ok(GameFiles { java, classpath, libraries_dir: dirs.libraries(), assets_root: dirs.assets(), asset_index: version.asset_index.id.to_string(), natives_dir })
 }
 
 /// The game's sounds and textures.

@@ -11,7 +11,9 @@ use launcher::{
     http,
     install::{Progress, ProgressUpdate},
     instances::{self, Instance},
-    launch, mods,
+    launch,
+    loader::Loader,
+    mods,
     pack::{self, Pack},
     ping, servers,
     update::{self, Outcome},
@@ -103,7 +105,7 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             println!("  bibliotecas: {}", prepared.files.classpath.len());
             print_lock(&prepared.lock);
             let listed = servers::list_servers(&prepared.folder.join("servers.dat"));
-            println!("{}", servers_line(pack.covers(&prepared.instance.minecraft), listed));
+            println!("{}", servers_line(prepared.instance.gets_pack(&pack), listed));
             Ok(())
         },
         Some("launch") => {
@@ -212,7 +214,7 @@ async fn choose_instance(
             match resolve(&list, &offered, word) {
                 Resolved::Existing(instance) => instance,
                 Resolved::Create { name, minecraft } if create => {
-                    let made = instances::create(dirs, &name, &minecraft).map_err(text)?;
+                    let made = instances::create(dirs, &name, &minecraft, Loader::default()).map_err(text)?;
                     println!("instância nova: {} (pasta {})", made.name, made.id);
                     made
                 },
@@ -232,7 +234,7 @@ async fn choose_instance(
 /// pack covers has one written by the launcher.
 fn servers_line(covered: bool, listed: Option<Vec<(String, String)>>) -> String {
     let said = match (covered, listed) {
-        (false, _) => "(o pack não vale nesta versão: a lista do jogo não é mexida)".to_string(),
+        (false, _) => "(o pack não vale nesta instância: a lista do jogo não é mexida)".to_string(),
         (true, Some(list)) => list.iter().map(|(name, address)| format!("{name} ({address})")).collect::<Vec<_>>().join(", "),
         (true, None) => "(lista ilegível)".to_string(),
     };
@@ -247,7 +249,7 @@ fn instance_lines(list: &[Instance], selected: Option<&str>, pack: &Pack) -> Vec
     let (ids, names, versions) = (width(|instance| &instance.id), width(|instance| &instance.name), width(|instance| &instance.minecraft));
     let line = |instance: &Instance| {
         let mark = if Some(instance.id.as_str()) == selected { '*' } else { ' ' };
-        let network = if pack.covers(&instance.minecraft) { format!("({})", instances::NETWORK_NAME) } else { String::new() };
+        let network = if instance.gets_pack(pack) { format!("({})", instances::NETWORK_NAME) } else { String::new() };
         format!("{mark} {:ids$}  {:names$}  {:versions$}  {network}", instance.id, instance.name, instance.minecraft).trim_end().to_string()
     };
     list.iter().map(line).collect()
@@ -355,8 +357,8 @@ mod tests {
         assert_eq!(servers_line(true, Some(list.clone())), "  servidores:  Rede Screen (redescreen.com), Outro (exemplo.com)");
         assert_eq!(servers_line(true, None), "  servidores:  (lista ilegível)");
         // Outside the pack the launcher writes no list: there being none is not a fault.
-        assert_eq!(servers_line(false, None), "  servidores:  (o pack não vale nesta versão: a lista do jogo não é mexida)");
-        assert_eq!(servers_line(false, Some(list)), "  servidores:  (o pack não vale nesta versão: a lista do jogo não é mexida)");
+        assert_eq!(servers_line(false, None), "  servidores:  (o pack não vale nesta instância: a lista do jogo não é mexida)");
+        assert_eq!(servers_line(false, Some(list)), "  servidores:  (o pack não vale nesta instância: a lista do jogo não é mexida)");
     }
 }
 

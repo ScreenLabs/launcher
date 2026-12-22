@@ -5,11 +5,11 @@
 //! folder of its instance. This module only keeps the books: the backend
 //! asks it before starting anything and tells it what happened.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use crate::{accounts::Account, instances::Instance};
+use crate::{accounts::Account, instances::Instance, running::Record};
 
 pub type GameId = u32;
 
@@ -115,6 +115,22 @@ impl Games {
             instance_name: instance.name.clone(),
             mc_version: instance.minecraft.clone(),
             started: Instant::now(),
+        };
+        self.open.push(game.clone());
+        game
+    }
+
+    /// A game an earlier launcher opened, and that is still there.
+    pub fn found(&mut self, record: &Record) -> GameInfo {
+        self.last_id += 1;
+        let ago = (chrono::Utc::now() - record.started).to_std().unwrap_or(Duration::ZERO);
+        let game = GameInfo {
+            id: self.last_id,
+            account: record.account.clone(),
+            instance: record.instance.clone(),
+            instance_name: record.instance_name.clone(),
+            mc_version: record.minecraft.clone(),
+            started: Instant::now().checked_sub(ago).unwrap_or_else(Instant::now),
         };
         self.open.push(game.clone());
         game

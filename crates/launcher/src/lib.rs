@@ -24,6 +24,7 @@ pub mod launch;
 pub mod accounts;
 pub mod account;
 pub mod games;
+pub mod running;
 pub mod backend;
 pub mod update;
 pub mod versions;

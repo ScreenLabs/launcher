@@ -83,6 +83,11 @@ impl Dirs {
         self.root.join("recent.json")
     }
 
+    /// The games that are open, one file for each.
+    pub fn running(&self) -> PathBuf {
+        self.root.join("running")
+    }
+
     /// The skins the player has: the ones added and the ones already worn.
     pub fn skins(&self) -> PathBuf {
         self.root.join("skins")

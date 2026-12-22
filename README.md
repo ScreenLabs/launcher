@@ -142,6 +142,8 @@ Veja também as capturas do porte para [26.4](docs/capturas/menu-26.4.png) e
   você clica nele no Início ou no Jogo rápido.
 - Ao clicar em Jogar, abre a aba **Log ao vivo** da instância: mostra o preparo e
   depois o que o jogo escreve na hora. O log fica lá depois que o jogo fecha.
+  Se o launcher fechar com um jogo aberto, o jogo continua, e o launcher o
+  reencontra ao abrir de novo (as anotações ficam em `running/` na pasta de dados).
   Dá para procurar (Ctrl+F), ver só os avisos ou só os erros, copiar e
   **Baixar** o log inteiro (até as últimas 20 mil linhas) num `.txt`.
 - **Skins**, no menu, mostra a skin e as capas da conta Microsoft selecionada num

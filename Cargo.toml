@@ -82,7 +82,7 @@ ustr = { version = "1.1", features = ["serde"] }
 uuid = { version = "1.18", features = ["serde", "v4"] }
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 zip = { version = "4", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Threading"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Credentials", "Win32_System_Console", "Win32_System_Threading"] }
 winresource = "0.1"
 security-framework = "3.5"
 security-framework-sys = "2.15"

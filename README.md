@@ -330,6 +330,12 @@ e ajusta o resto, em qualquer mundo ou servidor:
 | Aviso de chat | destaca o seu nick e toca um som quando alguém cita você; a sua própria mensagem e os avisos do jogo não contam | ligado |
 | Atalhos da Screen | segure Z na Rede Screen, aponte e solte; soltar no meio ou Esc não manda nada | ligado |
 
+![O painel do Péricles aberto dentro do jogo](docs/capturas/pericles-painel.png)
+
+![O HUD na tela e o nick destacado no chat](docs/capturas/pericles-hud.png)
+
+![A roda de atalhos da Rede Screen](docs/capturas/pericles-roda.png)
+
 - As teclas são trocadas em Opções, Controles, na categoria **Péricles**.
 - O HUD some com F1, com o F3 aberto e fora de um mundo. As coordenadas também
   somem quando o servidor pede para escondê-las do F3.
@@ -469,6 +475,23 @@ a versão não sai: a release daquela versão já existe.
 O download é feito sem login, e o repositório é público.
 
 ### O que foi e o que não foi provado
+
+Na versão 0.4.0, um roteiro automático passou pelos recursos do Péricles no
+Windows, com `runClient`, num mundo local de cada uma das três versões. As
+teclas e a roda do mouse foram simuladas pelo caminho que o jogo usa. Provado:
+o menu, o painel e o editor do HUD em 1280x720 e 640x480; o menu inteiro depois
+de fechar o painel; o HUD, que some com F1 e F3 e continua com um item do F3
+"sempre visível"; o zoom, com a roda ajustando sem trocar o item da mão; o
+destaque e o som quando outro cita o nick, e nada disso nas próprias mensagens,
+em `/me`, `/say`, conquistas e respostas de comando; e a roda de atalhos, que
+não abre fora da Rede Screen, manda o comando ao soltar e nada no meio ou com
+Esc. A Rede Screen e os quatro comandos foram fingidos no mundo local. O jar
+da 1.21.11 também abriu pelo launcher, com o pack e o Simple Voice Chat, até o
+painel.
+
+Não provado na 0.4.0: a Rede Screen de verdade (o formato do chat dela, os
+nomes dos comandos e o ping do HUD), arrastar as peças do HUD com o mouse e
+usar o mod com mods que não são do pack.
 
 Na versão 0.3.0, o menu abriu no Windows com `runClient` nas três versões do
 Minecraft. As capturas mostram o número de jogadores, a skin e os controles. O teste

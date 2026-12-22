@@ -220,7 +220,9 @@ mod tests {
     use launcher::backend::Event;
 
     use super::*;
-    use crate::ui::testing::{TestApp, app, button, count, game, harness, instance, is_enabled, offline};
+    use crate::ui::testing::{
+        TestApp, app, button, count, game, harness, instance, is_enabled, player,
+    };
 
     fn screen(app: &mut App, ui: &mut egui::Ui) {
         // The folder `testing::game` says its games are of.
@@ -233,7 +235,7 @@ mod tests {
 
     fn two_open_games() -> Harness<'static, Option<TestApp>> {
         harness(screen, |app| {
-            app.model.apply(Event::Games(vec![game(1, &offline("Alt_01")), game(2, &offline("Alt_02"))]));
+            app.model.apply(Event::Games(vec![game(1, &player("Alt_01")), game(2, &player("Alt_02"))]));
             app.model.apply(log(1, "linha do jogo um"));
             app.model.apply(log(2, "linha do jogo dois"));
         })
@@ -248,7 +250,7 @@ mod tests {
 
     #[test]
     fn a_game_that_wrote_nothing_yet() {
-        let mut harness = harness(screen, |app| app.model.apply(Event::Games(vec![game(1, &offline("Alt_01"))])));
+        let mut harness = harness(screen, |app| app.model.apply(Event::Games(vec![game(1, &player("Alt_01"))])));
         harness.run_steps(2);
         assert_eq!(count(&harness, "Esse jogo ainda não escreveu nada."), 1);
         assert_eq!(harness.query_all_by_role(Role::ComboBox).count(), 0, "one game needs no selector");
@@ -259,7 +261,7 @@ mod tests {
     #[test]
     fn a_game_of_another_instance_is_not_shown() {
         let mut harness = harness(screen, |app| {
-            let mut other = game(1, &offline("Alt_01"));
+            let mut other = game(1, &player("Alt_01"));
             other.instance = "outra".into();
             app.model.apply(Event::Games(vec![other]));
             app.model.apply(log(1, "linha de outra"));
@@ -271,7 +273,7 @@ mod tests {
 
     fn a_game_with_an_error() -> Harness<'static, Option<TestApp>> {
         harness(screen, |app| {
-            app.model.apply(Event::Games(vec![game(1, &offline("Alt_01"))]));
+            app.model.apply(Event::Games(vec![game(1, &player("Alt_01"))]));
             for line in ["[10:00:00] [Render thread/INFO]: Sound engine started", "[10:00:01] [main/WARN]: mod velho", "[10:00:02] [main/ERROR]: quebrou", "\tat a.b.C(D.java:1)"] {
                 app.model.apply(log(1, line));
             }
@@ -364,7 +366,7 @@ mod tests {
     #[test]
     fn a_closed_game_is_labelled_closed() {
         let mut harness = two_open_games();
-        app(&mut harness).model.apply(Event::Games(vec![game(2, &offline("Alt_02"))]));
+        app(&mut harness).model.apply(Event::Games(vec![game(2, &player("Alt_02"))]));
         app(&mut harness).log_view = Some(1);
         harness.run_steps(2);
         assert_eq!(harness.get_by_role(Role::ComboBox).value().as_deref(), Some("Alt_01 · Minecraft 1.21.11 · fechado"));

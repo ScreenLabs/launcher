@@ -385,7 +385,7 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
-    use crate::{accounts::AccountKind, http::test_server};
+    use crate::http::test_server;
 
     const HASH: &str = "7fd9ba42a7c81eeea22f1524271ae85a8e045ce0af5a6ae16c6406ae917e68b5";
     const CAPE_HASH: &str = "2340c0e03dd24a11b15a8b33c2a7e9e32abb2051b2481d0ba7defd635ca7a933";
@@ -407,7 +407,7 @@ mod tests {
     }
 
     fn session() -> Session {
-        Session { name: "Jogador".into(), uuid: uuid::Uuid::from_u128(1), access_token: "segredo".into(), kind: AccountKind::Microsoft }
+        Session { name: "Jogador".into(), uuid: uuid::Uuid::from_u128(1), access_token: "segredo".into() }
     }
 
     #[test]

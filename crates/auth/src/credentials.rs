@@ -10,8 +10,6 @@ pub struct AccountCredentials {
     #[serde(default, skip_serializing_if = "skip_if_none")]
     pub msa_refresh: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "skip_if_none")]
-    pub msa_refresh_force_client_id: Option<Arc<str>>,
-    #[serde(default, skip_serializing_if = "skip_if_none")]
     pub msa_access: Option<TokenWithExpiry>,
     #[serde(default, skip_serializing_if = "skip_if_none")]
     pub xbl: Option<TokenWithExpiry>,

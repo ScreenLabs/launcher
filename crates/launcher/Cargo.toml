@@ -21,7 +21,6 @@ hickory-resolver.workspace = true
 image.workspace = true
 log.workspace = true
 lzma-rs.workspace = true
-md-5.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

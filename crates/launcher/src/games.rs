@@ -167,10 +167,9 @@ impl Games {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::AccountKind;
 
     fn miguel() -> Account {
-        Account { uuid: Uuid::from_u128(1), name: "Miguel".into(), kind: AccountKind::Microsoft }
+        Account { uuid: Uuid::from_u128(1), name: "Miguel".into() }
     }
 
     fn instance(id: &str) -> Instance {
@@ -178,7 +177,7 @@ mod tests {
     }
 
     fn alt() -> Account {
-        Account { uuid: Uuid::from_u128(2), name: "Alt_01".into(), kind: AccountKind::Offline }
+        Account { uuid: Uuid::from_u128(2), name: "Alt_01".into() }
     }
 
     #[test]

@@ -361,7 +361,7 @@ fn push_line(lines: &mut VecDeque<Line>, line: String) {
 mod tests {
     use std::time::Instant;
 
-    use launcher::{accounts::AccountKind, backend::Event};
+    use launcher::backend::Event;
     use schema::modrinth::{ModrinthProjectType, ModrinthSearchResult};
 
     use super::*;
@@ -397,7 +397,7 @@ mod tests {
     }
 
     fn account(n: u128, name: &str) -> Account {
-        Account { uuid: Uuid::from_u128(n), name: name.into(), kind: AccountKind::Offline }
+        Account { uuid: Uuid::from_u128(n), name: name.into() }
     }
 
     fn miguel() -> Account {
@@ -608,8 +608,8 @@ mod tests {
 
     #[test]
     fn accounts_and_expired_sessions_come_from_the_backend() {
-        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into(), kind: AccountKind::Microsoft };
-        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into(), kind: AccountKind::Microsoft };
+        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into() };
+        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into() };
         let list = Accounts { selected: Some(a.uuid), accounts: vec![a.clone(), b.clone()] };
 
         let mut model = Model::default();
@@ -623,8 +623,8 @@ mod tests {
 
     #[test]
     fn logging_in_again_clears_the_expired_session_error() {
-        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into(), kind: AccountKind::Microsoft };
-        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into(), kind: AccountKind::Microsoft };
+        let a = Account { uuid: uuid::Uuid::from_u128(1), name: "A".into() };
+        let b = Account { uuid: uuid::Uuid::from_u128(2), name: "B".into() };
         let list = Accounts { selected: Some(a.uuid), accounts: vec![a.clone(), b.clone()] };
         let expired = "a sessão expirou; entre de novo com a conta Microsoft";
 

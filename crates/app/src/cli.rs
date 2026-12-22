@@ -32,8 +32,6 @@ Sem comando abre a janela.
   mods [instância]             mostra quais mods a instância recebe
   prepare [instância]          baixa jogo, Java e mods, sem abrir
   launch [instância] [opções]  baixa o que falta e abre o jogo
-      --fake-session           (só build de desenvolvimento) sem conta:
-                               o jogo abre mas não entra em servidor
       --account <nome>     abre com essa conta guardada (padrão: a selecionada)
 
 A instância vale pelo nome da pasta ou pelo nome dela; sem ela, a selecionada.
@@ -56,7 +54,6 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
     // The account name is a value, not a flag or a word, so it comes out first.
     let mut arguments = arguments.to_vec();
     let chosen = take_option(&mut arguments, "--account")?;
-    let flags: Vec<&str> = arguments.iter().map(String::as_str).filter(|a| a.starts_with("--")).collect();
     let mut words = arguments.iter().map(String::as_str).filter(|a| !a.starts_with("--"));
     let command = words.next();
     let word = words.next();
@@ -109,19 +106,15 @@ async fn dispatch(arguments: &[String]) -> Result<(), String> {
             Ok(())
         },
         Some("launch") => {
-            let session = if flags.contains(&"--fake-session") {
-                fake_session()?
-            } else {
-                let accounts = Accounts::load(&dirs);
-                let account = match &chosen {
-                    Some(name) => accounts.by_name(name).ok_or_else(|| {
-                        let names: Vec<&str> = accounts.accounts.iter().map(|account| account.name.as_str()).collect();
-                        format!("nenhuma conta chamada {name}; contas: {}", names.join(", "))
-                    })?,
-                    None => accounts.selected().ok_or_else(|| text(AccountError::NotLoggedIn))?,
-                };
-                account::session(&client, account).await.map_err(text)?
+            let accounts = Accounts::load(&dirs);
+            let account = match &chosen {
+                Some(name) => accounts.by_name(name).ok_or_else(|| {
+                    let names: Vec<&str> = accounts.accounts.iter().map(|account| account.name.as_str()).collect();
+                    format!("nenhuma conta chamada {name}; contas: {}", names.join(", "))
+                })?,
+                None => accounts.selected().ok_or_else(|| text(AccountError::NotLoggedIn))?,
             };
+            let session = account::session(&client, account).await.map_err(text)?;
             let (instance, options_from) = choose_instance(&client, &dirs, &pack, &mut config, word, true).await?;
             let mut launched = backend::prepare_and_launch(
                 &client,
@@ -269,16 +262,6 @@ async fn self_update() -> Result<(), String> {
         Outcome::Manual { version, page } => println!("v{version} disponível em {page}"),
     }
     Ok(())
-}
-
-#[cfg(debug_assertions)]
-fn fake_session() -> Result<launch::Session, String> {
-    Ok(account::fake_session())
-}
-
-#[cfg(not(debug_assertions))]
-fn fake_session() -> Result<launch::Session, String> {
-    Err("--fake-session só existe em build de desenvolvimento".into())
 }
 
 fn text(error: impl std::fmt::Display) -> String {

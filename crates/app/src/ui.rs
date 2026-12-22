@@ -21,7 +21,7 @@ use std::{
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, Margin, Stroke};
 use launcher::{
-    account::{IS_DEV_CLIENT_ID, MICROSOFT_LOGIN},
+    account::MICROSOFT_LOGIN,
     accounts::Accounts,
     backend::{Backend, Command, Event},
     curseforge,
@@ -40,6 +40,7 @@ use crate::theme::{self, Art};
 use model::Model;
 
 const WINDOW_TITLE: &str = "Péricles, o launcher";
+const NOT_OFFICIAL: &str = "Não é um produto oficial do Minecraft. Não é aprovado nem associado à Mojang ou à Microsoft.";
 /// How often the window is drawn again with nothing happening, for its times and its log.
 const REFRESH_EVERY: Duration = Duration::from_secs(30);
 
@@ -132,17 +133,6 @@ struct App {
     /// What is being looked for in that log.
     log_find: logs::Find,
     search_text: String,
-    /// What is typed in a nick field of the Play screen.
-    nick_text: String,
-    /// The nick field is open on the Play screen.
-    offline_form: bool,
-    /// The window that creates an offline account is open, over whatever screen.
-    offline_modal: bool,
-    /// What is typed in that window. Its own text, so a nick half typed on the
-    /// Play screen is not what it opens with.
-    modal_nick: String,
-    /// The nick field of that window takes the focus the next time it is drawn.
-    focus_nick: bool,
     /// [`MICROSOFT_LOGIN`], kept here so tests can draw the screens of a build without it.
     microsoft_login: bool,
     /// To turn the heads and the icons the backend sends into pictures.
@@ -209,11 +199,6 @@ impl App {
             log_view: None,
             log_find: logs::Find::default(),
             search_text: String::new(),
-            nick_text: String::new(),
-            offline_form: false,
-            offline_modal: false,
-            modal_nick: String::new(),
-            focus_nick: false,
             microsoft_login: MICROSOFT_LOGIN,
             ctx: ctx.clone(),
             heads: HashMap::new(),
@@ -231,13 +216,6 @@ impl App {
             icons_asked: HashSet::new(),
             network: false,
         }
-    }
-
-    /// Opens the window that creates an offline account, empty and ready to type in.
-    fn open_offline_modal(&mut self) {
-        self.offline_modal = true;
-        self.focus_nick = true;
-        self.modal_nick.clear();
     }
 
     /// The Minecraft version the play button would open right now: the
@@ -525,10 +503,8 @@ impl App {
 
         ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
             ui.add_space(4.0);
+            ui.add(egui::Label::new(theme::muted(NOT_OFFICIAL, 10.5)).wrap());
             ui.label(theme::text(concat!("v", env!("CARGO_PKG_VERSION")), 12.5).color(theme::white(0xc0)));
-            if IS_DEV_CLIENT_ID {
-                ui.label(theme::bold("build de desenvolvimento", 12.5).color(Color32::WHITE));
-            }
             ui.with_layout(Layout::top_down(Align::LEFT), |ui| self.instance_menu(ui));
         });
     }
@@ -736,7 +712,6 @@ impl App {
                 Tab::Instances => instances::show(self, ui),
             }
         });
-        accounts::offline_modal(self, ui);
         instances::new_modal(self, ui);
         instances::delete_modal(self, ui);
         instances::export_modal(self, ui);

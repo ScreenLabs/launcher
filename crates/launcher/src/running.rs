@@ -242,12 +242,11 @@ pub(crate) mod tests {
     use uuid::Uuid;
 
     use super::*;
-    use crate::accounts::AccountKind;
 
     fn game() -> GameInfo {
         GameInfo {
             id: 1,
-            account: Account { uuid: Uuid::from_u128(1), name: "Alt_01".into(), kind: AccountKind::Offline },
+            account: Account { uuid: Uuid::from_u128(1), name: "Alt_01".into() },
             instance: "a".into(),
             instance_name: "A".into(),
             mc_version: "26.4".into(),

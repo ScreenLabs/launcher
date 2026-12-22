@@ -63,7 +63,7 @@ impl Tab {
 pub fn run(dirs: Dirs, exe: Option<PathBuf>) -> Result<(), String> {
     let viewport = egui::ViewportBuilder::default()
         .with_title(WINDOW_TITLE)
-        .with_app_id("com.redescreen.launcher")
+        .with_app_id("io.github.pericles_launcher.pericles")
         .with_inner_size([1060.0, 690.0])
         .with_maximized(true)
         .with_min_inner_size([900.0, 600.0])

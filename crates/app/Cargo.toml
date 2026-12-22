@@ -1,12 +1,12 @@
 [package]
-name = "screen-launcher"
+name = "pericles"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Launcher do Screen."
+description = "Péricles, um launcher de Minecraft."
 
 [[bin]]
-name = "screen-launcher"
+name = "pericles"
 path = "src/main.rs"
 
 [dependencies]

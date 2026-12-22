@@ -2,7 +2,7 @@
 //! for Modrinth. A project of CurseForge is told apart by its id, which
 //! starts with [`PREFIX`].
 //!
-//! Their API only answers to a key. Screen's own comes from
+//! Their API only answers to a key. The launcher's own comes from
 //! `SCREEN_CURSEFORGE_KEY` at build time; a debug build also reads it from the
 //! environment it runs in. A build without one has no CurseForge.
 

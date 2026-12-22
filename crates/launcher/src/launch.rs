@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{install::GameFiles, rules::RuleContext};
 
-pub const LAUNCHER_NAME: &str = "ScreenLauncher";
+pub const LAUNCHER_NAME: &str = "Pericles";
 
 /// Who is playing. `access_token` is a secret: it goes to the game and
 /// nowhere else.

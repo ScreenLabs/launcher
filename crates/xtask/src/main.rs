@@ -147,8 +147,8 @@ mod tests {
     #[test]
     fn manifest_lists_the_builds_that_are_there() {
         let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("screen-launcher-windows-x64.exe"), b"hello").unwrap();
-        std::fs::write(temp.path().join("screen-launcher-linux-x64"), b"world").unwrap();
+        std::fs::write(temp.path().join("pericles-windows-x64.exe"), b"hello").unwrap();
+        std::fs::write(temp.path().join("pericles-linux-x64"), b"world").unwrap();
         std::fs::write(temp.path().join("notes.txt"), b"not a build").unwrap();
 
         run(&arguments(&["manifest", "--version", "0.2.0", "--dir", text(temp.path())])).unwrap();
@@ -158,7 +158,7 @@ mod tests {
         assert_eq!(manifest.version, "0.2.0");
         assert_eq!(manifest.assets.keys().collect::<Vec<_>>(), ["linux-x64", "windows-x64"]);
         let windows = &manifest.assets["windows-x64"];
-        assert_eq!(windows.name, "screen-launcher-windows-x64.exe");
+        assert_eq!(windows.name, "pericles-windows-x64.exe");
         assert_eq!(windows.sha256, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824");
         assert_eq!(
             manifest.assets["linux-x64"].sha256,
@@ -180,7 +180,7 @@ mod tests {
     #[test]
     fn manifest_refuses_a_version_launchers_cannot_compare() {
         let temp = tempfile::tempdir().unwrap();
-        std::fs::write(temp.path().join("screen-launcher-linux-x64"), b"world").unwrap();
+        std::fs::write(temp.path().join("pericles-linux-x64"), b"world").unwrap();
 
         for version in ["v0.2.0", "0.2", "0.2.0-beta"] {
             let result = run(&arguments(&["manifest", "--version", version, "--dir", text(temp.path())]));
@@ -193,7 +193,7 @@ mod tests {
     #[test]
     fn icon_holds_every_size_windows_asks_for() {
         let temp = tempfile::tempdir().unwrap();
-        let out = temp.path().join("screen.ico");
+        let out = temp.path().join("pericles.ico");
         let png = temp.path().join("icon.png");
         run(&arguments(&["icon", "--out", text(&out), "--png", text(&png)])).unwrap();
         assert_eq!(image::image_dimensions(&png).unwrap(), (256, 256));

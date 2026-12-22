@@ -20,7 +20,7 @@ pub mod version;
 pub mod version_manifest;
 
 pub static USER_AGENT: Lazy<String> =
-    Lazy::new(|| format!("ScreenLauncher/{} (https://redescreen.com)", env!("CARGO_PKG_VERSION")));
+    Lazy::new(|| format!("Pericles/{} (https://github.com/pericles-launcher/pericles)", env!("CARGO_PKG_VERSION")));
 
 pub fn try_deserialize<'de, T, D>(deserializer: D) -> Result<T, D::Error>
 where

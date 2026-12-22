@@ -11,7 +11,7 @@ property() {
 mod_version="$(property version)"
 minecraft_version="$(property minecraft_version)"
 # `cargo pkgid` ends in `#<version>` or `#<name>@<version>`.
-launcher_version="$(cargo pkgid -p screen-launcher | sed 's/.*[#@]//')"
+launcher_version="$(cargo pkgid -p pericles | sed 's/.*[#@]//')"
 
 for name in mod_version minecraft_version launcher_version; do
   if [ -z "${!name}" ]; then

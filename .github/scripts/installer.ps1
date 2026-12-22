@@ -3,8 +3,8 @@
 Builds the Pericles Windows installer with Inno Setup 6.
 
 .DESCRIPTION
-Compiles installer/screen-launcher.iss around a release screen-launcher.exe and
-writes <OutDir>\screen-launcher-setup-windows-x64.exe, then prints its path.
+Compiles installer/pericles.iss around a release pericles.exe and
+writes <OutDir>\pericles-setup-windows-x64.exe, then prints its path.
 
 ISCC.exe is looked up in this order: iscc on the PATH,
 %LOCALAPPDATA%\Programs\Inno Setup 6, %ProgramFiles(x86)%\Inno Setup 6 and
@@ -19,13 +19,13 @@ Runs on Windows PowerShell 5.1.
 Version written into the installer, e.g. 0.1.0.
 
 .PARAMETER Exe
-Path of the release screen-launcher.exe to package.
+Path of the release pericles.exe to package.
 
 .PARAMETER OutDir
 Folder that receives the installer; created when missing. Must not end in a backslash.
 
 .EXAMPLE
-powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.1.0 -Exe target/release/screen-launcher.exe -OutDir target/dist
+powershell -ExecutionPolicy Bypass -File .github/scripts/installer.ps1 -Version 0.1.0 -Exe target/release/pericles.exe -OutDir target/dist
 #>
 param(
     [Parameter(Mandatory = $true)][string]$Version,
@@ -74,7 +74,7 @@ if (-not (Test-Path -LiteralPath $exePath -PathType Leaf)) {
     exit 1
 }
 
-$iss = Get-FullPath (Join-Path $PSScriptRoot '..\..\installer\screen-launcher.iss')
+$iss = Get-FullPath (Join-Path $PSScriptRoot '..\..\installer\pericles.iss')
 
 $iscc = Find-Iscc
 if (-not $iscc -and $env:CI) {
@@ -99,5 +99,5 @@ if ($code -ne 0) {
     exit $code
 }
 
-Write-Output (Join-Path $outPath 'screen-launcher-setup-windows-x64.exe')
+Write-Output (Join-Path $outPath 'pericles-setup-windows-x64.exe')
 exit 0

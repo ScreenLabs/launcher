@@ -21,7 +21,7 @@ use launcher::{
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 const HELP: &str = "\
-Uso: screen-launcher [comando]
+Uso: pericles [comando]
 
 Sem comando abre a janela.
 

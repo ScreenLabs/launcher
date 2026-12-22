@@ -1,7 +1,7 @@
 //! Marks the running launcher so the Windows installer can tell it is open.
 
 /// Named mutex held for the whole life of the process. The installer script
-/// (`installer/screen-launcher.iss`, `AppMutex=`) refuses to install or
+/// (`installer/pericles.iss`, `AppMutex=`) refuses to install or
 /// uninstall while it exists.
 pub const MUTEX_NAME: &str = "ScreenLauncher-28030F96-B752-48DC-9001-958A40A14F80";
 
@@ -27,11 +27,11 @@ mod tests {
 
     #[test]
     fn installer_script_names_the_same_mutex() {
-        let script = include_str!("../../../installer/screen-launcher.iss");
+        let script = include_str!("../../../installer/pericles.iss");
         let wanted = format!("AppMutex={MUTEX_NAME}");
         assert!(
             script.lines().any(|line| line.trim() == wanted),
-            "installer/screen-launcher.iss must contain the line `{wanted}`"
+            "installer/pericles.iss must contain the line `{wanted}`"
         );
     }
 

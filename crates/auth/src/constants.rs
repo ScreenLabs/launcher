@@ -1,4 +1,4 @@
-/// Microsoft (Azure) application id used for the login: Screen's own, taken
+/// Microsoft (Azure) application id used for the login: Péricles' own, taken
 /// from `SCREEN_MSA_CLIENT_ID` at build time. A build without it, development
 /// ones included, has the login turned off; it never uses another project's id.
 /// An empty variable (a CI secret that is not set) counts as missing.

@@ -5,6 +5,12 @@ use std::{io, path::PathBuf};
 /// Overrides the data folder. Used by tests and handy for a portable install.
 pub const HOME_ENV: &str = "SCREEN_LAUNCHER_HOME";
 
+/// `old` is the folder of up to 0.7, when the launcher had another name. Who
+/// has it goes on in it: nothing is moved.
+fn choose(old: PathBuf, new: PathBuf) -> PathBuf {
+    if old.is_dir() { old } else { new }
+}
+
 #[derive(Clone, Debug)]
 pub struct Dirs {
     pub root: PathBuf,
@@ -15,9 +21,13 @@ impl Dirs {
         if let Some(home) = std::env::var_os(HOME_ENV).filter(|home| !home.is_empty()) {
             return Ok(Dirs::at(PathBuf::from(home)));
         }
-        let project = directories::ProjectDirs::from("com", "RedeScreen", "ScreenLauncher")
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "não achei a pasta de dados do usuário"))?;
-        Ok(Dirs::at(project.data_dir().to_path_buf()))
+        let of = |qualifier, organization, application| {
+            directories::ProjectDirs::from(qualifier, organization, application).map(|project| project.data_dir().to_path_buf())
+        };
+        let (Some(old), Some(new)) = (of("com", "RedeScreen", "ScreenLauncher"), of("", "", "Pericles")) else {
+            return Err(io::Error::new(io::ErrorKind::NotFound, "não achei a pasta de dados do usuário"));
+        };
+        Ok(Dirs::at(choose(old, new)))
     }
 
     pub fn at(root: PathBuf) -> Dirs {
@@ -91,5 +101,31 @@ impl Dirs {
     /// The icons of Modrinth projects, kept for a start without network.
     pub fn icons(&self) -> PathBuf {
         self.root.join("icons")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let temp = tempfile::tempdir().unwrap();
+        let (old, new) = (temp.path().join("antiga"), temp.path().join("nova"));
+        (temp, old, new)
+    }
+
+    #[test]
+    fn players_who_were_here_keep_their_folder() {
+        let (_temp, old, new) = folders();
+        std::fs::create_dir(&old).unwrap();
+        assert_eq!(choose(old.clone(), new.clone()), old);
+        std::fs::create_dir(&new).unwrap();
+        assert_eq!(choose(old.clone(), new), old, "the new one there too changes nothing");
+    }
+
+    #[test]
+    fn a_new_computer_gets_the_new_folder() {
+        let (_temp, old, new) = folders();
+        assert_eq!(choose(old, new.clone()), new);
     }
 }

@@ -1,4 +1,4 @@
-//! Screen launcher palette, typography and artwork.
+//! The palette, typography and artwork.
 
 use std::sync::Arc;
 

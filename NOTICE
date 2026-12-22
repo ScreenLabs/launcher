@@ -19,17 +19,5 @@ Authors) and Jersey 10 (Copyright 2023 The Soft Type Project Authors),
 all under the SIL Open Font License 1.1. The files and the license
 texts are in `crates/app/assets/fonts`.
 
-`crates/app/assets/screen-mark.png` is the Rede Screen logo, taken from the
-network's own panel, and `launcher-icon.png` and `screen.ico` are Péricles, the
-launcher's slime. They belong to Rede Screen and are not
-covered by the license of the code.
-
-The mod in `mod/` ships Plus Jakarta Sans (Medium and Bold) inside its jar, as
-`assets/screen/font/jakarta_medium.ttf` and `jakarta_bold.ttf`, with the license
-text in `META-INF/licenses/OFL-PlusJakartaSans.txt`, and the Rede Screen logo as
-`assets/screen/textures/gui/logo.png` and `assets/screen/icon.png`. The jar
-contains no Mojang code or assets.
-
-The launcher and mod bundle the portal screenshot used by the Rede Screen
-store (https://www.redescreen.com/, https://i.imgur.com/a2RdC5g.jpeg) as
-assets/screen/textures/gui/portal.png. The code license does not cover it.
+`crates/app/assets/launcher-icon.png` and `pericles.ico` are Péricles, the
+launcher's slime, drawn by `crates/xtask/src/slime_icon.rs`.

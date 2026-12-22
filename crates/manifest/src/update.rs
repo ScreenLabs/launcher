@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 /// The file name of a platform's executable in a release.
 pub fn asset_name(platform: &str) -> String {
     let extension = if platform.starts_with("windows") { ".exe" } else { "" };
-    format!("screen-launcher-{platform}{extension}")
+    format!("pericles-{platform}{extension}")
 }
 
 pub fn manifest_url(base: &str) -> String {
@@ -92,16 +92,16 @@ mod tests {
         let base = "https://example.com/releases";
         assert_eq!(manifest_url(base), "https://example.com/releases/latest/download/latest.json");
         assert_eq!(
-            asset_url(base, "0.2.0", "screen-launcher-linux-x64"),
-            "https://example.com/releases/download/v0.2.0/screen-launcher-linux-x64"
+            asset_url(base, "0.2.0", "pericles-linux-x64"),
+            "https://example.com/releases/download/v0.2.0/pericles-linux-x64"
         );
         assert_eq!(page_url(base, "0.2.0"), "https://example.com/releases/tag/v0.2.0");
     }
 
     #[test]
     fn asset_names_follow_the_contract() {
-        assert_eq!(asset_name("windows-x64"), "screen-launcher-windows-x64.exe");
-        assert_eq!(asset_name("linux-x64"), "screen-launcher-linux-x64");
-        assert_eq!(asset_name("macos-arm64"), "screen-launcher-macos-arm64");
+        assert_eq!(asset_name("windows-x64"), "pericles-windows-x64.exe");
+        assert_eq!(asset_name("linux-x64"), "pericles-linux-x64");
+        assert_eq!(asset_name("macos-arm64"), "pericles-macos-arm64");
     }
 }

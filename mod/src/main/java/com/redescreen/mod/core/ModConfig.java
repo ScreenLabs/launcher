@@ -1,10 +1,8 @@
 package com.redescreen.mod.core;
 
 import com.google.gson.JsonArray;
-import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
@@ -15,10 +13,10 @@ import java.util.Locale;
 public record ModConfig(String serverName, String serverAddress, List<Shortcut> shortcuts) {
 
     private static final List<Shortcut> DEFAULT_SHORTCUTS = List.of(
-            new Shortcut("Spawn", "spawn"),
-            new Shortcut("Home", "home"),
-            new Shortcut("Loja", "loja"),
-            new Shortcut("Kits", "kits"));
+            new Shortcut("Spawn", "spawn", "minecraft:compass"),
+            new Shortcut("Home", "home", "minecraft:red_bed"),
+            new Shortcut("Loja", "loja", "minecraft:emerald"),
+            new Shortcut("Kits", "kits", "minecraft:chest"));
 
     public static final ModConfig DEFAULT = new ModConfig("Rede Screen", "redescreen.com");
 
@@ -27,12 +25,6 @@ public record ModConfig(String serverName, String serverAddress, List<Shortcut> 
     private static final int MAX_ADDRESS = 255;
 
     private static final String DEFAULT_PORT = ":25565";
-
-    private static final int MAX_SHORTCUTS = 8;
-
-    private static final int MAX_LABEL = 16;
-
-    private static final int MAX_COMMAND = 100;
 
     public ModConfig(String serverName, String serverAddress) {
         this(serverName, serverAddress, DEFAULT_SHORTCUTS);
@@ -58,13 +50,13 @@ public record ModConfig(String serverName, String serverAddress, List<Shortcut> 
     public static ModConfig parse(String json) {
         JsonObject root = root(json);
         JsonObject server = root.get("server") instanceof JsonObject object ? object : new JsonObject();
-        String name = text(server.get("name"));
-        String address = text(server.get("address"));
+        String name = Shortcut.text(server.get("name"));
+        String address = Shortcut.text(server.get("address"));
 
         return new ModConfig(
-                goodName(name) ? cut(name.strip(), MAX_NAME) : DEFAULT.serverName,
+                goodName(name) ? Shortcut.cut(name.strip(), MAX_NAME) : DEFAULT.serverName,
                 goodAddress(address) ? address : DEFAULT.serverAddress,
-                root.get("shortcuts") instanceof JsonArray list ? shortcuts(list) : DEFAULT_SHORTCUTS);
+                root.get("shortcuts") instanceof JsonArray list ? Shortcut.read(list) : DEFAULT_SHORTCUTS);
     }
 
     /** Vazio no lugar do que não é um objeto. */
@@ -78,33 +70,6 @@ public record ModConfig(String serverName, String serverAddress, List<Shortcut> 
         }
     }
 
-    /** Um atalho ruim fica de fora sem levar os outros. */
-    private static List<Shortcut> shortcuts(JsonArray list) {
-        List<Shortcut> shortcuts = new ArrayList<>();
-        for (JsonElement element : list) {
-            if (shortcuts.size() == MAX_SHORTCUTS) break;
-            if (!(element instanceof JsonObject json)) continue;
-
-            String label = text(json.get("label"));
-            String command = text(json.get("command"));
-            if (!goodName(label) || command == null) continue;
-
-            command = command.strip();
-            if (command.startsWith("/")) command = command.substring(1).strip();
-            if (command.isEmpty() || command.length() > MAX_COMMAND || command.chars().anyMatch(Character::isISOControl)) continue;
-
-            shortcuts.add(new Shortcut(cut(label.strip(), MAX_LABEL), command));
-        }
-
-        return List.copyOf(shortcuts);
-    }
-
-    private static String text(JsonElement element) {
-        if (element == null || !element.isJsonPrimitive() || !element.getAsJsonPrimitive().isString()) return null;
-
-        return element.getAsString();
-    }
-
     private static boolean goodName(String name) {
         return name != null && !name.isBlank();
     }
@@ -114,11 +79,5 @@ public record ModConfig(String serverName, String serverAddress, List<Shortcut> 
                 && !address.isEmpty()
                 && address.length() <= MAX_ADDRESS
                 && address.chars().noneMatch(c -> Character.isWhitespace(c) || Character.isISOControl(c));
-    }
-
-    private static String cut(String name, int max) {
-        if (name.codePointCount(0, name.length()) <= max) return name;
-
-        return name.substring(0, name.offsetByCodePoints(0, max));
     }
 }

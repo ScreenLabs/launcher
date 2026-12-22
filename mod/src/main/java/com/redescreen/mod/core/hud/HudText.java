@@ -1,5 +1,7 @@
 package com.redescreen.mod.core.hud;
 
+import com.redescreen.mod.core.Paint;
+
 /** Os números do HUD escritos para ler de relance. */
 public final class HudText {
 
@@ -26,9 +28,18 @@ public final class HudText {
         return number < 10 ? "0" + number : "" + number;
     }
 
-    /** O bloco em que o jogador está, como no F3. */
-    public static String coords(double x, double y, double z) {
-        return (long) Math.floor(x) + " " + (long) Math.floor(y) + " " + (long) Math.floor(z);
+    /** O bloco em que o jogador está num eixo, como no F3. */
+    public static String block(double at) {
+        return "" + (long) Math.floor(at);
+    }
+
+    public static int latencyColor(int ms) {
+        return ms < 80 ? Paint.GOOD : ms < 180 ? Paint.WARN : Paint.BAD;
+    }
+
+    /** {@code left} é quanto resta do item, de 0 a 1. */
+    public static int wearColor(double left) {
+        return left > 0.5 ? Paint.GOOD : left > 0.2 ? Paint.WARN : Paint.BAD;
     }
 
     /** Quanto resta de um item, ou vazio se ele não gasta. Só chega a 0% quando quebra. */

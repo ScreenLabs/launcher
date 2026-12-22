@@ -1,84 +1,109 @@
 package com.redescreen.mod.core;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.Arrays;
 import org.junit.jupiter.api.Test;
 
 class ChromeTest {
 
-    private static final Surface PORTAL = Surface.of(1, 1, new int[] { 0xFFFFFFFF });
+    @Test
+    void a_plate_is_a_block_with_cut_corners_a_light_top_and_a_dark_foot() {
+        Surface play = Chrome.button(60, 20, Chrome.Look.PLAY, false);
+        assertEquals(60, play.width);
+        assertEquals(20, play.height);
+        for (int[] corner : new int[][] { {0, 0}, {59, 0}, {0, 19}, {59, 19} }) assertEquals(0, play.get(corner[0], corner[1]));
+        assertEquals(Paint.PRIMARY, play.get(30, 9));
+        assertTrue(light(play.get(30, 1)) > light(play.get(30, 9)));
+        assertTrue(light(play.get(30, 18)) < light(play.get(30, 9)));
+        assertTrue(light(play.get(30, 0)) < light(play.get(30, 18)));
+    }
 
     @Test
-    void scenery_is_brightest_in_the_middle_and_shaded_under_controls() {
-        for (int width : new int[] { 320, 640 }) {
-            MenuLayout layout = MenuLayout.compute(width, 360);
-            Surface image = Chrome.background(layout, 2, PORTAL);
-            assertEquals(width * 2, image.width);
-            assertEquals(720, image.height);
-            int center = image.get(width, 360) & 255;
-            assertTrue(center > 220);
-            assertTrue((image.get(20, 360) & 255) < 90);
-            assertTrue((image.get(width, 700) & 255) < 90);
+    void every_control_changes_under_the_mouse() {
+        for (Chrome.Look look : Chrome.Look.values())
+            assertDiffers(Chrome.button(60, 20, look, false), Chrome.button(60, 20, look, true));
+        for (boolean on : new boolean[] { false, true }) {
+            assertDiffers(Chrome.toggle(28, 14, on, false), Chrome.toggle(28, 14, on, true));
+            assertDiffers(Chrome.chip(60, 15, on, false), Chrome.chip(60, 15, on, true));
+        }
+        assertDiffers(Chrome.slider(100, 12, 0.5, false), Chrome.slider(100, 12, 0.5, true));
+    }
+
+    @Test
+    void a_list_row_is_invisible_until_the_mouse_is_on_it() {
+        assertTrue(Arrays.stream(Chrome.button(60, 20, Chrome.Look.ROW, false).argb()).allMatch(pixel -> pixel >>> 24 == 0));
+    }
+
+    @Test
+    void a_switch_carries_the_slime_to_the_side_it_is_on() {
+        Surface on = Chrome.toggle(28, 14, true, false);
+        Surface off = Chrome.toggle(28, 14, false, false);
+        assertArrayEquals(Icon.SLIME.surface(1).argb(), opaque(on.part(15, 1, 12, 12), Icon.SLIME));
+        assertArrayEquals(Icon.SLIME_OFF.surface(1).argb(), opaque(off.part(1, 1, 12, 12), Icon.SLIME_OFF));
+    }
+
+    @Test
+    void the_slider_fills_up_to_its_knob() {
+        for (double share : new double[] { 0, 0.5, 1 }) {
+            Surface slider = Chrome.slider(100, 12, share, false);
+            int knob = Chrome.knob(100, share);
+            assertTrue(knob >= Chrome.SLIDER_END && knob <= 99 - Chrome.SLIDER_END, "" + knob);
+            assertEquals(Paint.PRIMARY, slider.get(knob, 6));
+        }
+        assertTrue(Chrome.knob(100, 0) < Chrome.knob(100, 0.5) && Chrome.knob(100, 0.5) < Chrome.knob(100, 1));
+    }
+
+    @Test
+    void where_the_slider_is_clicked_is_where_the_knob_goes() {
+        for (int i = 0; i <= 8; i++) assertEquals(i / 8.0, Chrome.share(140, Chrome.knob(140, i / 8.0)), 0.02);
+        assertEquals(0, Chrome.share(140, -30));
+        assertEquals(1, Chrome.share(140, 900));
+    }
+
+    @Test
+    void the_wheel_lights_only_the_picked_slice() {
+        int middle = Wheel.SIZE / 2;
+        for (int count = 1; count <= 8; count++) {
+            Surface none = Chrome.wheel(count, -1);
+            assertEquals(Wheel.SIZE, none.width);
+            int hole = none.get(middle, middle) >>> 24;
+            assertTrue(hole > 100 && hole < 180, "o meio só escurece o que está atrás do Péricles");
+            for (int picked = 0; picked < count; picked++) {
+                Surface wheel = Chrome.wheel(count, picked);
+                for (int i = 0; i < count; i++) {
+                    int[] at = Wheel.spot(i, count, Wheel.ICONS);
+                    assertEquals(i == picked, wheel.get(middle + at[0], middle + at[1]) == Paint.PRIMARY, count + ": " + picked + "/" + i);
+                }
+            }
         }
     }
 
-    @Test
-    void a_huge_window_does_not_ask_for_a_huge_image() {
-        Surface background = Chrome.background(MenuLayout.compute(3840, 2160), 4, PORTAL);
-        assertTrue(background.width <= Surface.MAX_SIDE && background.height <= Surface.MAX_SIDE);
-        assertEquals(3840, background.width, "cai para a maior escala que cabe");
-    }
-
-    @Test
-    void buttons_are_transparent_outside_their_corners_and_change_on_hover() {
-        Surface play = Chrome.button(120, 22, 2, Chrome.Look.PLAY, false);
-        assertEquals(240, play.width);
-        assertEquals(0, play.get(0, 0) >>> 24);
-        assertEquals(Paint.PRIMARY, play.get(120, 22));
-        assertNotEquals(play.get(120, 22), Chrome.button(120, 22, 2, Chrome.Look.PLAY, true).get(120, 22));
-    }
-
-    @Test
-    void quiet_buttons_shade_the_scenery() {
-        int middle = Chrome.button(100, 20, 2, Chrome.Look.QUIET, false).get(100, 20);
-        assertTrue(middle >>> 24 > 0xC0 && middle >>> 24 < 255);
-    }
-
-    @Test
-    void a_screen_too_big_for_one_image_is_painted_smaller_with_everything_in_place() {
-        for (int[] size : new int[][] { { 7680, 4320 }, { 5120, 1440 } }) {
-            MenuLayout layout = MenuLayout.compute(size[0], size[1]);
-            Surface background = Chrome.background(layout, 1, PORTAL);
-            assertTrue(background.width <= Surface.MAX_SIDE && background.height <= Surface.MAX_SIDE);
-
-            assertTrue((background.get(background.width / 2, background.height / 2) & 255) > 220);
-        }
-    }
-
-    @Test
-    void a_switch_tells_on_from_off_by_colour_and_by_side() {
-        Surface on = Chrome.toggle(28, 14, 2, true, false);
-        Surface off = Chrome.toggle(28, 14, 2, false, false);
-        assertEquals(0, on.get(0, 0) >>> 24);
-        assertEquals(Paint.PRIMARY, on.get(14, 14));
-        assertEquals(Paint.INK, on.get(42, 14));
-        assertEquals(Paint.INK, off.get(14, 14));
-        assertNotEquals(Paint.PRIMARY, off.get(42, 14));
-        assertNotEquals(off.get(42, 14), Chrome.toggle(28, 14, 2, false, true).get(42, 14));
-    }
-
-    @Test
-    void a_chip_is_filled_only_when_it_is_on() {
-        assertEquals(Paint.PRIMARY, Chrome.chip(60, 15, 2, true, false).get(60, 15));
-        assertNotEquals(Paint.PRIMARY, Chrome.chip(60, 15, 2, false, false).get(60, 15));
-    }
-
-    /** O − e o + do zoom moram em botões de 16: a margem de um botão comum apagaria a letra. */
     @Test
     void a_small_button_still_has_room_for_one_letter() {
         assertTrue(Chrome.labelRoom(16) >= 10, "16 -> " + Chrome.labelRoom(16));
         assertEquals(88, Chrome.labelRoom(100));
+    }
+
+    private static int light(int argb) {
+        return (argb >> 16 & 255) + (argb >> 8 & 255) + (argb & 255);
+    }
+
+    private static void assertDiffers(Surface a, Surface b) {
+        assertFalse(Arrays.equals(a.argb(), b.argb()));
+        assertNotEquals(0, a.width);
+    }
+
+    /** Só os pixels que o ícone pinta: nos vazios dele aparece o que está atrás. */
+    private static int[] opaque(Surface surface, Icon icon) {
+        int[] drawn = icon.surface(1).argb();
+        int[] out = surface.argb().clone();
+        for (int i = 0; i < out.length; i++) if (drawn[i] == 0) out[i] = 0;
+
+        return out;
     }
 }

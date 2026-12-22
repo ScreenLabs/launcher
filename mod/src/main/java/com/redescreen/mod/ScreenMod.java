@@ -7,6 +7,7 @@ import com.redescreen.mod.core.LastSession;
 import com.redescreen.mod.core.MenuGuard;
 import com.redescreen.mod.core.ModConfig;
 import com.redescreen.mod.core.Settings;
+import com.redescreen.mod.core.Shortcut;
 import com.redescreen.mod.dev.DevCapture;
 import com.redescreen.mod.dev.DevOptions;
 import com.redescreen.mod.hud.Hud;
@@ -14,11 +15,13 @@ import com.redescreen.mod.menu.ScreenMenu;
 import com.redescreen.mod.net.ScreenNet;
 import com.redescreen.mod.panel.PericlesPanel;
 import com.redescreen.mod.shortcuts.ShortcutWheel;
+import com.redescreen.mod.shortcuts.WheelTip;
 import com.redescreen.mod.zoom.ZoomControl;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.function.UnaryOperator;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
@@ -75,6 +78,11 @@ public final class ScreenMod implements ClientModInitializer {
         return SETTINGS.get();
     }
 
+    /** Os atalhos da roda: os que o jogador montou ou, sem eles, os do {@code screen.json}. */
+    public static List<Shortcut> shortcuts() {
+        return settings().wheelOr(config.shortcuts());
+    }
+
     /** Vale na hora; vai para o disco em {@link #saveSettings}. */
     public static void change(UnaryOperator<Settings> change) {
         SETTINGS.change(change);
@@ -120,6 +128,7 @@ public final class ScreenMod implements ClientModInitializer {
         guarded(Feature.ZOOM, "registrar", ZoomControl::install);
         guarded(Feature.PANEL, "registrar", PericlesPanel::install);
         guarded(Feature.SHORTCUTS, "registrar", ShortcutWheel::install);
+        guarded(Feature.SHORTCUTS, "registrar a dica", WheelTip::install);
         ClientPlayConnectionEvents.JOIN.register((handler, sender, client) -> client.execute(() -> {
             ServerData server = client.getCurrentServer();
 

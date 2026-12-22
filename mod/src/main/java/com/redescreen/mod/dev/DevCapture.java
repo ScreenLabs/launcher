@@ -1,6 +1,7 @@
 package com.redescreen.mod.dev;
 
 import com.redescreen.mod.ClientApi;
+import com.mojang.blaze3d.platform.InputConstants;
 import com.mojang.blaze3d.platform.Window;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.proto.ProtocolException;
@@ -93,7 +94,7 @@ public final class DevCapture {
         }
 
         menuTicks++;
-        boolean settled = !(screen instanceof ScreenMenu own) || own.statusSettled() || menuTicks > STATUS_WAIT_TICKS;
+        boolean settled = !(screen instanceof ScreenMenu own) || own.settled() || menuTicks > STATUS_WAIT_TICKS;
         if (!settled || ++steady < STEADY_TICKS) return;
 
         steady = 0;
@@ -187,7 +188,7 @@ public final class DevCapture {
         if (clicked == 0 && options.returning()) ScreenMod.LAST_SESSION.joined(true);
 
         DevOptions.Click click = options.clicks().get(clicked++);
-        MouseButtonEvent event = new MouseButtonEvent(click.x(), click.y(), new MouseButtonInfo(0, 0));
+        MouseButtonEvent event = new MouseButtonEvent(click.x(), click.y(), new MouseButtonInfo(InputConstants.MOUSE_BUTTON_LEFT, 0));
 
         ScreenMod.LOGGER.info("Clique de teste em {},{} na tela {}", click.x(), click.y(), screen.getClass().getSimpleName());
         screen.mouseClicked(event, false);

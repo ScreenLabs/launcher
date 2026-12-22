@@ -16,23 +16,33 @@ import net.minecraft.network.chat.MutableComponent;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
 
-/** Plus Jakarta Sans suavizada na resolução da janela, com fallback para a fonte do jogo. */
+/** As letras das telas, suavizadas na resolução da janela, com fallback para a fonte do jogo. */
 public final class Fonts {
 
     public enum Face {
-        BODY("body", 9),
-        BOLD("bold", 9),
-        SMALL("small", 8),
-        TITLE("title", 13);
+        BODY("body", "jakarta_medium", 9, 0.7f, 1),
+        BOLD("bold", "jakarta_bold", 9, 0.7f, 1),
+        SMALL("small", "jakarta_medium", 8, 0.7f, 1),
+        /** Fonte de pixel. Neste tamanho cada pixel dela mede um pixel de GUI, e uma maiúscula, dez. */
+        TITLE("title", "jersey", 56 / 3f, 0.536f, 0);
 
         private final Style[] styles = new Style[MAX_SCALE];
 
-        private final int size;
+        private final float size;
+
+        /** Altura de uma maiúscula, em fração do tamanho da fonte. */
+        private final float cap;
+
+        /** O que somar a cada espaço: na Plus Jakarta Sans pequena as palavras ficam coladas. */
+        private final int gap;
+
         private final java.awt.Font smooth;
 
-        Face(String name, int size) {
+        Face(String name, String file, float size, float cap, int gap) {
             this.size = size;
-            smooth = load(name.equals("body") || name.equals("small") ? "medium" : "bold", size);
+            this.cap = cap;
+            this.gap = gap;
+            smooth = load(file, size);
             for (int scale = 1; scale <= MAX_SCALE; scale++) {
                 Identifier id = Identifier.fromNamespaceAndPath(ScreenMod.ID, name + "_" + scale);
                 styles[scale - 1] = Style.EMPTY.withFont(new FontDescription.Resource(id));
@@ -45,9 +55,6 @@ public final class Fonts {
 
     /** O jogo põe a linha de base de toda fonte 7 pixels abaixo do {@code y} pedido. */
     private static final float BASELINE = 7f;
-
-    /** Altura de uma maiúscula da Plus Jakarta Sans, em fração do tamanho da fonte. */
-    private static final float CAP_HEIGHT = 0.7f;
 
     private Fonts() {
     }
@@ -62,11 +69,11 @@ public final class Fonts {
 
     private static final FontRenderContext METRICS = new FontRenderContext(null, true, true);
 
-    private static java.awt.Font load(String weight, int size) {
-        String path = "/assets/screen/font/jakarta_" + weight + ".ttf";
+    private static java.awt.Font load(String file, float size) {
+        String path = "/assets/screen/font/" + file + ".ttf";
         try (var stream = Fonts.class.getResourceAsStream(path)) {
             if (stream == null) return null;
-            return java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, stream).deriveFont((float) size);
+            return java.awt.Font.createFont(java.awt.Font.TRUETYPE_FONT, stream).deriveFont(size);
         } catch (IOException | FontFormatException error) {
             ScreenMod.LOGGER.warn("Não foi possível carregar {}", path, error);
             return null;
@@ -78,8 +85,13 @@ public final class Fonts {
     }
 
     public static int width(Font font, Face face, int scale, String text) {
-        if (supported(face, text)) return (int) Math.ceil(face.smooth.getStringBounds(text, METRICS).getWidth());
+        if (supported(face, text)) return (int) Math.ceil(advance(face, text));
+
         return font.width(text(face, scale, text));
+    }
+
+    private static double advance(Face face, String text) {
+        return face.smooth.getStringBounds(text, METRICS).getWidth() + text.chars().filter(letter -> letter == ' ').count() * face.gap;
     }
 
     public static void draw(Frame graphics, Textures textures, Font font, Face face, int scale, String label, int x, int y, int color) {
@@ -89,15 +101,16 @@ public final class Fonts {
             return;
         }
         int w = width(font, face, scale, label) + 4;
-        int h = face.size * 2;
+        int baseline = Math.round(face.size);
+        int h = baseline * 2;
         int factor = Math.min(MAX_SCALE, Math.min(scale, Surface.MAX_SIDE / w));
         if (factor < 1) return;
         var texture = textures.get("text/" + face + "/" + factor + "/" + label,
-                () -> raster(face, label, w, h, factor));
-        graphics.blit(texture, x - 2, y + (int) BASELINE - face.size, w, h, color);
+                () -> raster(face, label, w, h, baseline, factor));
+        graphics.blit(texture, x - 2, y + (int) BASELINE - baseline, w, h, color);
     }
 
-    private static Surface raster(Face face, String label, int w, int h, int scale) {
+    private static Surface raster(Face face, String label, int w, int h, int baseline, int scale) {
         BufferedImage image = new BufferedImage(w * scale, h * scale, BufferedImage.TYPE_INT_ARGB);
         var g = image.createGraphics();
         try {
@@ -106,7 +119,11 @@ public final class Fonts {
             g.scale(scale, scale);
             g.setFont(face.smooth);
             g.setColor(Color.WHITE);
-            g.drawString(label, 2, face.size);
+            double x = 2;
+            for (String word : label.splitWithDelimiters(" ", 0)) {
+                g.drawString(word, (float) x, baseline);
+                x += advance(face, word);
+            }
         } finally {
             g.dispose();
         }
@@ -115,12 +132,12 @@ public final class Fonts {
 
     /** O {@code y} que deixa as maiúsculas centradas numa faixa que começa em {@code top} e tem {@code height}. */
     public static int centred(Face face, int top, int height) {
-        return Math.round(top + height / 2f - BASELINE + face.size * CAP_HEIGHT / 2f);
+        return Math.round(top + height / 2f - BASELINE + face.size * face.cap / 2f);
     }
 
     /** O {@code y} que deixa o topo das maiúsculas em {@code top}. */
     public static int below(Face face, int top) {
-        return Math.round(top - BASELINE + face.size * CAP_HEIGHT);
+        return Math.round(top - BASELINE + face.size * face.cap);
     }
 
 }

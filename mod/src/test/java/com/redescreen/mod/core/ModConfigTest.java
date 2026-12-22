@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import java.util.Collections;
 import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
@@ -58,7 +59,7 @@ class ModConfigTest {
         ModConfig config = ModConfig.parse("""
                 {"shortcuts":[{"label":"Spawn","command":"/spawn"},{"label":"","command":"x"},
                 {"label":"Ruim","command":"a\\nb"},{"label":"Nada","command":"/ "},{"label":"Longe demais para caber","command":"x"},7]}""");
-        assertEquals(List.of(new Shortcut("Spawn", "spawn"), new Shortcut("Longe demais par", "x")), config.shortcuts());
+        assertEquals(List.of(new Shortcut("Spawn", "spawn", null), new Shortcut("Longe demais par", "x", null)), config.shortcuts());
         assertEquals("redescreen.com", config.serverAddress());
     }
 
@@ -81,5 +82,13 @@ class ModConfigTest {
         ModConfig config = ModConfig.parse("{\"shortcuts\":[]}").withAddress("localhost");
         assertEquals("localhost", config.serverAddress());
         assertEquals(List.of(), config.shortcuts());
+    }
+
+    @Test
+    void an_icon_is_an_item_of_the_game_or_nothing() {
+        String json = "{\"shortcuts\":[{\"label\":\"A\",\"command\":\"a\",\"icon\":\"%s\"}]}";
+        assertEquals("minecraft:compass", ModConfig.parse(json.formatted("compass")).shortcuts().get(0).icon());
+        assertEquals("outro:coisa/x", ModConfig.parse(json.formatted("outro:coisa/x")).shortcuts().get(0).icon());
+        for (String bad : List.of("", "Com Espaco", "a:b:c", "x".repeat(100))) assertNull(ModConfig.parse(json.formatted(bad)).shortcuts().get(0).icon(), bad);
     }
 }

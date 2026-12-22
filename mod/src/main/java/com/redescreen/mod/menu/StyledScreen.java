@@ -5,16 +5,23 @@ import com.redescreen.mod.ClientApi.Frame;
 import com.redescreen.mod.ScreenMod;
 import com.redescreen.mod.core.Ellipsis;
 import com.redescreen.mod.core.Feature;
+import com.redescreen.mod.core.Paint;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Util;
 
 /**
  * Uma tela do Péricles com a cara do menu. Se ela falhar, o recurso dela é
  * desligado e o jogador volta para onde estava.
  */
 public abstract class StyledScreen extends ClientApi.GameScreen implements ButtonHost {
+
+    private static final long ENTRANCE_MS = 160;
+
+    /** De quantos pixels abaixo a tela sobe ao entrar. */
+    private static final int RISE = 10;
 
     protected final Screen parent;
 
@@ -24,6 +31,9 @@ public abstract class StyledScreen extends ClientApi.GameScreen implements Butto
 
     private int scale = 1;
 
+    /** Quando a tela abriu. Mudar o tamanho da janela não abre de novo. */
+    private long opened;
+
     protected StyledScreen(Component title, Screen parent, Feature feature) {
         super(title);
         this.parent = parent;
@@ -32,23 +42,57 @@ public abstract class StyledScreen extends ClientApi.GameScreen implements Butto
 
     protected abstract void build();
 
+    /** O que fica atrás de tudo: {@link #veil} ou um fundo próprio. */
+    protected abstract void behind(Frame graphics);
+
     /** O que a tela desenha embaixo dos botões. */
     protected abstract void paint(Frame graphics, int mouseX, int mouseY);
 
     @Override
     protected final void init() {
         guarded("montar", () -> {
+            if (opened == 0) opened = Util.getMillis();
             scale = Math.max(1, minecraft.getWindow().getGuiScale());
             build();
         });
     }
 
     @Override
+    protected final void backdrop(Frame graphics) {
+        guarded("desenhar o fundo", () -> behind(graphics));
+    }
+
+    /** {@code false} depois de uma falha: a tela pode estar pela metade até fechar, no próximo tick. */
+    protected final boolean alive() {
+        return ScreenMod.GUARDS.active(feature);
+    }
+
+    @Override
     public final void paintScreen(Frame graphics, int mouseX, int mouseY, float partialTick) {
-        guarded("desenhar", () -> {
+        guarded("desenhar", () -> Art.scaled(graphics, 0, (1 - entrance()) * RISE, 1, () -> {
             paint(graphics, mouseX, mouseY);
             super.paintScreen(graphics, mouseX, mouseY, partialTick);
-        });
+        }));
+    }
+
+    /** De 0 a 1 enquanto a tela entra. */
+    protected final float entrance() {
+        return Art.ease(Util.getMillis() - opened, ENTRANCE_MS);
+    }
+
+    /** Escurece o que está atrás: o mundo ou, fora dele, o cenário do menu. {@code veil} é a opacidade no fim da entrada, de 0 a 255. */
+    protected final void veil(Frame graphics, int veil) {
+        if (minecraft.level == null && !ScreenMenu.paintScenery(graphics, width, height)) graphics.raw().fill(0, 0, width, height, Paint.BG);
+
+        graphics.raw().fill(0, 0, width, height, (int) (veil * entrance()) << 24 | 0x08080C);
+    }
+
+    /** Montar de novo não tira o teclado de onde ele estava. */
+    @Override
+    protected void rebuildWidgets() {
+        int focused = children().indexOf(getFocused());
+        super.rebuildWidgets();
+        if (focused >= 0 && focused < children().size() && minecraft.getLastInputType().isKeyboard()) setInitialFocus(children().get(focused));
     }
 
     protected final void guarded(String where, Runnable action) {
@@ -57,7 +101,7 @@ public abstract class StyledScreen extends ClientApi.GameScreen implements Butto
 
     @Override
     public void tick() {
-        if (!ScreenMod.GUARDS.active(feature)) onClose();
+        if (!alive()) onClose();
     }
 
     @Override

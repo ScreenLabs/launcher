@@ -10,35 +10,35 @@ import com.redescreen.mod.core.Paint;
 import com.redescreen.mod.core.Phrases;
 import com.redescreen.mod.core.Rect;
 import com.redescreen.mod.core.SlimeMood;
-import com.redescreen.mod.core.Surface;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.BooleanSupplier;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.narration.NarrationElementOutput;
 import net.minecraft.client.input.InputWithModifiers;
 import net.minecraft.client.sounds.SoundManager;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.util.Util;
 
-/** O Péricles no menu. É um botão do jogo, então também atende ao teclado e à narração. */
-final class SlimeWidget extends ClientApi.GameButton {
+/**
+ * O Péricles numa tela. É um botão do jogo, então também atende ao teclado e à
+ * narração. Ele olha para o mouse, comemora quando {@code cheering} e dorme
+ * quando ninguém mexe em nada.
+ */
+public final class SlimeWidget extends ClientApi.GameButton {
 
-    private static final Identifier ART = Identifier.fromNamespaceAndPath(ScreenMod.ID, "textures/gui/pericles.png");
+    private static final long PHRASE_MS = 3500;
 
-    /** Lado de cada um dos dois quadros da arte: olhos abertos e fechados. */
-    private static final int FRAME = 32;
+    private static final int BUBBLE_HEIGHT = 20;
 
-    private static final long PHRASE_MS = 3000;
-
-    private static final int BUBBLE_HEIGHT = 16;
-
-    private static final int BUBBLE_PADDING = 6;
-
-    private static Surface art;
+    private static final int BUBBLE_PADDING = 7;
 
     private final ButtonHost host;
 
-    private final int room;
+    /** De onde até onde o balão pode ir, ou {@code null} se aqui ele não fala. */
+    private final Rect air;
+
+    private final BooleanSupplier cheering;
 
     private final SlimeMood mood = new SlimeMood(Util.getMillis());
 
@@ -46,24 +46,28 @@ final class SlimeWidget extends ClientApi.GameButton {
 
     private long phraseUntil;
 
-    /** {@code room} é a maior largura do balão, que cresce para a esquerda. */
-    SlimeWidget(ButtonHost host, Rect rect, int room) {
+    public SlimeWidget(ButtonHost host, Rect rect, Rect air, BooleanSupplier cheering) {
         super(rect.x(), rect.y(), rect.w(), rect.h(), Component.literal("Péricles, o slime"));
         this.host = host;
-        this.room = room;
-        // Envia os dois quadros antes das letras para evitar cores trocadas no Vulkan.
-        frame(false);
-        frame(true);
+        this.air = air;
+        this.cheering = cheering;
+        // Envia os quadros antes das letras para evitar cores trocadas no Vulkan.
+        for (SlimeMood.Face face : SlimeMood.Face.values()) {
+            Art.slime(host.textures(), face, 0);
+            Art.slime(host.textures(), face, 1);
+        }
+    }
+
+    public void say(String text) {
+        phrase = text;
+        phraseUntil = Util.getMillis() + PHRASE_MS;
     }
 
     @Override
     public void onPress(InputWithModifiers input) {
         ScreenMod.guarded(Feature.SLIME, "clicar", () -> {
-            long now = Util.getMillis();
-
-            mood.poke(now);
-            phrase = Phrases.next(phrase, ThreadLocalRandom.current());
-            phraseUntil = now + PHRASE_MS;
+            mood.poke(Util.getMillis());
+            say(Phrases.next(phrase, ThreadLocalRandom.current()));
         });
     }
 
@@ -79,37 +83,47 @@ final class SlimeWidget extends ClientApi.GameButton {
     }
 
     private void paint(Frame graphics) {
+        Minecraft client = Minecraft.getInstance();
         long now = Util.getMillis();
-        SlimeMood.Pose pose = mood.pose(now, host.lit(this));
-        int tall = (int) Math.round(height * pose.squash());
-        int top = getY() + height - tall - (int) Math.round(height * pose.lift());
+        double mouseX = client.mouseHandler.getScaledXPos(client.getWindow());
+        double mouseY = client.mouseHandler.getScaledYPos(client.getWindow());
+        SlimeMood.Pose pose = mood.pose(now, mouseX - getX() - width * 0.6, mouseY - getY() - height * 0.35, cheering.getAsBoolean());
+        int pixel = width / Art.SLIME;
+        int lift = pose.lift() * pixel;
 
-        graphics.blit(frame(pose.blink()), getX(), top, width, tall, 0xFFFFFFFF);
-        if (phrase != null && now < phraseUntil) paintPhrase(graphics);
+        graphics.blit(Art.slime(host.textures(), pose.face(), pose.squash()), getX(), getY() - lift, width, height, 0xFFFFFFFF);
+        if (air == null) return;
+        if (phrase != null && now < phraseUntil) paintPhrase(graphics, getY() + 3 * pixel - lift);
+        else if (pose.asleep()) paintSnore(graphics, now, pixel);
     }
 
-    private void paintPhrase(Frame graphics) {
-        Fonts.Face face = Fonts.Face.SMALL;
-        int scale = host.scale();
-        String text = Ellipsis.fit(phrase, candidate -> Fonts.width(host.font(), face, scale, candidate), room - BUBBLE_PADDING * 2);
-        int wide = Fonts.width(host.font(), face, scale, text) + BUBBLE_PADDING * 2;
-        int x = getX() + width - wide;
-        int y = getY() - height / 4 - BUBBLE_HEIGHT;
-        Textures.Entry plate = host.textures().get("bubble/" + wide + "@" + scale,
-                () -> Chrome.button(wide, BUBBLE_HEIGHT, scale, Chrome.Look.QUIET, false));
+    private void paintPhrase(Frame graphics, int head) {
+        String text = Ellipsis.fit(phrase, candidate -> wide(Fonts.Face.SMALL, candidate), air.w() - BUBBLE_PADDING * 2);
+        int w = wide(Fonts.Face.SMALL, text) + BUBBLE_PADDING * 2;
+        int middle = getX() + width * 6 / 10;
+        int x = Math.max(air.x(), Math.min(middle - w / 2, air.right() - w));
+        int y = head - BUBBLE_HEIGHT - 2;
+        int tail = middle - x - 3;
 
-        graphics.blit(plate, x, y, wide, BUBBLE_HEIGHT, 0xFFFFFFFF);
-        Fonts.draw(graphics, host.textures(), host.font(), face, scale, text, x + BUBBLE_PADDING, Fonts.centred(face, y, BUBBLE_HEIGHT), Paint.INK);
+        Art.plate(graphics, host.textures(), "bubble" + tail, new Rect(x, y, w, BUBBLE_HEIGHT), () -> Chrome.bubble(w, BUBBLE_HEIGHT, tail));
+        Fonts.draw(graphics, host.textures(), host.font(), Fonts.Face.SMALL, host.scale(), text, x + BUBBLE_PADDING,
+                Fonts.centred(Fonts.Face.SMALL, y, BUBBLE_HEIGHT - 4), Paint.INK);
     }
 
-    private Textures.Entry frame(boolean blink) {
-        int side = width * host.scale();
+    /** Dois "z" subindo e sumindo, um depois do outro. */
+    private void paintSnore(Frame graphics, long now, int pixel) {
+        for (int i = 0; i < 2; i++) {
+            double share = Math.floorMod(now + i * 1200L, 2400) / 2400.0;
+            int alpha = (int) (255 * Math.sin(Math.PI * share));
+            if (alpha < 8) continue;
 
-        return host.textures().get("slime/" + side + (blink ? "/blink" : ""), () -> {
-            if (art == null) art = Textures.read(ART);
+            Fonts.draw(graphics, host.textures(), host.font(), i == 0 ? Fonts.Face.TITLE : Fonts.Face.BOLD, host.scale(), "z",
+                    getX() + width * 7 / 10 + (int) (share * 6 * pixel), getY() - (int) (share * 9 * pixel), alpha << 24 | Paint.INK & 0xFFFFFF);
+        }
+    }
 
-            return art.part(blink ? FRAME : 0, 0, FRAME, FRAME).resized(side, side);
-        });
+    private int wide(Fonts.Face face, String text) {
+        return Fonts.width(host.font(), face, host.scale(), text);
     }
 
     @Override

@@ -18,7 +18,7 @@ class SettingsTest {
     @Test
     void what_is_saved_is_what_is_read() {
         Settings changed = Settings.DEFAULT.withHud(true).withZoom(false).withZoomFactor(6).withMention(false)
-                .withMentionSound(false).withShortcuts(false).withItem(HudItem.PING, new Settings.Spot(false, 0.25, 1));
+                .withMentionSound(false).withShortcuts(false).withWheelSeen(true).withWheel(java.util.List.of(new Shortcut("Warp", "warp mina", "minecraft:compass"))).withItem(HudItem.PING, new Settings.Spot(false, Settings.Side.MIDDLE, -12, Settings.Side.END, 30));
         assertEquals(changed, Settings.parse(changed.toJson()));
     }
 
@@ -30,12 +30,22 @@ class SettingsTest {
 
     @Test
     void a_bad_field_does_not_take_the_good_ones_with_it() {
-        Settings read = Settings.parse("{\"hud\":{\"on\":true,\"items\":{\"fps\":{\"on\":\"x\",\"x\":5,\"y\":-1},\"nada\":{\"on\":true}}},\"zoom\":{\"on\":false,\"factor\":\"muito\"}}");
+        Settings read = Settings.parse("{\"hud\":{\"on\":true,\"items\":{\"fps\":{\"on\":\"x\",\"h\":\"end\",\"dx\":\"a\",\"v\":7,\"dy\":90000},\"nada\":{\"on\":true}}},\"zoom\":{\"on\":false,\"factor\":\"muito\"}}");
         assertTrue(read.hud());
         assertFalse(read.zoom());
         assertEquals(4, read.zoomFactor());
-        assertEquals(new Settings.Spot(true, 1, 0), read.items().get(HudItem.FPS));
+        assertEquals(new Settings.Spot(true, Settings.Side.END, 4, Settings.Side.START, Settings.MAX_OFFSET), read.items().get(HudItem.FPS));
         assertEquals(Settings.DEFAULT.items().get(HudItem.PING), read.items().get(HudItem.PING));
+    }
+
+    @Test
+    void without_own_shortcuts_the_server_ones_are_used() {
+        java.util.List<Shortcut> server = ModConfig.DEFAULT.shortcuts();
+        assertEquals(server, Settings.DEFAULT.wheelOr(server));
+        assertEquals(server, Settings.parse("{\"shortcuts\":{\"list\":[]}}").wheelOr(server));
+        assertEquals(server, Settings.parse("{\"shortcuts\":{\"list\":\"x\"}}").wheelOr(server));
+        assertEquals("x", Settings.parse("{\"shortcuts\":{\"list\":[{\"label\":\"X\",\"command\":\"x\"}]}}").wheelOr(server).get(0).command());
+        assertEquals(Settings.DEFAULT, Settings.DEFAULT.withWheel(java.util.List.of(new Shortcut("X", "x", null))).withWheel(null));
     }
 
     @Test
@@ -43,5 +53,12 @@ class SettingsTest {
         assertEquals(10, Settings.parse("{\"zoom\":{\"factor\":900}}").zoomFactor());
         assertEquals(4, Settings.parse("{\"zoom\":{\"factor\":NaN}}").zoomFactor());
         assertEquals(2, Settings.DEFAULT.withZoomFactor(0).zoomFactor());
+    }
+
+    @Test
+    void a_file_that_is_not_an_object_is_not_readable() {
+        assertTrue(Settings.readable(Settings.DEFAULT.toJson()));
+        assertTrue(Settings.readable("{}"));
+        for (String broken : new String[] { null, "", "{\"hud\":", "[]", "texto" }) assertFalse(Settings.readable(broken), broken);
     }
 }

@@ -1,32 +1,25 @@
 package com.redescreen.mod.core;
 
+import com.redescreen.mod.core.Settings.Side;
+import com.redescreen.mod.core.Settings.Spot;
 import java.util.Locale;
 
-/**
- * As peças do HUD e onde cada uma começa. O lugar é uma fração do espaço
- * livre: 0 encosta na esquerda ou no topo, 1 na direita ou embaixo.
- */
+/** As peças do HUD e onde cada uma começa. Os efeitos ficam onde o jogo mostra os dele. */
 public enum HudItem {
-    FPS("FPS", true, 0, 0),
-    PING("Ping", true, 0, 0.06),
-    COORDS("Coordenadas", true, 0, 0.12),
-    ARMOR("Armadura", true, 0, 0.25),
-    EFFECTS("Efeitos", false, 0.5, 0.2),
-    KEYS("Teclas", false, 1, 0.3);
+    FPS("FPS", new Spot(true, Side.START, 4, Side.START, 4)),
+    PING("Ping", new Spot(true, Side.START, 4, Side.START, 17)),
+    COORDS("Coords", new Spot(true, Side.START, 4, Side.START, 30)),
+    ARMOR("Armadura", new Spot(true, Side.END, 4, Side.END, 4)),
+    EFFECTS("Efeitos", new Spot(false, Side.END, 4, Side.START, 4)),
+    KEYS("Teclas", new Spot(false, Side.START, 4, Side.START, 46));
 
     private final String label;
 
-    private final boolean onByDefault;
+    private final Spot start;
 
-    private final double defaultX;
-
-    private final double defaultY;
-
-    HudItem(String label, boolean onByDefault, double defaultX, double defaultY) {
+    HudItem(String label, Spot start) {
         this.label = label;
-        this.onByDefault = onByDefault;
-        this.defaultX = defaultX;
-        this.defaultY = defaultY;
+        this.start = start;
     }
 
     /** O nome no arquivo de configuração. */
@@ -38,15 +31,8 @@ public enum HudItem {
         return label;
     }
 
-    public boolean onByDefault() {
-        return onByDefault;
-    }
-
-    public double defaultX() {
-        return defaultX;
-    }
-
-    public double defaultY() {
-        return defaultY;
+    /** Se começa ligada e onde. */
+    public Spot start() {
+        return start;
     }
 }

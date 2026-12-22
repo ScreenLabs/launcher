@@ -5,6 +5,7 @@
   "client": [
     "ChatMixin",
     "FovMixin",
+    "KeyClicks",
     "MinecraftMixin",
     "MouseHandlerMixin"
   ],

@@ -150,8 +150,9 @@ pub fn draw(size: u32) -> Option<RgbaImage> {
     Some(imageops::resize(&slime(base, base.face), size, size, imageops::FilterType::Nearest))
 }
 
-/// The rows of the largest face with the eyes, closed: the lids are two smiles.
-const CLOSED_EYES: std::ops::Range<usize> = 3..10;
+/// The rows of the largest face with the eyes.
+const EYES: std::ops::Range<usize> = 3..10;
+/// Asleep, or in the middle of a blink: the lids are two hanging arcs.
 const CLOSED: [&str; 7] = [
     "HHHHHHHHHHHHHHHHHSS",
     "HHHHHHHHHHHHHHHHHSS",
@@ -161,17 +162,51 @@ const CLOSED: [&str; 7] = [
     "HHHHHHHHHHHHHHHHHSS",
     "HHHHHHHHHHHHHHHHHSS",
 ];
+/// Laughing: the same arcs, upside down.
+const HAPPY: [&str; 7] = [
+    "HHHHHHHHHHHHHHHHHSS",
+    "HHHHHHHHHHHHHHHHHSS",
+    "HHLLLLLHHHLLLLLHHSS",
+    "HLLHHHLLHLLHHHLLHSS",
+    "HLHHHHHLHLHHHHHLHSS",
+    "HHHHHHHHHHHHHHHHHSS",
+    "HHHHHHHHHHHHHHHHHSS",
+];
+/// Inside the frame of an eye that looks to the left, right, up and down: a
+/// dark pupil with its shine on that side.
+const GAZES: [[&str; 4]; 4] = [
+    ["AAAA", "WLAA", "LLAG", "AAGG"],
+    ["AAAA", "AAWL", "GALL", "GGAA"],
+    ["AWLA", "ALLA", "AAAA", "GGGG"],
+    ["AAAA", "AAAA", "AWLA", "GLLG"],
+];
 
-/// What the mod draws in the game's menu: the slime of 32 pixels with its eyes
-/// open and, to the right, closed.
+/// The faces the mod uses, in the order of its `SlimeMood.Face`: eyes open,
+/// closed, looking left, right, up and down, and happy.
+const FRAMES: u32 = 7;
+
+/// What the mod draws in the game: the slime of 32 pixels with each face, side by side.
 pub fn sheet() -> RgbaImage {
     let base = &BASES[2];
-    let mut closed = base.face.to_vec();
-    closed[CLOSED_EYES].copy_from_slice(&CLOSED);
+    let mut faces: Vec<Vec<String>> = vec![base.face.iter().map(|row| row.to_string()).collect(); FRAMES as usize];
+    for (frame, eyes) in [(1, CLOSED), (6, HAPPY)] {
+        for (row, drawn) in EYES.zip(eyes) {
+            faces[frame][row] = drawn.to_string();
+        }
+    }
+    for (frame, gaze) in (2..).zip(GAZES) {
+        for (row, inside) in (EYES.start + 2..).zip(gaze) {
+            for eye in [3..7, 11..15] {
+                faces[frame][row].replace_range(eye, inside);
+            }
+        }
+    }
 
-    let mut sheet = RgbaImage::new(base.canvas * 2, base.canvas);
-    imageops::replace(&mut sheet, &slime(base, base.face), 0, 0);
-    imageops::replace(&mut sheet, &slime(base, &closed), i64::from(base.canvas), 0);
+    let mut sheet = RgbaImage::new(base.canvas * FRAMES, base.canvas);
+    for (frame, face) in (0..).zip(&faces) {
+        let rows: Vec<&str> = face.iter().map(String::as_str).collect();
+        imageops::replace(&mut sheet, &slime(base, &rows), frame * i64::from(base.canvas), 0);
+    }
     sheet
 }
 
@@ -262,16 +297,17 @@ mod tests {
     }
 
     #[test]
-    fn the_sheet_has_the_same_slime_with_open_and_closed_eyes() {
+    fn the_faces_in_the_sheet_only_change_the_eyes() {
         let sheet = sheet();
-        assert_eq!(sheet.dimensions(), (64, 32));
-        let half = |x| imageops::crop_imm(&sheet, x, 0, 32, 32).to_image();
-        let (open, closed) = (half(0), half(32));
-        assert!(open == draw(32).unwrap());
-        let changed: Vec<u32> = open.enumerate_pixels().filter(|(x, y, pixel)| closed.get_pixel(*x, *y) != *pixel).map(|(_, y, _)| y).collect();
-        assert!(!changed.is_empty());
-        // The eyes are rows 3 to 9 of the face, which starts at 3 and steps down twice.
-        assert!(changed.iter().all(|y| (6..=14).contains(y)));
+        assert_eq!(sheet.dimensions(), (32 * FRAMES, 32));
+        let frames: Vec<RgbaImage> = (0..FRAMES).map(|frame| imageops::crop_imm(&sheet, frame * 32, 0, 32, 32).to_image()).collect();
+        assert!(frames[0] == draw(32).unwrap());
+        for (index, frame) in frames.iter().enumerate().skip(1) {
+            let changed: Vec<u32> = frames[0].enumerate_pixels().filter(|(x, y, pixel)| frame.get_pixel(*x, *y) != *pixel).map(|(_, y, _)| y).collect();
+            // The eyes are rows 3 to 9 of the face, which starts at 3 and steps down twice.
+            assert!(changed.iter().all(|y| (6..=14).contains(y)), "{index}");
+            assert!(frames[..index].iter().all(|before| before != frame), "{index}");
+        }
     }
 
     #[test]

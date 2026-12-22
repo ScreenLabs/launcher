@@ -1,17 +1,23 @@
 package com.redescreen.mod.core;
 
 import com.google.gson.GsonBuilder;
+import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
  * O que o jogador escolheu no painel do Péricles. Um arquivo quebrado ou editado
  * à mão nunca derruba o jogo: cada campo ruim vira o padrão, e número fora da
  * faixa vira o limite mais perto.
+ *
+ * @param wheelSeen o jogador já usou a roda de atalhos, então não precisa mais da dica
+ * @param wheel     os atalhos que o jogador montou, ou {@code null} para usar os do servidor
  */
 public record Settings(
         boolean hud,
@@ -20,7 +26,12 @@ public record Settings(
         double zoomFactor,
         boolean mention,
         boolean mentionSound,
-        boolean shortcuts) {
+        boolean shortcuts,
+        boolean wheelSeen,
+        List<Shortcut> wheel) {
+
+    /** Mais longe que qualquer tela; evita conta com número absurdo escrito à mão. */
+    public static final int MAX_OFFSET = 10_000;
 
     public static final double MIN_ZOOM = 2;
 
@@ -28,63 +39,91 @@ public record Settings(
 
     private static final double DEFAULT_ZOOM = 4;
 
-    public static final Settings DEFAULT = new Settings(false, Map.of(), true, DEFAULT_ZOOM, true, true, true);
+    public static final Settings DEFAULT = new Settings(false, Map.of(), true, DEFAULT_ZOOM, true, true, true, false, null);
 
-    /** Se a peça aparece e onde, em frações do espaço livre. */
-    public record Spot(boolean on, double x, double y) {
+    /** De onde se mede a distância de uma peça: da esquerda ou do topo, do meio, da direita ou de baixo. */
+    public enum Side {
+        START, MIDDLE, END;
+
+        String id() {
+            return name().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /** Se a peça aparece e a que distância, em pixels de GUI, de um lado da tela. */
+    public record Spot(boolean on, Side h, int dx, Side v, int dy) {
 
         public Spot {
-            x = clamp(x, 0, 1, 0);
-            y = clamp(y, 0, 1, 0);
+            dx = Math.clamp(dx, -MAX_OFFSET, MAX_OFFSET);
+            dy = Math.clamp(dy, -MAX_OFFSET, MAX_OFFSET);
         }
 
         public Spot withOn(boolean on) {
-            return new Spot(on, x, y);
+            return new Spot(on, h, dx, v, dy);
         }
     }
 
     /** Toda peça tem um lugar: a que faltar em {@code items} entra com o padrão. */
     public Settings {
         Map<HudItem, Spot> all = new EnumMap<>(HudItem.class);
-        for (HudItem item : HudItem.values()) all.put(item, items.getOrDefault(item, defaultSpot(item)));
+        for (HudItem item : HudItem.values()) all.put(item, items.getOrDefault(item, item.start()));
 
         items = Collections.unmodifiableMap(all);
         zoomFactor = clamp(zoomFactor, MIN_ZOOM, MAX_ZOOM, DEFAULT_ZOOM);
-    }
-
-    public static Spot defaultSpot(HudItem item) {
-        return new Spot(item.onByDefault(), item.defaultX(), item.defaultY());
+        wheel = wheel == null || wheel.isEmpty() ? null : List.copyOf(wheel);
     }
 
     public Settings withHud(boolean hud) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts);
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withItem(HudItem item, Spot spot) {
         Map<HudItem, Spot> changed = new EnumMap<>(items);
         changed.put(item, spot);
 
-        return new Settings(hud, changed, zoom, zoomFactor, mention, mentionSound, shortcuts);
+        return new Settings(hud, changed, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withZoom(boolean zoom) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts);
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withZoomFactor(double zoomFactor) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts);
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withMention(boolean mention) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts);
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withMentionSound(boolean mentionSound) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts);
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
     }
 
     public Settings withShortcuts(boolean shortcuts) {
-        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts);
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+    }
+
+    public Settings withWheelSeen(boolean wheelSeen) {
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+    }
+
+    /** {@code null} volta para os atalhos do servidor. */
+    public Settings withWheel(List<Shortcut> wheel) {
+        return new Settings(hud, items, zoom, zoomFactor, mention, mentionSound, shortcuts, wheelSeen, wheel);
+    }
+
+    public List<Shortcut> wheelOr(List<Shortcut> server) {
+        return wheel == null ? server : wheel;
+    }
+
+    /** {@code false} se o texto não é um objeto JSON, e {@link #parse} devolveria só o padrão. */
+    public static boolean readable(String json) {
+        try {
+            return json != null && JsonParser.parseString(json).isJsonObject();
+        } catch (RuntimeException broken) {
+            return false;
+        }
     }
 
     public static Settings parse(String json) {
@@ -97,10 +136,13 @@ public record Settings(
         Map<HudItem, Spot> items = new EnumMap<>(HudItem.class);
         for (HudItem item : HudItem.values()) {
             JsonObject place = child(places, item.id());
+            Spot start = item.start();
             items.put(item, new Spot(
-                    flag(place, "on", item.onByDefault()),
-                    number(place, "x", item.defaultX()),
-                    number(place, "y", item.defaultY())));
+                    flag(place, "on", start.on),
+                    side(place, "h", start.h),
+                    (int) number(place, "dx", start.dx),
+                    side(place, "v", start.v),
+                    (int) number(place, "dy", start.dy)));
         }
 
         return new Settings(
@@ -110,7 +152,9 @@ public record Settings(
                 number(zoom, "factor", DEFAULT_ZOOM),
                 flag(mention, "on", DEFAULT.mention),
                 flag(mention, "sound", DEFAULT.mentionSound),
-                flag(child(root, "shortcuts"), "on", DEFAULT.shortcuts));
+                flag(child(root, "shortcuts"), "on", DEFAULT.shortcuts),
+                flag(child(root, "shortcuts"), "seen", DEFAULT.wheelSeen),
+                child(root, "shortcuts").get("list") instanceof JsonArray list ? Shortcut.read(list) : null);
     }
 
     public String toJson() {
@@ -118,8 +162,10 @@ public record Settings(
         items.forEach((item, spot) -> {
             JsonObject place = new JsonObject();
             place.addProperty("on", spot.on);
-            place.addProperty("x", spot.x);
-            place.addProperty("y", spot.y);
+            place.addProperty("h", spot.h.id());
+            place.addProperty("dx", spot.dx);
+            place.addProperty("v", spot.v.id());
+            place.addProperty("dy", spot.dy);
             places.add(item.id(), place);
         });
 
@@ -130,11 +176,15 @@ public record Settings(
         JsonObject mentionJson = on(mention);
         mentionJson.addProperty("sound", mentionSound);
 
+        JsonObject shortcutsJson = on(shortcuts);
+        shortcutsJson.addProperty("seen", wheelSeen);
+        if (wheel != null) shortcutsJson.add("list", Shortcut.write(wheel));
+
         JsonObject root = new JsonObject();
         root.add("hud", hudJson);
         root.add("zoom", zoomJson);
         root.add("mention", mentionJson);
-        root.add("shortcuts", on(shortcuts));
+        root.add("shortcuts", shortcutsJson);
 
         return new GsonBuilder().setPrettyPrinting().create().toJson(root) + "\n";
     }
@@ -170,6 +220,13 @@ public record Settings(
         if (value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean()) return fallback;
 
         return value.getAsBoolean();
+    }
+
+    private static Side side(JsonObject parent, String name, Side fallback) {
+        JsonElement value = parent.get(name);
+        for (Side side : Side.values()) if (value != null && value.isJsonPrimitive() && side.id().equals(value.getAsString())) return side;
+
+        return fallback;
     }
 
     private static double number(JsonObject parent, String name, double fallback) {

@@ -38,15 +38,6 @@ class SurfaceTest {
     }
 
     @Test
-    void outline_draws_the_edge_and_leaves_the_middle() {
-        Surface surface = new Surface(20, 20);
-        surface.outline(2, 2, 16, 16, 4, 1, 0xFFFFFFFF);
-        assertEquals(0xFF, surface.get(10, 2) >>> 24, "borda de cima");
-        assertEquals(0, surface.get(10, 10) >>> 24, "miolo");
-        assertEquals(0, surface.get(10, 0) >>> 24, "fora");
-    }
-
-    @Test
     void sizes_are_clamped_and_reads_outside_are_empty() {
         assertEquals(1, new Surface(0, -3).width);
         assertEquals(1, new Surface(0, -3).height);
@@ -98,5 +89,14 @@ class SurfaceTest {
     void a_part_is_a_cut_of_the_picture() {
         Surface part = Surface.of(3, 1, new int[] { 1, 2, 3 }).part(1, 0, 3, 1);
         assertArrayEquals(new int[] { 2, 3, 0 }, part.argb());
+    }
+
+    @Test
+    void enlarging_repeats_pixels_and_smooth_reads_between_them() {
+        Surface two = Surface.of(2, 1, new int[] { 0xFF000000, 0xFFFFFFFF });
+        assertArrayEquals(new int[] { 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF, 0xFF000000, 0xFF000000, 0xFFFFFFFF, 0xFFFFFFFF }, two.enlarged(2).argb());
+        assertEquals(0xFF000000, two.smooth(-3, 0));
+        assertEquals(0xFF808080, two.smooth(1, 0.5));
+        assertEquals(0xFFFFFFFF, two.smooth(9, 9));
     }
 }

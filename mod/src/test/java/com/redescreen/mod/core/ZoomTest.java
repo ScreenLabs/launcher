@@ -57,4 +57,19 @@ class ZoomTest {
         assertEquals(half, zoom.factor(60), 1e-9);
         assertEquals(1, zoom.factor(180), 1e-9);
     }
+
+    @Test
+    void the_strength_is_shown_only_for_a_moment_after_the_wheel() {
+        Zoom zoom = new Zoom();
+        zoom.hold(true, 4, 0);
+        assertEquals("", zoom.told(50));
+        zoom.scroll(1, 100);
+        assertEquals("5x", zoom.told(200));
+        zoom.scroll(1, 300);
+        assertEquals("6,3x", zoom.told(400));
+        assertEquals("", zoom.told(300 + Zoom.TOLD_MS));
+        zoom.scroll(1, 5000);
+        zoom.hold(false, 4, 5100);
+        assertEquals("", zoom.told(5150));
+    }
 }

@@ -26,7 +26,7 @@ public final class Textures {
     public record Entry(Identifier id, String key, int width, int height) {
     }
 
-    private static final int LIMIT = 48;
+    private static final int LIMIT = 192;
 
     private final LinkedHashMap<String, Entry> small = new LinkedHashMap<>(32, 0.75f, true);
 

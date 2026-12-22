@@ -2,6 +2,7 @@ package com.redescreen.mod.core.hud;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import com.redescreen.mod.core.Paint;
 import org.junit.jupiter.api.Test;
 
 class HudTextTest {
@@ -16,7 +17,8 @@ class HudTextTest {
 
     @Test
     void coordinates_are_the_block_the_player_is_in() {
-        assertEquals("-1 64 12", HudText.coords(-0.5, 64.9, 12.2));
+        assertEquals("-1", HudText.block(-0.5));
+        assertEquals("64", HudText.block(64.9));
     }
 
     @Test
@@ -32,5 +34,15 @@ class HudTextTest {
         assertEquals("II", HudText.level(1));
         assertEquals("X", HudText.level(9));
         assertEquals("256", HudText.level(255));
+    }
+
+    @Test
+    void colours_warn_before_it_is_too_late() {
+        assertEquals(Paint.GOOD, HudText.latencyColor(35));
+        assertEquals(Paint.WARN, HudText.latencyColor(140));
+        assertEquals(Paint.BAD, HudText.latencyColor(400));
+        assertEquals(Paint.GOOD, HudText.wearColor(0.8));
+        assertEquals(Paint.WARN, HudText.wearColor(0.4));
+        assertEquals(Paint.BAD, HudText.wearColor(0.1));
     }
 }

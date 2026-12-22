@@ -14,7 +14,9 @@ public final class Keys {
 
     public static final KeyMapping ZOOM = new KeyMapping("key.screen.zoom", InputConstants.KEY_C, CATEGORY);
 
-    public static final KeyMapping SHORTCUTS = new KeyMapping("key.screen.shortcuts", InputConstants.KEY_Z, CATEGORY);
+    /** O mesmo botão do "escolher bloco" do jogo: um toque continua escolhendo, segurar abre a roda. */
+    public static final KeyMapping SHORTCUTS = new KeyMapping("key.screen.shortcuts",
+            InputConstants.Type.MOUSE, InputConstants.MOUSE_BUTTON_MIDDLE, CATEGORY);
 
     private Keys() {
     }

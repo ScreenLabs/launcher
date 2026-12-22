@@ -6,6 +6,7 @@ import com.redescreen.mod.net.HelloPayload;
 import com.redescreen.mod.net.UiPayload;
 import java.util.Optional;
 import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import net.fabricmc.fabric.api.client.keybinding.v1.KeyBindingHelper;
 import net.fabricmc.fabric.api.client.networking.v1.C2SPlayChannelEvents;
@@ -18,6 +19,7 @@ import net.minecraft.client.Screenshot;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphics;
 import net.minecraft.client.gui.components.AbstractButton;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.PlayerFaceRenderer;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.KeyEvent;
@@ -31,6 +33,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
 import net.minecraft.sounds.SoundEvent;
+import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ResolvableProfile;
 
@@ -76,6 +79,29 @@ public final class ClientApi {
     /** Pinta sobre o jogo, embaixo do chat, a cada quadro. */
     public static void registerHud(Identifier id, Consumer<Frame> painter) {
         HudElementRegistry.attachElementBefore(VanillaHudElements.CHAT, id, (graphics, delta) -> painter.accept(new Frame(graphics)));
+    }
+
+    /** Os efeitos que o jogo desenha em cima à direita somem enquanto {@code replaced} for verdade. */
+    public static void replaceEffects(BooleanSupplier replaced) {
+        HudElementRegistry.replaceElement(VanillaHudElements.STATUS_EFFECTS, original -> (graphics, delta) -> {
+            if (!replaced.getAsBoolean()) original.render(graphics, delta);
+        });
+    }
+
+    /** A mira do jogo some enquanto {@code hidden} for verdade. */
+    public static void hideCrosshair(BooleanSupplier hidden) {
+        HudElementRegistry.replaceElement(VanillaHudElements.CROSSHAIR, original -> (graphics, delta) -> {
+            if (!hidden.getAsBoolean()) original.render(graphics, delta);
+        });
+    }
+
+    /** Um item só para desenhar. */
+    public static ItemStack icon(Item item) {
+        return new ItemStack(item);
+    }
+
+    public static void show(AbstractWidget widget, boolean visible) {
+        widget.visible = visible;
     }
 
     /** F1 apertado ou F3 aberto. Um item do F3 deixado "sempre visível" não conta como aberto. */

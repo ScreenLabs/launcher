@@ -20,4 +20,5 @@ all under the SIL Open Font License 1.1. The files and the license
 texts are in `crates/app/assets/fonts`.
 
 `crates/app/assets/launcher-icon.png` and `pericles.ico` are Péricles, the
-launcher's slime, drawn by `crates/xtask/src/slime_icon.rs`.
+launcher's slime, drawn by `crates/xtask/src/slime_icon.rs`. The
+character and these pictures are not covered by the license of the code.

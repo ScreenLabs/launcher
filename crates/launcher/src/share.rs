@@ -213,12 +213,12 @@ pub fn import(dirs: &Dirs, from: &Path, known: impl Fn(&str) -> bool, changes: &
     let mut lock = lock.filter(|lock| lock.entries.iter().chain(&lock.conflicts).all(|entry| entry.kind.owns_name(&entry.filename) && entry.url.starts_with("https://")));
 
     let mut instance = trimmed(&told, &Part::ALL);
-    for kind in Kind::ALL {
-        instance.extras_mut(kind).retain(|project| is_project(project));
-    }
     // Exported by a launcher that still had a pack.
     if let Some(lock) = &mut lock {
         mods::keep_pack_mods(&mut instance, lock);
+    }
+    for kind in Kind::ALL {
+        instance.extras_mut(kind).retain(|project| is_project(project));
     }
     let name = clean_name(&told.name, &told.minecraft);
     let folder = {
@@ -377,13 +377,13 @@ mod tests {
         let entry = |project: &str, filename: &str| {
             format!(r#"{{"project_id":"{project}","title":"Screen","version_id":"","version_number":"","filename":"{filename}","sha1":"","url":"https://x","from_pack":true}}"#)
         };
-        let entries = [entry("9eGKb6K1", "voz.jar"), entry("url:screen-0.5.0.jar", "screen-0.5.0.jar")].join(",");
+        let entries = [entry("9eGKb6K1", "voz.jar"), entry("url:screen-0.5.0.jar", "screen-0.5.0.jar"), entry("../../x", "x.jar")].join(",");
         let lock = format!(r#"{{"mc_version":"26.4","inputs":["pack:simple-voice-chat"],"entries":[{entries}]}}"#);
         zip(&file, &[("instance.json", json), (LOCK_FILE, &lock)]);
         let got = bring(&dirs, &file).unwrap();
         assert_eq!(got.extra_mods, ["9eGKb6K1"]);
         let lock = Lock::load(&dirs.instance(&got.id)).unwrap();
-        assert_eq!((lock.entries.len(), lock.entries[0].from_pack), (1, false));
+        assert!(lock.entries.iter().all(|entry| !entry.from_pack && !entry.project_id.starts_with("url:")));
     }
 
     #[test]

@@ -72,20 +72,35 @@ pub enum InstallError {
 }
 
 /// Joins a path that came from downloaded metadata onto `base`, refusing
-/// anything that could land outside `base`.
+/// anything that could land outside `base`, or that Windows would open under
+/// another name. The same on every system: an instance may go to another one.
 pub fn safe_join(base: &Path, relative: &str) -> Option<PathBuf> {
     if relative.is_empty() {
         return None;
     }
     let mut joined = base.to_path_buf();
     for segment in relative.split('/') {
-        let plain = !segment.is_empty() && segment != "." && segment != ".." && !segment.contains(['\\', ':']);
+        let plain = !segment.is_empty() && segment != "." && segment != ".." && !segment.contains(['\\', ':']) && !is_renamed_by_windows(segment);
         if !plain || !matches!(Path::new(segment).components().next(), Some(Component::Normal(_))) {
             return None;
         }
         joined.push(segment);
     }
     Some(joined)
+}
+
+/// Whether Windows takes this name for another: it drops dots and spaces at
+/// the end, and some names are devices, whatever the extension.
+fn is_renamed_by_windows(name: &str) -> bool {
+    if name.ends_with(['.', ' ']) {
+        return true;
+    }
+    let stem = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
+        return true;
+    }
+    let port = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    port.is_some_and(|number| ["1", "2", "3", "4", "5", "6", "7", "8", "9", "\u{b9}", "\u{b2}", "\u{b3}"].contains(&number))
 }
 
 /// Name Mojang uses for this machine in its Java runtime list.
@@ -460,13 +475,28 @@ mod tests {
     #[test]
     fn safe_join_accepts_normal_paths() {
         let base = Path::new("base");
-        assert_eq!(safe_join(base, "org/ow2/asm/asm.jar"), Some(base.join("org").join("ow2").join("asm").join("asm.jar")));
+                assert_eq!(safe_join(base, "org/ow2/asm/asm.jar"), Some(base.join("org").join("ow2").join("asm").join("asm.jar")));
+        for good in [".fabric/x", "a..b", "console.txt", "com10", "config/auxiliar.toml", "nulo", "Meu mundo/level.dat"] {
+            assert!(safe_join(base, good).is_some(), "{good:?}");
+        }
     }
 
     #[test]
     fn safe_join_refuses_escapes() {
         let base = Path::new("base");
         for bad in ["../evil.jar", "a/../../evil.jar", "/etc/passwd", "C:\\Windows\\evil.dll", "\\\\server\\share\\x", ""] {
+            assert_eq!(safe_join(base, bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn safe_join_refuses_names_windows_reads_as_others() {
+        let base = Path::new("base");
+        // The end is dropped, so these would be `instance.json` and `mods`.
+        for bad in ["instance.json.", "instance.json ", "instance.json. .", "mods./x.jar", "mods /x.jar"] {
+            assert_eq!(safe_join(base, bad), None, "{bad:?}");
+        }
+        for bad in ["NUL", "nul", "config/aux.txt", "CON .txt", "com1/x", "LPT9.tar.gz", "COM\u{b9}", "conin$"] {
             assert_eq!(safe_join(base, bad), None, "{bad:?}");
         }
     }

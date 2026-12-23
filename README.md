@@ -417,7 +417,8 @@ O login da Microsoft, os modelos de dados e o leitor de NBT (`crates/auth`,
 [Pandora Launcher](https://github.com/Moulberry/PandoraLauncher), de Moulberry,
 sob licença MIT. O que mudou neles está em [`NOTICE`](NOTICE); a licença, em
 [`LICENSE-PANDORA`](LICENSE-PANDORA). O resto foi escrito
-para este projeto e também é MIT: a licença está em [`LICENSE`](LICENSE).
+para este projeto e também é MIT: a licença está em [`LICENSE`](LICENSE). A
+figura do Péricles, no ícone, fica fora dela.
 
 O launcher usa Plus Jakarta Sans, JetBrains Mono e Jersey 10 (licença OFL em
 `crates/app/assets/fonts`).

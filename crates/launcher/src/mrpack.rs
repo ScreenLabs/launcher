@@ -503,7 +503,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_path_out_of_the_folder_refuses_the_pack() {
-        for path in ["../x.jar", "C:/x.jar", "/x.jar", "mods\\..\\x.jar", "mods/../../x.jar", ""] {
+        for path in ["../x.jar", "C:/x.jar", "/x.jar", "mods\\..\\x.jar", "mods/../../x.jar", "instance.json.", "pack.lock.json ", "config/NUL", ""] {
             let (temp, dirs, file) = setup();
             zip(&file, &index(&[listed("mods/voz.jar", VOICE), listed(path, VOICE)]), &[("overrides/a.txt", "a")]);
             assert!(matches!(bring(&dirs, &file).await, Err(MrpackError::UnsafePath(_))), "{path:?}");

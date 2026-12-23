@@ -20,7 +20,7 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Where the releases are. Launchers already in players' hands look here, so
 /// this address and the ones built from it are a contract.
-pub const RELEASES_URL: &str = "https://github.com/ScreenLabs/launcher/releases";
+pub const RELEASES_URL: &str = "https://github.com/pericles-launcher/pericles/releases";
 
 /// Takes updates from another address. Development builds only.
 pub const UPDATE_URL_ENV: &str = "SCREEN_UPDATE_URL";
@@ -250,36 +250,36 @@ mod tests {
         let base = "https://example.com/releases";
         assert_eq!(manifest_url(base), "https://example.com/releases/latest/download/latest.json");
         assert_eq!(
-            asset_url(base, "0.2.0", "screen-launcher-linux-x64"),
-            "https://example.com/releases/download/v0.2.0/screen-launcher-linux-x64"
+            asset_url(base, "0.2.0", "pericles-linux-x64"),
+            "https://example.com/releases/download/v0.2.0/pericles-linux-x64"
         );
         assert_eq!(page_url(base, "0.2.0"), "https://example.com/releases/tag/v0.2.0");
-        assert_eq!(RELEASES_URL, "https://github.com/ScreenLabs/launcher/releases");
+        assert_eq!(RELEASES_URL, "https://github.com/pericles-launcher/pericles/releases");
     }
 
     #[test]
     fn asset_names_follow_the_contract() {
-        assert_eq!(asset_name("windows-x64"), "screen-launcher-windows-x64.exe");
-        assert_eq!(asset_name("linux-x64"), "screen-launcher-linux-x64");
-        assert_eq!(asset_name("macos-arm64"), "screen-launcher-macos-arm64");
+        assert_eq!(asset_name("windows-x64"), "pericles-windows-x64.exe");
+        assert_eq!(asset_name("linux-x64"), "pericles-linux-x64");
+        assert_eq!(asset_name("macos-arm64"), "pericles-macos-arm64");
     }
 
     #[tokio::test]
     async fn check_finds_the_build_for_this_platform() {
-        let base = serving(manifest("0.2.0", "screen-launcher-linux-x64", HASH)).await;
+        let base = serving(manifest("0.2.0", "pericles-linux-x64", HASH)).await;
 
         let found = check(&http::client(), &base, "0.1.0", Some("linux-x64")).await.unwrap();
 
         assert_eq!(
             found,
-            Found::Asset { version: "0.2.0".into(), name: "screen-launcher-linux-x64".into(), sha256: HASH.into() }
+            Found::Asset { version: "0.2.0".into(), name: "pericles-linux-x64".into(), sha256: HASH.into() }
         );
     }
 
     #[tokio::test]
     async fn check_is_up_to_date_for_same_or_older() {
         for published in ["0.1.0", "0.0.9"] {
-            let base = serving(manifest(published, "screen-launcher-linux-x64", HASH)).await;
+            let base = serving(manifest(published, "pericles-linux-x64", HASH)).await;
             let found = check(&http::client(), &base, "0.1.0", Some("linux-x64")).await.unwrap();
             assert_eq!(found, Found::UpToDate, "{published}");
         }
@@ -287,7 +287,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_reports_a_newer_version_without_a_build() {
-        let base = serving(manifest("0.2.0", "screen-launcher-linux-x64", HASH)).await;
+        let base = serving(manifest("0.2.0", "pericles-linux-x64", HASH)).await;
         for platform in [None, Some("windows-x64")] {
             let found = check(&http::client(), &base, "0.1.0", platform).await.unwrap();
             assert_eq!(found, Found::NoBuild { version: "0.2.0".into() }, "{platform:?}");
@@ -302,9 +302,9 @@ mod tests {
             manifest("0.2.0", "c:\\x", HASH),
             manifest("0.2.0", "", HASH),
             manifest("0.2.0", ".hidden", HASH),
-            manifest("0.2.0", "screen-launcher-linux-x64", "0123456789"),
-            manifest("0.2.0", "screen-launcher-linux-x64", &"z".repeat(64)),
-            manifest("0.2.x", "screen-launcher-linux-x64", HASH),
+            manifest("0.2.0", "pericles-linux-x64", "0123456789"),
+            manifest("0.2.0", "pericles-linux-x64", &"z".repeat(64)),
+            manifest("0.2.x", "pericles-linux-x64", HASH),
         ];
         for (index, manifest) in bad.into_iter().enumerate() {
             let base = serving(manifest).await;
@@ -347,7 +347,7 @@ mod install_tests {
     use super::*;
     use crate::http::{self, test_server::*};
 
-    const ASSET: &str = "screen-launcher-linux-x64";
+    const ASSET: &str = "pericles-linux-x64";
     const NEW_BUILD: &[u8] = b"new build";
     const NEW_BUILD_SHA256: &str = "b0a2e35f3f1a9e35a8d5d8d0d5e3a3c1d0f6b2e4c9a7f1e2d3c4b5a697887766";
 
@@ -373,7 +373,7 @@ mod install_tests {
         let manifest = serde_json::json!({ "version": "0.2.0", "assets": { "linux-x64": { "name": ASSET, "sha256": sha256 } } });
         serve_paths(vec![
             ("/latest/download/latest.json", ok(manifest.to_string().as_bytes())),
-            ("/download/v0.2.0/screen-launcher-linux-x64", asset),
+            ("/download/v0.2.0/pericles-linux-x64", asset),
         ])
         .await
     }

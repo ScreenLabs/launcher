@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::{install::GameFiles, rules::RuleContext};
 
-pub const LAUNCHER_NAME: &str = "ScreenLauncher";
+pub const LAUNCHER_NAME: &str = "Pericles";
 
 /// Who is playing. `access_token` is a secret: it goes to the game and
 /// nowhere else.
@@ -285,7 +285,7 @@ mod tests {
     #[test]
     fn args_contain_expanded_placeholders() {
         let root = PathBuf::from("root");
-        let args = args(&root, &root.join("game"), Some("redescreen.com"));
+        let args = args(&root, &root.join("game"), Some("exemplo.com"));
         for arg in &args {
             assert!(!arg.to_string_lossy().contains("${"), "{arg:?}");
         }
@@ -317,8 +317,8 @@ mod tests {
     #[test]
     fn quick_play_adds_the_argument_of_where_it_goes() {
         let root = PathBuf::from("root");
-        let with = args(&root, &root.join("game"), Some("redescreen.com"));
-        assert_eq!(after(&with, "--quickPlayMultiplayer").unwrap(), "redescreen.com");
+        let with = args(&root, &root.join("game"), Some("exemplo.com"));
+        assert_eq!(after(&with, "--quickPlayMultiplayer").unwrap(), "exemplo.com");
         assert!(after(&with, "--quickPlaySingleplayer").is_none());
 
         let world = args_into(&root, &root.join("game"), Some(QuickPlay::World("Mundo do João (1)".into())));

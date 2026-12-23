@@ -1,4 +1,4 @@
-//! Launcher do Screen.
+//! Péricles, um launcher de Minecraft.
 //!
 //! Sem argumentos abre a janela. Com um comando (`ping`, `mods`, `prepare`,
 //! `launch`) faz o mesmo trabalho pelo terminal, o que serve para testar o
@@ -43,12 +43,7 @@ fn window() -> std::process::ExitCode {
 
     let opened = launcher::dirs::Dirs::resolve()
         .map_err(|error| error.to_string())
-        .and_then(|dirs| {
-            // No network before the window is up: the published pack comes
-            // in afterwards and replaces this one.
-            let pack = launcher::pack::local(&dirs);
-            ui::run(dirs, pack, exe)
-        });
+        .and_then(|dirs| ui::run(dirs, exe));
     match opened {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(message) => {

@@ -7,8 +7,7 @@ use eframe::egui::{self, Align, Color32, Layout, Stroke};
 use launcher::{
     backend::Command,
     loader::Loader,
-    mods::{IRIS_PROJECT, Kind, Lock, LockEntry, Source, pack_key, same_title},
-    pack::{PackModSource, SCREEN_MOD_NAME},
+    mods::{IRIS_PROJECT, Kind, Lock, LockEntry, Source, same_title},
 };
 use schema::modrinth::ModrinthHit;
 
@@ -199,24 +198,25 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
 
     for entry in lock.into_iter().flat_map(|lock| lock.of(kind)) {
         let added = extras.of(kind).contains(&entry.project_id);
-        let of_the_pack = entry.from_pack && !entry.needed;
         let why = match () {
-            () if added || of_the_pack => None,
+            () if added => None,
             () if entry.project_id == IRIS_PROJECT && !extras.shaders.is_empty() => Some("usado pelos shaders"),
             () => Some("usado por outro mod"),
         };
+        // A modpack does not say the version, and the file's name has it.
+        let version = if entry.version_number.is_empty() { &entry.filename } else { &entry.version_number };
         rows.push(Row {
-            title: shown(&entry.key(), &entry.title).into(),
-            detail: joined(&entry.version_number, why),
+            title: entry.title.clone(),
+            detail: joined(version, why),
             on: !entry.disabled,
-            item: item(entry, added || of_the_pack),
+            item: item(entry, added),
         });
     }
 
     let conflicts = lock.into_iter().flat_map(|lock| &lock.conflicts).filter(|entry| entry.kind == kind);
     for entry in conflicts {
         let detail = format!("já existe um arquivo seu com esse nome em {}/, fiquei com o seu", kind.folder());
-        rows.push(Row { title: shown(&entry.key(), &entry.title).into(), detail, on: false, item: item(entry, true) });
+        rows.push(Row { title: entry.title.clone(), detail, on: false, item: item(entry, true) });
     }
 
     // Asked for and not installed.
@@ -226,21 +226,7 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
         }
         let skipped = lock.is_some_and(|lock| lock.skipped.contains(extra));
         let detail = if skipped { "sem versão para este Minecraft" } else { "entra na próxima vez que você jogar" };
-        rows.push(waiting(extra, extra, extra, detail, !skipped && !extras.disabled.contains(extra)));
-    }
-    if lock.is_none() && kind == Kind::Mod && app.covered() {
-        let version = app.mc_version();
-        for wanted in app.pack.mods_for(&version) {
-            let key = pack_key(wanted);
-            if extras.removed.contains(&key) {
-                continue;
-            }
-            let icon = match &wanted.source {
-                PackModSource::Modrinth { modrinth, .. } => modrinth,
-                PackModSource::Url { .. } => &key,
-            };
-            rows.push(waiting(icon, &key, shown(&key, wanted.label()), "baixa na primeira vez que você jogar", !extras.disabled.contains(&key)));
-        }
+        rows.push(waiting(extra, detail, !skipped && !extras.disabled.contains(extra)));
     }
 
     for file in app.model.files.iter().filter(|file| file.kind == kind) {
@@ -255,20 +241,14 @@ fn rows(app: &App, kind: Kind) -> Vec<Row> {
     rows
 }
 
-/// What a mod is called on the screen: its title, except for Screen's own.
-fn shown<'a>(key: &str, title: &'a str) -> &'a str {
-    if key.strip_prefix("url:") == Some(SCREEN_MOD_NAME) { "Péricles" } else { title }
-}
-
 fn item(entry: &LockEntry, removable: bool) -> Item {
-    // What the pack hosts has the version in its id; its key does not.
     let key = entry.key();
     Item::Project { icon: entry.project_id.clone(), remove: removable.then(|| key.clone()), key }
 }
 
-fn waiting(icon: &str, key: &str, title: &str, detail: &str, on: bool) -> Row {
-    let item = Item::Project { icon: icon.into(), key: key.into(), remove: Some(key.into()) };
-    Row { item, title: title.into(), detail: detail.into(), on }
+fn waiting(project: &str, detail: &str, on: bool) -> Row {
+    let item = Item::Project { icon: project.into(), key: project.into(), remove: Some(project.into()) };
+    Row { item, title: project.into(), detail: detail.into(), on }
 }
 
 fn joined(version: &str, note: Option<&str>) -> String {
@@ -407,16 +387,6 @@ fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Comma
         },
     }
 
-    let removed = if kind == Kind::Mod && app.covered() { app.model.extras().removed.len() } else { 0 };
-    if removed > 0 {
-        ui.horizontal(|ui| {
-            let said = if removed == 1 { "Você excluiu 1 mod que vem com a instância.".to_string() } else { format!("Você excluiu {removed} mods que vêm com a instância.") };
-            ui.label(theme::muted(said, 13.0));
-            if ui.add_enabled(idle, egui::Button::new(theme::text("Trazer de volta", 13.0)).frame(false)).clicked() {
-                asked.push(Command::RestoreMods);
-            }
-        });
-    }
     if let Some(turn_on) = words.turn_on {
         ui.add_space(4.0);
         ui.add(egui::Label::new(theme::muted(turn_on, 13.0)).wrap());
@@ -430,7 +400,7 @@ fn installed(app: &mut App, ui: &mut egui::Ui, kind: Kind, asked: &mut Vec<Comma
         ui.add_space(4.0);
         let warning = format!(
             "O Iris ainda não tem versão para o Minecraft {}. Os shaders ficam baixados, mas não aparecem no jogo nesta versão.",
-            app.mc_version()
+            app.mc_version().unwrap_or_default()
         );
         ui.add(egui::Label::new(theme::text(warning, 13.0).color(theme::BAD)).wrap());
     }
@@ -485,7 +455,7 @@ fn search(app: &mut App, ui: &mut egui::Ui, source: Source, kind: Kind, asked: &
     }
     let found = &app.model.search;
     ui.add_space(2.0);
-    ui.label(theme::muted(format!("{} {}.", words.search_rule, app.mc_version()), 13.0));
+    ui.label(theme::muted(format!("{} {}.", words.search_rule, app.mc_version().unwrap_or_default()), 13.0));
     if found.submitted.is_some() && !found.waiting && found.hits.is_empty() {
         ui.add_space(6.0);
         ui.label(theme::muted("Não achei nada com esse nome para esta versão.", 14.0));
@@ -577,7 +547,6 @@ mod tests {
             filename: filename.into(),
             sha1: "0".repeat(40),
             url: "http://127.0.0.1:9/never".into(),
-            from_pack: false,
             kind,
             ..LockEntry::default()
         }
@@ -630,38 +599,26 @@ mod tests {
         text(&harness, "0 shaders");
 
         let (harness, _) = content(|_| {});
-        text(&harness, "Rede Screen");
+        text(&harness, "Sobrevivência");
         text(&harness, "Fabric 1.21.11");
     }
 
     #[test]
-    fn the_screen_mod_is_shown_as_pericles_and_kept_under_its_old_name() {
-        // Before the first play, straight from the pack.
-        let (harness, _) = content(|_| {});
-        text(&harness, "Péricles");
-        assert_eq!(count(&harness, "Screen"), 0);
-
-        // Installed, whatever the lock calls it.
-        let (mut harness, asked) = content(|app| {
-            app.model.lock = Some(lock(vec![LockEntry { from_pack: true, ..entry(Kind::Mod, "url:screen-0.1.0.jar", "Screen", "screen-0.1.0.jar") }]));
+    fn a_mod_whose_version_nobody_said_shows_its_file() {
+        let (harness, _) = content(|app| {
+            let unsaid = LockEntry { version_number: String::new(), ..entry(Kind::Mod, "v1", "Simple Voice Chat", "voz-2.6.jar") };
+            app.model.lock = Some(lock(vec![unsaid]));
+            current(app).extra_mods = vec!["v1".into()];
         });
-        text(&harness, "Péricles");
-        assert_eq!(count(&harness, "Screen"), 0);
-        button(&harness, "Excluir Péricles").click();
-        harness.run_steps(2);
-        assert!(format!("{:?}", asked.borrow()).contains("url:Screen"), "{:?}", asked.borrow());
+        text(&harness, "Simple Voice Chat");
+        text(&harness, "voz-2.6.jar");
     }
 
     #[test]
-    fn an_instance_outside_the_pack_lists_no_pack_mods() {
-        let (harness, _) = content(|app| with_instances(app, &[instance("criativo", "Criativo", "1.20.1")]));
+    fn an_instance_starts_with_no_mods() {
+        let (harness, _) = content(|_| {});
         text(&harness, "0 mods");
         text(&harness, "Nenhum mod ainda. Procure um ou arraste o arquivo para cá.");
-
-        let (harness, _) = content(|_| {});
-        text(&harness, "3 mods");
-        text(&harness, "simple-voice-chat");
-        assert_eq!(count(&harness, "do pack"), 0, "nobody needs to know whose they are");
     }
 
     #[test]
@@ -669,7 +626,7 @@ mod tests {
         let (mut harness, _) = content(|app| {
             let mut with = instance("criativo", "Criativo", "1.21.11");
             with.extra_mods = vec!["m1".into()];
-            with_instances(app, &[instance("rede-screen", "Rede Screen", "1.21.11"), with]);
+            with_instances(app, &[instance("sobrevivencia", "Sobrevivência", "1.21.11"), with]);
         });
         assert_eq!(count(&harness, "m1"), 0);
 
@@ -692,7 +649,7 @@ mod tests {
         harness.run_steps(2);
         button(&harness, "Mods").click();
         harness.run_steps(2);
-        text(&harness, "simple-voice-chat");
+        text(&harness, "Nenhum mod ainda. Procure um ou arraste o arquivo para cá.");
         assert_eq!(count(&harness, "Opções › Pacotes de recursos"), 0);
 
         button(&harness, "Texturas").click();
@@ -835,14 +792,13 @@ mod tests {
         let ctx = egui::Context::default();
         let mut test = TestApp::new(&ctx);
         let app = &mut test.app;
-        // Before the first play there is no lock: the pack's Modrinth mods, by slug.
-        assert_eq!(asked(&app.icons_wanted()), [("simple-voice-chat", None), ("fabric-api", None)]);
+        assert!(app.icons_wanted().is_empty(), "nothing installed, nothing to ask for");
 
         current(app).extra_shaders = vec!["s9".into()];
-        let mut installed = lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar"), entry(Kind::Mod, "url:screen-0.1.0.jar", "Screen", "screen-0.1.0.jar")]);
+        let mut installed = lock(vec![entry(Kind::Mod, "m1", "Minimapa", "map.jar")]);
         installed.conflicts = vec![entry(Kind::Resourcepack, "r1", "Faithful", "faithful.zip")];
         app.model.lock = Some(installed);
-        // What the pack hosts itself is not on Modrinth; an extra not installed yet is asked for too.
+        // An extra not installed yet is asked for too.
         assert_eq!(asked(&app.icons_wanted()), [("m1", None), ("r1", None), ("s9", None)]);
     }
 
@@ -883,7 +839,6 @@ mod tests {
         app.on_event(Event::Icon { project: "m2".into(), pixels: vec![1, 2, 3] });
         assert!(app.icon_of("m1").is_some());
         assert!(app.icon_of("m2").is_none(), "an icon cut short is not a picture");
-        assert!(app.icon_of("url:screen-0.1.0.jar").is_some(), "what the pack hosts itself wears the Screen mark");
     }
 
     #[test]
@@ -1010,10 +965,10 @@ mod tests {
     }
 
     #[test]
-    fn a_mod_of_the_pack_can_be_turned_off_and_deleted_like_any_other() {
+    fn a_mod_can_be_turned_off_and_deleted() {
         let (mut harness, asked) = content(|app| {
-            let pack = LockEntry { from_pack: true, ..entry(Kind::Mod, "v1", "Simple Voice Chat", "voz.jar") };
-            app.model.lock = Some(lock(vec![pack]));
+            current(app).extra_mods = vec!["v1".into()];
+            app.model.lock = Some(lock(vec![entry(Kind::Mod, "v1", "Simple Voice Chat", "voz.jar")]));
         });
         harness.get_by_role_and_label(Role::Switch, "Usar Simple Voice Chat").click();
         harness.run_steps(2);
@@ -1023,15 +978,6 @@ mod tests {
         button(&harness, "Excluir Simple Voice Chat").click();
         harness.run_steps(2);
         assert!(matches!(&asked.borrow()[..], [Command::Remove { kind: Kind::Mod, project }] if project == "v1"));
-        asked.borrow_mut().clear();
-
-        let app = app(&mut harness);
-        current(app).removed_mods = vec!["v1".into()];
-        app.model.lock = Some(lock(vec![]));
-        harness.run_steps(2);
-        button(&harness, "Trazer de volta").click();
-        harness.run_steps(2);
-        assert!(matches!(&asked.borrow()[..], [Command::RestoreMods]));
     }
 
     fn own(filename: &str, title: &str, disabled: bool) -> LocalFile {

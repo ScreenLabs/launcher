@@ -3,7 +3,7 @@ name = "manifest"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Shared pack, release manifest and file hashing models for the launcher and xtask."
+description = "Release manifest and file hashing models for the launcher and xtask."
 
 [dependencies]
 hex.workspace = true

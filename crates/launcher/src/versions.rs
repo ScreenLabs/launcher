@@ -1,12 +1,12 @@
 //! The Minecraft versions an instance can be made for: the releases and the
-//! snapshots Fabric supports, from [`FLOOR`] on, and always the pack's own.
+//! snapshots Fabric supports, from [`FLOOR`] on.
 
 use std::path::PathBuf;
 
 use schema::version_manifest::{MOJANG_VERSION_MANIFEST_URL, MinecraftVersionManifest, MinecraftVersionType};
 use serde::Deserialize;
 
-use crate::{config::read_json, dirs::Dirs, http, pack::Pack};
+use crate::{config::read_json, dirs::Dirs, http};
 
 /// The oldest release offered. The ones before it need native libraries
 /// taken out of their jars, which this launcher does not do.
@@ -16,8 +16,6 @@ pub const FLOOR: &str = "1.19";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Offered {
     pub minecraft: String,
-    /// The pack lists it: an instance of this version gets the pack.
-    pub in_pack: bool,
     /// Not a release: a snapshot, a pre-release or a release candidate. The
     /// window only shows these when asked to.
     pub snapshot: bool,
@@ -50,79 +48,61 @@ fn fabric_file(dirs: &Dirs) -> PathBuf {
     dirs.meta().join("fabric-game.json")
 }
 
-/// The pack's versions, newest first by their numbers.
-fn pack_only(pack: &Pack) -> Vec<Offered> {
-    let mut versions = pack.versions.clone();
-    versions.sort_by_cached_key(|version| std::cmp::Reverse(version.split('.').map(|part| part.parse().unwrap_or(0)).collect::<Vec<u32>>()));
-    versions.into_iter().map(|minecraft| Offered { minecraft, in_pack: true, snapshot: false }).collect()
-}
-
-/// Newest first: the pack's versions and every other one not older than
-/// [`FLOOR`], of the releases Fabric calls stable and the snapshots it knows
-/// (it calls none of those stable). What the pack lists and Mojang does not
-/// goes last.
-pub fn offered(manifest: &MinecraftVersionManifest, fabric: &[FabricGame], pack: &Pack) -> Vec<Offered> {
-    let of_pack = pack_only(pack);
+/// Newest first: every version not older than [`FLOOR`], of the releases
+/// Fabric calls stable and the snapshots it knows (it calls none of those
+/// stable).
+pub fn offered(manifest: &MinecraftVersionManifest, fabric: &[FabricGame]) -> Vec<Offered> {
     let Some(floor) = manifest.versions.iter().find(|version| version.id == FLOOR).map(|version| version.release_time) else {
-        return of_pack;
+        return Vec::new();
     };
-    let mut offered: Vec<Offered> = manifest
+    manifest
         .versions
         .iter()
+        .filter(|version| version.release_time >= floor)
         .filter_map(|version| {
-            if let Some(listed) = of_pack.iter().find(|listed| listed.minecraft == version.id.as_str()) {
-                return Some(listed.clone());
-            }
-            if version.release_time < floor {
-                return None;
-            }
             let snapshot = match version.r#type {
                 MinecraftVersionType::Release => false,
                 MinecraftVersionType::Snapshot => true,
                 _ => return None,
             };
             let supported = fabric.iter().any(|game| (game.stable || snapshot) && game.version == version.id.as_str());
-            supported.then(|| Offered { minecraft: version.id.to_string(), in_pack: false, snapshot })
+            supported.then(|| Offered { minecraft: version.id.to_string(), snapshot })
         })
-        .collect();
-    let unknown: Vec<Offered> = of_pack.into_iter().filter(|listed| !offered.contains(listed)).collect();
-    offered.extend(unknown);
-    offered
+        .collect()
 }
 
 /// Asks Mojang and Fabric, keeping both answers in `meta/`. Without network
-/// what was kept is used, and with nothing kept only the pack's versions
-/// are offered.
-pub async fn fetch(client: &reqwest::Client, dirs: &Dirs, sources: &Sources, pack: &Pack) -> Vec<Offered> {
+/// what was kept is used, and with nothing kept there is nothing to offer.
+pub async fn fetch(client: &reqwest::Client, dirs: &Dirs, sources: &Sources) -> Vec<Offered> {
     let manifest = http::get_json_cached::<MinecraftVersionManifest>(client, &sources.manifest, &manifest_file(dirs)).await;
     let fabric = http::get_json_cached::<Vec<FabricGame>>(client, &sources.fabric, &fabric_file(dirs)).await;
     match (manifest, fabric) {
-        (Ok(manifest), Ok(fabric)) => offered(&manifest, &fabric, pack),
+        (Ok(manifest), Ok(fabric)) => offered(&manifest, &fabric),
         (Err(error), _) | (_, Err(error)) => {
-            log::warn!("sem a lista de versões do Minecraft, ofereço só as do pack: {error}");
-            pack_only(pack)
+            log::warn!("sem a lista de versões do Minecraft: {error}");
+            Vec::new()
         },
     }
 }
 
 /// What can be offered without asking anyone: from what [`fetch`] kept.
-pub fn kept(dirs: &Dirs, pack: &Pack) -> Vec<Offered> {
+pub fn kept(dirs: &Dirs) -> Vec<Offered> {
     let manifest = read_json::<MinecraftVersionManifest>(&manifest_file(dirs));
     let fabric = read_json::<Vec<FabricGame>>(&fabric_file(dirs));
     match (manifest, fabric) {
-        (Some(manifest), Some(fabric)) => offered(&manifest, &fabric, pack),
-        _ => pack_only(pack),
+        (Some(manifest), Some(fabric)) => offered(&manifest, &fabric),
+        _ => Vec::new(),
     }
 }
 
+/// Lists for tests, here and in the other modules.
 #[cfg(test)]
-mod tests {
+pub(crate) mod lists {
     use super::*;
-    use crate::http::{self, test_server};
 
     /// A manifest with those versions, newest first, each a day older than
     /// the one before it.
-    fn manifest_json(versions: &[(&str, &str)]) -> String {
+    pub fn manifest_json(versions: &[(&str, &str)]) -> String {
         let listed: Vec<serde_json::Value> = versions
             .iter()
             .enumerate()
@@ -137,11 +117,27 @@ mod tests {
         serde_json::json!({ "latest": { "release": "26.4.1", "snapshot": "25w10a" }, "versions": listed }).to_string()
     }
 
-    fn fabric_json(versions: &[(&str, bool)]) -> String {
+    pub fn fabric_json(versions: &[(&str, bool)]) -> String {
         let listed: Vec<serde_json::Value> =
             versions.iter().map(|(version, stable)| serde_json::json!({ "version": version, "stable": stable })).collect();
         serde_json::Value::from(listed).to_string()
     }
+
+    /// A launcher that already asked for the lists: these releases, down to [`FLOOR`].
+    pub fn keep(dirs: &Dirs, releases: &[&str]) {
+        let releases: Vec<&str> = releases.iter().copied().chain([FLOOR]).collect();
+        let manifest: Vec<(&str, &str)> = releases.iter().map(|version| (*version, "release")).collect();
+        let fabric: Vec<(&str, bool)> = releases.iter().map(|version| (*version, true)).collect();
+        std::fs::create_dir_all(dirs.meta()).unwrap();
+        std::fs::write(manifest_file(dirs), manifest_json(&manifest)).unwrap();
+        std::fs::write(fabric_file(dirs), fabric_json(&fabric)).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{lists::{fabric_json, manifest_json}, *};
+    use crate::http::{self, test_server};
 
     const MANIFEST: [(&str, &str); 11] = [
         ("26.4.1", "release"),
@@ -160,15 +156,12 @@ mod tests {
     const FABRIC: [(&str, bool); 8] =
         [("26.4.1", true), ("25w10a", false), ("22w03a", false), ("1.21.11", true), ("1.21.1", true), ("1.20.1", false), ("1.19", true), ("1.18.2", true)];
 
-    fn names(offered: &[Offered]) -> Vec<(&str, bool)> {
-        offered.iter().map(|version| (version.minecraft.as_str(), version.in_pack)).collect()
+    fn names(offered: &[Offered]) -> Vec<&str> {
+        offered.iter().map(|version| version.minecraft.as_str()).collect()
     }
 
-    const PACK: [(&str, bool); 3] = [("26.4.1", true), ("26.4", true), ("1.21.11", true)];
-
-    /// The embedded pack's versions and what the fixtures add, newest first.
-    const EXPECTED: [(&str, bool); 6] =
-        [("26.4.1", true), ("26.4", true), ("25w10a", false), ("1.21.11", true), ("1.21.1", false), ("1.19", false)];
+    /// What of the fixtures is offered, newest first.
+    const EXPECTED: [&str; 5] = ["26.4.1", "25w10a", "1.21.11", "1.21.1", "1.19"];
 
     fn parsed() -> (MinecraftVersionManifest, Vec<FabricGame>) {
         (serde_json::from_str(&manifest_json(&MANIFEST)).unwrap(), serde_json::from_str(&fabric_json(&FABRIC)).unwrap())
@@ -177,18 +170,18 @@ mod tests {
     #[test]
     fn offers_what_fabric_supports_from_the_floor_on_and_tells_the_snapshots() {
         let (manifest, fabric) = parsed();
-        let offered = offered(&manifest, &fabric, &Pack::embedded());
+        let offered = offered(&manifest, &fabric);
         assert_eq!(names(&offered), EXPECTED);
         let snapshots: Vec<&str> = offered.iter().filter(|version| version.snapshot).map(|version| version.minecraft.as_str()).collect();
         assert_eq!(snapshots, ["25w10a"]);
     }
 
     #[test]
-    fn without_the_floor_only_the_pack_is_offered() {
+    fn without_the_floor_nothing_is_offered() {
         let manifest: MinecraftVersionManifest =
             serde_json::from_str(&manifest_json(&[("26.4.1", "release"), ("1.21.1", "release"), ("1.20.1", "release")])).unwrap();
         let (_, fabric) = parsed();
-        assert_eq!(names(&offered(&manifest, &fabric, &Pack::embedded())), PACK);
+        assert!(offered(&manifest, &fabric).is_empty());
     }
 
     fn dirs() -> (tempfile::TempDir, Dirs) {
@@ -204,31 +197,30 @@ mod tests {
     #[tokio::test]
     async fn fetch_keeps_what_it_read_for_a_start_without_network() {
         let (_temp, dirs) = dirs();
-        let pack = Pack::embedded();
         let base = test_server::serve_paths(vec![
             ("/manifest", test_server::ok(manifest_json(&MANIFEST).as_bytes())),
             ("/fabric", test_server::ok(fabric_json(&FABRIC).as_bytes())),
         ])
         .await;
         let sources = Sources { manifest: format!("{base}/manifest"), fabric: format!("{base}/fabric") };
-        assert_eq!(names(&kept(&dirs, &pack)), PACK, "nothing kept yet");
+        assert!(kept(&dirs).is_empty(), "nothing kept yet");
 
-        let online = fetch(&http::client(), &dirs, &sources, &pack).await;
+        let online = fetch(&http::client(), &dirs, &sources).await;
 
         assert_eq!(names(&online), EXPECTED);
-        assert_eq!(kept(&dirs, &pack), online);
-        assert_eq!(fetch(&http::client(), &dirs, &dead(), &pack).await, online);
+        assert_eq!(kept(&dirs), online);
+        assert_eq!(fetch(&http::client(), &dirs, &dead()).await, online);
     }
 
     #[tokio::test]
-    async fn nothing_kept_and_no_network_offers_the_pack() {
+    async fn without_network_and_nothing_kept_there_is_nothing_to_offer() {
         let (_temp, dirs) = dirs();
-        let offered = fetch(&http::client(), &dirs, &dead(), &Pack::embedded()).await;
-        assert_eq!(names(&offered), PACK);
+        assert!(fetch(&http::client(), &dirs, &dead()).await.is_empty());
+        assert!(kept(&dirs).is_empty());
     }
 
     #[tokio::test]
-    async fn an_answer_that_is_not_the_list_offers_the_pack() {
+    async fn an_answer_that_is_not_the_list_offers_nothing() {
         let (_temp, dirs) = dirs();
         let base = test_server::serve_paths(vec![
             ("/manifest", test_server::ok(b"<html>manutencao</html>")),
@@ -236,7 +228,7 @@ mod tests {
         ])
         .await;
         let sources = Sources { manifest: format!("{base}/manifest"), fabric: format!("{base}/fabric") };
-        assert_eq!(names(&fetch(&http::client(), &dirs, &sources, &Pack::embedded()).await), PACK);
+        assert!(fetch(&http::client(), &dirs, &sources).await.is_empty());
     }
 
     #[test]

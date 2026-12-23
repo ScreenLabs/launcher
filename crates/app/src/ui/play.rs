@@ -495,10 +495,10 @@ mod tests {
         (harness(draw, setup), sent)
     }
 
-    /// A game of the instance in the folder `instance`, called "Rede Screen".
+    /// A game of the instance in the folder `instance`, called "Sobrevivência".
     fn started(instance: &str, account: &Account, id: GameId, minutes_ago: u64) -> GameInfo {
         let started = Instant::now().checked_sub(Duration::from_secs(minutes_ago * 60)).unwrap();
-        GameInfo { instance: instance.into(), instance_name: "Rede Screen".into(), started, ..game(id, account) }
+        GameInfo { instance: instance.into(), instance_name: "Sobrevivência".into(), started, ..game(id, account) }
     }
 
     #[test]
@@ -516,8 +516,8 @@ mod tests {
         };
         let select = |model: &mut Model, account: &Account| {
             alone(model, account);
-            model.instances = vec![Listed { instance: instance("rede-screen", "Rede Screen", "1.21.11"), mods: None, worlds: 0 }];
-            model.selected = Some("rede-screen".into());
+            model.instances = vec![Listed { instance: instance("sobrevivencia", "Sobrevivência", "1.21.11"), mods: None, worlds: 0 }];
+            model.selected = Some("sobrevivencia".into());
         };
 
         assert_eq!(situation_of(&|_| {}, true), Situation::SignIn);
@@ -592,16 +592,16 @@ mod tests {
     fn the_shared_folder_line_needs_two_games_of_one_instance() {
         let (a, b, c) = (player("Alt_01"), player("Alt_02"), player("Alt_03"));
         assert!(!shares_folder(&[]));
-        assert!(!shares_folder(&[started("rede-screen", &a, 1, 0)]));
+        assert!(!shares_folder(&[started("sobrevivencia", &a, 1, 0)]));
         // Two instances of one Minecraft version are two folders.
-        assert!(!shares_folder(&[started("rede-screen", &a, 1, 0), started("criativo", &b, 2, 0)]));
-        assert!(shares_folder(&[started("rede-screen", &a, 1, 0), started("rede-screen", &b, 2, 0)]));
-        assert!(shares_folder(&[started("criativo", &a, 1, 0), started("rede-screen", &b, 2, 0), started("criativo", &c, 3, 0)]));
+        assert!(!shares_folder(&[started("sobrevivencia", &a, 1, 0), started("criativo", &b, 2, 0)]));
+        assert!(shares_folder(&[started("sobrevivencia", &a, 1, 0), started("sobrevivencia", &b, 2, 0)]));
+        assert!(shares_folder(&[started("criativo", &a, 1, 0), started("sobrevivencia", &b, 2, 0), started("criativo", &c, 3, 0)]));
     }
 
     #[test]
     fn open_games_name_their_instance() {
-        assert_eq!(detail("Rede Screen", "1.21.11", Duration::from_secs(20)), "Rede Screen · 1.21.11 · agora");
+        assert_eq!(detail("Sobrevivência", "1.21.11", Duration::from_secs(20)), "Sobrevivência · 1.21.11 · agora");
         assert_eq!(detail("Minecraft 1.21.10", "1.21.10", Duration::from_secs(3 * 60)), "Minecraft 1.21.10 · há 3 min");
     }
 
@@ -783,7 +783,7 @@ mod tests {
             let accounts = [player("Alt_01"), player("Jogador"), player("Alt_02")];
             with_accounts(app, &accounts);
             let other = GameInfo { instance_name: "Minecraft 1.21.10".into(), mc_version: "1.21.10".into(), ..started("minecraft-1-21-10", &accounts[2], 2, 0) };
-            app.model.apply(Event::Games(vec![started("rede-screen", &accounts[1], 1, 3), other]));
+            app.model.apply(Event::Games(vec![started("sobrevivencia", &accounts[1], 1, 3), other]));
             app.model.error = Some("sem internet".into());
         });
         harness.run_steps(2);
@@ -792,7 +792,7 @@ mod tests {
         assert_eq!(count(&harness, "Abertos agora"), 1);
         assert_eq!(count(&harness, "Jogador"), 1);
         assert_eq!(count(&harness, "Alt_02"), 1);
-        assert_eq!(count(&harness, "Rede Screen · 1.21.11 · há 3 min"), 1);
+        assert_eq!(count(&harness, "Sobrevivência · 1.21.11 · há 3 min"), 1);
         assert_eq!(count(&harness, "Minecraft 1.21.10 · agora"), 1);
         assert_eq!(harness.query_all_by_role_and_label(Role::Button, "Fechar jogo").count(), 2);
         assert_eq!(count(&harness, SHARED), 0, "games of different instances share nothing");

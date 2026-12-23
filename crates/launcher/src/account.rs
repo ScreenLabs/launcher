@@ -18,7 +18,7 @@ use crate::{
     launch::Session,
 };
 
-/// False in a build made without Screen's Microsoft application id: there
+/// False in a build made without the launcher's Microsoft application id: there
 /// is no way to log in, and the Play screen says so.
 pub const MICROSOFT_LOGIN: bool = auth::constants::CLIENT_ID.is_some();
 

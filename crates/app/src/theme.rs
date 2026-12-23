@@ -1,4 +1,4 @@
-//! Screen launcher palette, typography and artwork.
+//! The palette, typography and artwork.
 
 use std::sync::Arc;
 
@@ -187,8 +187,6 @@ pub struct Art {
     pub frame: TextureHandle,
     /// Péricles, the launcher's slime.
     pub slime: TextureHandle,
-    /// The Screen mark, for what on a list is the network's own.
-    pub mark: TextureHandle,
     /// The pictures an instance can wear without the player having one. The
     /// first is what it starts with.
     pub blocks: Vec<Block>,
@@ -207,16 +205,9 @@ impl Art {
             .to_rgba8();
         let slime = ColorImage::from_rgba_unmultiplied([slime.width() as usize, slime.height() as usize], &slime);
 
-        let mark = image::load_from_memory(include_bytes!("../assets/screen-mark.png"))
-            .expect("o símbolo embutido é um PNG válido")
-            .resize(128, 128, image::imageops::FilterType::CatmullRom)
-            .to_rgba8();
-        let mark = ColorImage::from_rgba_unmultiplied([mark.width() as usize, mark.height() as usize], &mark);
-
         Art {
             frame: ctx.load_texture("frame", frame, TextureOptions::LINEAR),
             slime: ctx.load_texture("slime", slime, TextureOptions::LINEAR),
-            mark: ctx.load_texture("mark", mark, TextureOptions::LINEAR),
             blocks: BLOCKS.iter().map(|(name, paint)| Block::load(ctx, name, *paint)).collect(),
         }
     }

@@ -19,8 +19,7 @@ use crate::{
     dirs::Dirs,
     loader::Loader,
     local,
-    mods::{Extras, Kind, Lock},
-    pack::Pack,
+    mods::{self, Extras, Kind, Lock},
 };
 
 /// The file that makes a folder of `instances/` an instance.
@@ -70,15 +69,9 @@ pub struct Instance {
     /// Installed and turned off, by [`crate::mods::LockEntry::key`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled: Vec<String>,
-    /// Mods of the pack the player took out.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub removed_mods: Vec<String>,
     /// Completed game sessions. Active sessions are added by the UI.
     #[serde(default)]
     pub playtime_secs: u64,
-    /// A pack address deliberately removed from this instance's list.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub removed_server: Option<String>,
     /// The last time a game opened in it.
     #[serde(default)]
     pub last_played: Option<DateTime<Utc>>,
@@ -99,9 +92,7 @@ impl Instance {
             extra_resourcepacks: Vec::new(),
             extra_shaders: Vec::new(),
             disabled: Vec::new(),
-            removed_mods: Vec::new(),
             playtime_secs: 0,
-            removed_server: None,
             last_played: None,
         }
     }
@@ -109,11 +100,6 @@ impl Instance {
     /// "Fabric 26.4".
     pub fn runs(&self) -> String {
         format!("{} {}", self.loader.name(), self.minecraft)
-    }
-
-    /// The pack goes into it: its mods are for Fabric, in the versions it lists.
-    pub fn gets_pack(&self, pack: &Pack) -> bool {
-        self.loader.is_fabric() && pack.covers(&self.minecraft)
     }
 
     /// Everything the player put in this instance.
@@ -124,7 +110,6 @@ impl Instance {
             resourcepacks: &self.extra_resourcepacks,
             shaders: &self.extra_shaders,
             disabled: &self.disabled,
-            removed: &self.removed_mods,
         }
     }
 
@@ -323,9 +308,6 @@ pub fn played_last<'a>(list: &'a [Instance], except: &str) -> Option<&'a Instanc
     list.iter().filter(|instance| instance.id != except && instance.last_played.is_some()).max_by_key(|instance| instance.last_played)
 }
 
-/// What an instance of a version the pack covers is tagged with.
-pub const NETWORK_NAME: &str = "Rede Screen";
-
 /// `base`, or `base 2`, `base 3`… when instances are already called that.
 pub fn free_name(base: &str, list: &[Instance]) -> String {
     let free = |name: &str| check_name(name, list, None).is_ok();
@@ -351,7 +333,7 @@ fn old_version(folder: &Path, name: &str) -> Option<String> {
 /// mods, resource packs and shaders the player had for every version.
 /// Nothing is moved. Returns the ones adopted; when no instance was
 /// selected yet, the one of the version picked on the play screen is.
-pub fn adopt(dirs: &Dirs, config: &mut Config, pack: &Pack) -> Vec<Instance> {
+pub fn adopt(dirs: &Dirs, config: &mut Config) -> Vec<Instance> {
     let Ok(folders) = std::fs::read_dir(dirs.instances()) else {
         return Vec::new();
     };
@@ -390,12 +372,31 @@ pub fn adopt(dirs: &Dirs, config: &mut Config, pack: &Pack) -> Vec<Instance> {
     }
 
     if config.selected_instance.is_none() && !adopted.is_empty() {
-        let wanted = pack.version_or_default(config.version.as_deref());
         let all = list(dirs);
-        let pick = adopted.iter().find(|instance| instance.minecraft == wanted).or_else(|| all.first());
+        let pick = adopted.iter().find(|instance| Some(&instance.minecraft) == config.version.as_ref()).or_else(|| all.first());
         config.selected_instance = pick.map(|instance| instance.id.clone());
     }
     adopted
+}
+
+/// Hands every instance what the pack of older launchers had put in it: see
+/// [`mods::keep_pack_mods`]. Returns the ids of the ones that changed.
+pub fn leave_pack(dirs: &Dirs) -> Vec<String> {
+    let mut changed = Vec::new();
+    for mut instance in list(dirs) {
+        let folder = dirs.instance(&instance.id);
+        let Some(mut lock) = Lock::load(&folder) else { continue };
+        if !mods::keep_pack_mods(&mut instance, &mut lock) {
+            continue;
+        }
+        // The lock goes last: it is what says there is still something to do.
+        if let Err(error) = instance.save(dirs).and_then(|()| lock.save(&folder)) {
+            log::warn!("não consegui passar os mods do pack para {}: {error}", instance.name);
+            continue;
+        }
+        changed.push(instance.id);
+    }
+    changed
 }
 
 /// A world of an instance: a folder of its `saves/`.
@@ -511,7 +512,7 @@ pub fn listed(dirs: &Dirs) -> Vec<Listed> {
 mod tests {
     use super::*;
     use crate::mods::LockEntry;
-    use crate::{config::Config, mods::Lock, pack::Pack};
+    use crate::{config::Config, http, install::no_progress, mods::Lock};
 
     fn dirs() -> (tempfile::TempDir, Dirs) {
         let temp = tempfile::tempdir().unwrap();
@@ -564,7 +565,7 @@ mod tests {
     #[test]
     fn folder_names_are_safe_and_unique() {
         let free = |_: &str| false;
-        assert_eq!(folder_name("Rede Screen", free), "rede-screen");
+        assert_eq!(folder_name("Com Amigos", free), "com-amigos");
         assert_eq!(folder_name("CON", free), "con-2");
         assert_eq!(folder_name("lpt1", free), "lpt1-2");
         assert_eq!(folder_name("..", free), "instancia");
@@ -588,22 +589,22 @@ mod tests {
 
     #[test]
     fn names_are_checked() {
-        let others = [Instance::new("rede-screen".into(), "Rede Screen".into(), "1.21.11".into())];
+        let others = [Instance::new("com-amigos".into(), "Com Amigos".into(), "1.21.11".into())];
         assert_eq!(check_name("", &others, None), Err(NameError::Empty));
         assert_eq!(check_name("   ", &others, None), Err(NameError::Empty));
         assert_eq!(check_name(&"é".repeat(33), &others, None), Err(NameError::TooLong));
         assert_eq!(check_name(&"é".repeat(32), &others, None), Ok("é".repeat(32)));
-        assert_eq!(check_name("rede screen", &others, None), Err(NameError::Taken));
-        assert_eq!(check_name("rede screen", &others, Some("rede-screen")), Ok("rede screen".to_string()));
+        assert_eq!(check_name("com amigos", &others, None), Err(NameError::Taken));
+        assert_eq!(check_name("com amigos", &others, Some("com-amigos")), Ok("com amigos".to_string()));
         assert_eq!(check_name("  Mods  ", &others, None), Ok("Mods".to_string()));
     }
 
     #[test]
     fn a_name_that_does_not_serve_creates_nothing() {
         let (_temp, dirs) = dirs();
-        create(&dirs, "Rede Screen", "1.21.11", Loader::Fabric).unwrap();
+        create(&dirs, "Com Amigos", "1.21.11", Loader::Fabric).unwrap();
         let before = snapshot(&dirs);
-        assert!(matches!(create(&dirs, " rede screen ", "26.4", Loader::Fabric), Err(InstanceError::Name(NameError::Taken))));
+        assert!(matches!(create(&dirs, " com amigos ", "26.4", Loader::Fabric), Err(InstanceError::Name(NameError::Taken))));
         assert!(matches!(create(&dirs, "", "26.4", Loader::Fabric), Err(InstanceError::Name(NameError::Empty))));
         assert_eq!(snapshot(&dirs), before);
     }
@@ -802,7 +803,7 @@ mod tests {
         std::fs::create_dir_all(dirs.instance("26.4")).unwrap();
         let mut config = old_config();
 
-        let adopted = adopt(&dirs, &mut config, &Pack::embedded());
+        let adopted = adopt(&dirs, &mut config);
 
         let seen: Vec<(&str, &str, &str)> = adopted.iter().map(|i| (i.id.as_str(), i.name.as_str(), i.minecraft.as_str())).collect();
         assert_eq!(seen, [("1.21.11", "Minecraft 1.21.11", "1.21.11"), ("26.4", "Minecraft 26.4", "26.4")]);
@@ -823,7 +824,7 @@ mod tests {
         let (_temp, dirs) = dirs();
         old_folder(&dirs, "1.21.11", Some("1.21.11"));
         std::fs::create_dir_all(dirs.instance("26.4")).unwrap();
-        let adopted = adopt(&dirs, &mut old_config(), &Pack::embedded());
+        let adopted = adopt(&dirs, &mut old_config());
         assert!(adopted[0].last_played.is_some());
         assert_eq!(adopted[1].last_played, None, "no options.txt: never played");
         assert_eq!(played_last(&adopted, "26.4").unwrap().id, "1.21.11");
@@ -835,17 +836,17 @@ mod tests {
         old_folder(&dirs, "26.4.1", None);
         old_folder(&dirs, "1.21.11", None);
         let mut config = Config { version: Some("26.4".into()), ..Config::default() };
-        adopt(&dirs, &mut config, &Pack::embedded());
+        adopt(&dirs, &mut config);
         assert_eq!(config.selected_instance.as_deref(), Some("1.21.11"), "the first of the list");
 
-        // No version picked: the pack's default.
+        // No version picked: the first one too.
         let (_temp, dirs) = self::dirs();
         old_folder(&dirs, "26.4.1", None);
         old_folder(&dirs, "1.21.11", None);
         old_folder(&dirs, "1.20.1", None);
         let mut config = Config::default();
-        adopt(&dirs, &mut config, &Pack::embedded());
-        assert_eq!(config.selected_instance.as_deref(), Some("1.21.11"));
+        adopt(&dirs, &mut config);
+        assert_eq!(config.selected_instance.as_deref(), Some("1.20.1"));
     }
 
     #[test]
@@ -854,11 +855,11 @@ mod tests {
         old_folder(&dirs, "1.21.11", Some("1.21.11"));
         old_folder(&dirs, "26.4", None);
         let mut config = old_config();
-        adopt(&dirs, &mut config, &Pack::embedded());
+        adopt(&dirs, &mut config);
         config.selected_instance = Some("1.21.11".into());
         let before = snapshot(&dirs);
 
-        assert!(adopt(&dirs, &mut config, &Pack::embedded()).is_empty());
+        assert!(adopt(&dirs, &mut config).is_empty());
 
         assert_eq!(snapshot(&dirs), before);
         assert_eq!(config.selected_instance.as_deref(), Some("1.21.11"), "the player's choice stands");
@@ -870,7 +871,7 @@ mod tests {
         put(&dirs, "minha", "Minha", "1.20.1");
         old_folder(&dirs, "26.4", None);
         let mut config = Config { selected_instance: Some("minha".into()), ..old_config() };
-        assert_eq!(adopt(&dirs, &mut config, &Pack::embedded()).len(), 1);
+        assert_eq!(adopt(&dirs, &mut config).len(), 1);
         assert_eq!(config.selected_instance.as_deref(), Some("minha"));
     }
 
@@ -882,7 +883,7 @@ mod tests {
         old_folder(&dirs, "velha", Some("1.20.1"));
         std::fs::write(dirs.instances().join("1.21.11"), "um arquivo, não uma pasta").unwrap();
 
-        let adopted = adopt(&dirs, &mut Config::default(), &Pack::embedded());
+        let adopted = adopt(&dirs, &mut Config::default());
 
         assert_eq!(adopted.iter().map(|i| (i.id.as_str(), i.minecraft.as_str())).collect::<Vec<_>>(), [("velha", "1.20.1")]);
         assert!(!dirs.instance("backup").join(FILE).exists());
@@ -893,7 +894,7 @@ mod tests {
     fn the_lock_decides_the_version_when_it_disagrees_with_the_folder() {
         let (_temp, dirs) = dirs();
         old_folder(&dirs, "1.21.11", Some("26.4"));
-        let adopted = adopt(&dirs, &mut Config::default(), &Pack::embedded());
+        let adopted = adopt(&dirs, &mut Config::default());
         assert_eq!((adopted[0].id.as_str(), adopted[0].minecraft.as_str(), adopted[0].name.as_str()), ("1.21.11", "26.4", "Minecraft 26.4"));
     }
 
@@ -903,7 +904,7 @@ mod tests {
         put(&dirs, "minha", "Minecraft 26.4", "26.4");
         old_folder(&dirs, "26.4", None);
         old_folder(&dirs, "copia", Some("26.4"));
-        let adopted = adopt(&dirs, &mut Config::default(), &Pack::embedded());
+        let adopted = adopt(&dirs, &mut Config::default());
         assert_eq!(adopted.iter().map(|i| i.name.as_str()).collect::<Vec<_>>(), ["Minecraft 26.4 2", "Minecraft 26.4 3"]);
     }
 
@@ -916,10 +917,68 @@ mod tests {
             filename: format!("{project}.jar"),
             sha1: "0".repeat(40),
             url: format!("https://cdn.modrinth.com/{project}.jar"),
-            from_pack: false,
             kind,
             ..LockEntry::default()
         }
+    }
+
+    /// An instance as launchers up to 0.7 left it: one mod of the pack's from
+    /// Modrinth, one it hosted itself, the server it added, and a world.
+    fn with_the_pack(dirs: &Dirs) -> PathBuf {
+        put(dirs, "a", "A", "1.21.11");
+        let folder = dirs.instance("a");
+        std::fs::create_dir_all(folder.join("mods")).unwrap();
+        std::fs::create_dir_all(folder.join("saves").join("m")).unwrap();
+        for file in ["mods/voz.jar", "mods/screen-0.5.0.jar", "servers.dat", "saves/m/level.dat"] {
+            std::fs::write(folder.join(file), file).unwrap();
+        }
+        let of_pack = |project: &str, title: &str, file: &str| LockEntry {
+            filename: file.into(),
+            title: title.into(),
+            sha1: http::sha1_bytes(format!("mods/{file}").as_bytes()),
+            from_pack: true,
+            ..entry(Kind::Mod, project)
+        };
+        let voice = LockEntry { slug: Some("simple-voice-chat".into()), ..of_pack("9eGKb6K1", "Simple Voice Chat", "voz.jar") };
+        let entries = vec![voice, of_pack("url:screen-0.5.0.jar", "Screen", "screen-0.5.0.jar")];
+        let inputs = vec!["pack:simple-voice-chat".into(), "pack-url:screen-0.5.0.jar@0123".into()];
+        Lock { mc_version: "1.21.11".into(), inputs, entries, ..Lock::default() }.save(&folder).unwrap();
+        folder
+    }
+
+    #[test]
+    fn leaving_the_pack_touches_no_file_of_the_game() {
+        let (_temp, dirs) = dirs();
+        let folder = with_the_pack(&dirs);
+        put(&dirs, "b", "B", "1.21.11");
+
+        assert_eq!(leave_pack(&dirs), ["a"]);
+
+        assert_eq!(load(&dirs, "a").unwrap().extra_mods, ["9eGKb6K1"]);
+        assert_eq!(Lock::load(&folder).unwrap().entries.len(), 1);
+        for file in ["mods/voz.jar", "mods/screen-0.5.0.jar", "servers.dat", "saves/m/level.dat"] {
+            assert_eq!(std::fs::read_to_string(folder.join(file)).unwrap(), file);
+        }
+        let before = snapshot(&dirs);
+        assert!(leave_pack(&dirs).is_empty());
+        assert_eq!(snapshot(&dirs), before);
+    }
+
+    #[tokio::test]
+    async fn playing_again_after_the_pack_left_asks_nobody() {
+        let (_temp, dirs) = dirs();
+        let folder = with_the_pack(&dirs);
+        leave_pack(&dirs);
+        // Nothing answers on port 1: whoever asks anything gets an error.
+        let offline = reqwest::Client::builder().proxy(reqwest::Proxy::all("http://127.0.0.1:1").unwrap()).build().unwrap();
+
+        let instance = load(&dirs, "a").unwrap();
+        let lock = mods::sync(&offline, &folder, instance.extras(), "1.21.11", false, &no_progress()).await.unwrap();
+
+        assert_eq!(lock.entries.len(), 1);
+        let mut mods: Vec<_> = std::fs::read_dir(folder.join("mods")).unwrap().map(|file| file.unwrap().file_name()).collect();
+        mods.sort();
+        assert_eq!(mods, ["screen-0.5.0.jar", "voz.jar"]);
     }
 
     #[test]
@@ -1029,7 +1088,7 @@ mod tests {
         let new = |id: &str, name: &str, minecraft: &str| Instance::new(id.into(), name.into(), minecraft.into());
         let list = [
             new("1.21.11", "Minecraft 1.21.11", "1.21.11"),
-            new("rede-screen", "Rede Screen", "1.21.11"),
+            new("sobrevivencia", "Com Amigos", "1.21.11"),
             new("zebra", "Zebra", "26.4"),
             new("criativo", "abelha", "26.4"),
             // Called like another one's folder: the folder is looked at first.
@@ -1037,7 +1096,7 @@ mod tests {
         ];
         let found = |word: &str| find(&list, word).map(|instance| instance.id.as_str());
         assert_eq!(found("1.21.11"), Some("1.21.11"), "a folder, before any instance of that version");
-        assert_eq!(found("rede screen"), Some("rede-screen"), "a name, whatever the case");
+        assert_eq!(found("com amigos"), Some("sobrevivencia"), "a name, whatever the case");
         assert_eq!(found("zebra"), Some("zebra"));
         assert_eq!(found("ZEBRA"), Some("zebra"), "the first of two with one name, as the list has them");
         assert_eq!(found("26.4"), Some("criativo"), "the first by name of that Minecraft version");

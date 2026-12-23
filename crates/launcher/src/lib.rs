@@ -1,8 +1,7 @@
-//! Everything the Screen launcher does that is not drawing a window.
+//! Everything the launcher does that is not drawing a window.
 
 pub mod config;
 pub mod dirs;
-pub mod pack;
 pub mod http;
 pub mod meta;
 pub mod loader;
@@ -11,6 +10,7 @@ pub mod rules;
 pub mod install;
 pub mod reuse;
 pub mod mods;
+pub mod mrpack;
 pub mod local;
 pub mod curseforge;
 pub mod servers;

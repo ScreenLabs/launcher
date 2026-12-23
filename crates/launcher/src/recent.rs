@@ -129,7 +129,7 @@ mod tests {
     #[test]
     fn only_the_games_own_line_names_a_server() {
         let line = |text: &str| server_in(&format!("[10:33:21] [Render thread/INFO]: {text}"));
-        assert_eq!(line("Connecting to redescreen.com, 25565").as_deref(), Some("redescreen.com"));
+        assert_eq!(line("Connecting to exemplo.com, 25565").as_deref(), Some("exemplo.com"));
         assert_eq!(line("Connecting to localhost, 25599").as_deref(), Some("localhost:25599"));
         for other in [
             "[voicechat] Connecting to voice chat server: '190.115.196.206:24454'",
@@ -139,7 +139,7 @@ mod tests {
         ] {
             assert_eq!(line(other), None, "{other}");
         }
-        assert_eq!(server_in("Connecting to redescreen.com, 25565"), None);
+        assert_eq!(server_in("Connecting to exemplo.com, 25565"), None);
     }
 
     #[test]
@@ -153,15 +153,16 @@ mod tests {
         std::fs::create_dir_all(&world).unwrap();
         std::fs::write(world.join("level.dat"), "x").unwrap();
         std::fs::create_dir_all(dirs.instance("b").join("saves").join("vazia")).unwrap();
-        servers::ensure_server(&dirs.instance("a").join("servers.dat"), "Rede Screen", "redescreen.com").unwrap();
+        let add = servers::Edit::Save { index: None, name: "Com amigos".into(), address: "exemplo.com".into() };
+        servers::edit(&dirs.instance("a").join("servers.dat"), &[], add).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(30));
         joined(&dirs, "a", "localhost:25599".into()).unwrap();
-        joined(&dirs, "a", "RedeScreen.com".into()).unwrap();
-        joined(&dirs, "apagada", "exemplo.com".into()).unwrap();
-        joined(&dirs, "a", "redescreen.com".into()).unwrap();
+        joined(&dirs, "a", "Exemplo.com".into()).unwrap();
+        joined(&dirs, "apagada", "outro.com".into()).unwrap();
+        joined(&dirs, "a", "exemplo.com".into()).unwrap();
 
         let names = |count| list(&dirs, count).into_iter().map(|recent| (recent.instance, recent.name)).collect::<Vec<_>>();
-        let expected = [("a", "Rede Screen"), ("a", "localhost:25599"), ("b", "Vila")].map(|(id, name)| (id.to_string(), name.to_string()));
+        let expected = [("a", "Com amigos"), ("a", "localhost:25599"), ("b", "Vila")].map(|(id, name)| (id.to_string(), name.to_string()));
         assert_eq!(names(10), expected);
         assert_eq!(names(1), expected[..1]);
     }

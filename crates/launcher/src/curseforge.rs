@@ -2,7 +2,7 @@
 //! for Modrinth. A project of CurseForge is told apart by its id, which
 //! starts with [`PREFIX`].
 //!
-//! Their API only answers to a key. Screen's own comes from
+//! Their API only answers to a key. The launcher's own comes from
 //! `SCREEN_CURSEFORGE_KEY` at build time; a debug build also reads it from the
 //! environment it runs in. A build without one has no CurseForge.
 
@@ -358,7 +358,7 @@ mod tests {
         assert_eq!(&*versions[1].files[0].hashes.sha1, "aa");
         let needs: Vec<_> = versions[1].dependencies.iter().flatten().filter_map(|need| need.project_id.as_deref()).collect();
         assert_eq!(needs, ["curseforge:7"]);
-        assert_eq!(crate::mods::pick_version(&versions, None).unwrap().version_number.as_deref(), Some("mod-1"));
+        assert_eq!(crate::mods::pick_version(&versions).unwrap().version_number.as_deref(), Some("mod-1"));
 
         assert!(curse.versions(&http::client(), 2, "26.4", Loader::Fabric, Kind::Mod).await.unwrap().is_empty(), "gone");
     }

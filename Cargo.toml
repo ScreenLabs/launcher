@@ -5,7 +5,7 @@ default-members = ["crates/app"]
 
 [workspace.package]
 edition = "2024"
-version = "0.7.0"
+version = "0.8.0"
 license = "MIT"
 
 [profile.release]
@@ -21,7 +21,7 @@ opt-level = "s"
 opt-level = 2
 debug = 0
 
-# Unoptimized, no-debuginfo profile for CI xtask runs (pack & manifest).
+# Unoptimized, no-debuginfo profile for CI xtask runs (the release manifest).
 [profile.xtask]
 inherits = "dev"
 opt-level = 0

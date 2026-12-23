@@ -209,8 +209,7 @@ impl Model {
             Event::Recent { .. } | Event::Skins(_) | Event::Wardrobe { .. } => {},
             Event::Mods(lock) => self.lock = lock,
             Event::Files(files) => self.files = files,
-            // The window keeps the pack itself; nothing here depends on it.
-            Event::Pack(_) | Event::Imported(_) => {},
+            Event::Imported(_) => {},
             Event::Exported { instance, to } => self.exported = Some((instance, to)),
             Event::Instances { list, selected } => {
                 self.instances = list;
@@ -683,14 +682,14 @@ mod tests {
 
     #[test]
     fn an_instance_is_called_by_its_name_and_its_version_once() {
-        assert_eq!(instance_label("Rede Screen", "1.21.11"), "Rede Screen · 1.21.11");
+        assert_eq!(instance_label("Sobrevivência", "1.21.11"), "Sobrevivência · 1.21.11");
         assert_eq!(instance_label("Minecraft 26.4", "26.4"), "Minecraft 26.4");
     }
 
     #[test]
     fn versions_and_worlds_are_kept_as_they_come() {
         let mut model = Model::default();
-        model.apply(Event::Versions(vec![Offered { minecraft: "26.4".into(), in_pack: true, snapshot: false }]));
+        model.apply(Event::Versions(vec![Offered { minecraft: "26.4".into(), snapshot: false }]));
         assert_eq!(model.versions.len(), 1);
 
         let world = World { name: "Mundo".into(), ..Default::default() };
